@@ -45,10 +45,12 @@ printf '%s|%s\n' "\$DSMR_HOME" "\$DSMR_REGISTER_CONFIG" >> "$WORK/boot.log"
 STUB
 chmod +x "$WORK/bin/sbcl"
 
-# plant <home>: a sound release under <home>/current. Modes are set outright,
-# so the result does not depend on the umask.
+# plant <home> [<name>]: a sound release at <home>/releases/<name> (default r),
+# named by <home>/current. Modes are set outright, so the result does not depend
+# on the umask.
 plant() {
-    local r="$1/releases/r"
+    local name="${2:-r}"
+    local r="$1/releases/$name"
     mkdir -p "$r/core" "$r/bin" "$r/scripts"
     printf 'planted core' > "$r/core/dsmr.core"
     printf 'sbcl-version 9.9.9\n' > "$r/core/dsmr.core.manifest"
@@ -57,7 +59,7 @@ plant() {
     cp "$REPO_ROOT/scripts/release-launch.sh" "$r/bin/dsmr-mcp-launch"
     chmod 755 "$1" "$1/releases" "$r" "$r/core" "$r/bin" "$r/scripts" "$r/bin/dsmr-mcp-launch"
     chmod 644 "$r/core/dsmr.core" "$r/core/dsmr.core.manifest" "$r/MANIFEST" "$r/scripts/release-paths.sh"
-    ln -sfn releases/r "$1/current"
+    ln -sfn "releases/$name" "$1/current"
 }
 
 # register [VAR=value...]: run make register; output in OUT, status in RC.
@@ -112,6 +114,11 @@ register XDG_DATA_HOME="$WORK/xdg" CLAUDE_CONFIG="$WORK/scratch.json"
 try "a scratch home with a scratch config registers" "rc=$RC: $OUT" test "$RC" -eq 0
 try "it boots with that home and config" "booted: $(boot_line)" \
     test "$(boot_line)" = "$WORK/xdg/dsmr-mcp|$WORK/scratch.json"
+plant "$WORK/suffixed" 0123456789abcdef0123456789abcdef01234567+sbcl-9.9.9
+register DSMR_HOME="$WORK/suffixed" CLAUDE_CONFIG="$WORK/suffixed.json"
+try "a release named for its commit and SBCL registers" "rc=$RC: $OUT" test "$RC" -eq 0
+try "that registration boots with that home" "booted: $(boot_line)" \
+    test "$(boot_line)" = "$WORK/suffixed|$WORK/suffixed.json"
 
 note "the host's own home"
 plant "$FAKEHOME/.local/share/dsmr-mcp"

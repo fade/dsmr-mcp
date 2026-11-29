@@ -13,7 +13,13 @@
 # was booted from. Stub mode stale-version replays the recording unchanged. Started with the worker entry, it prints
 # tests/build/fixtures/worker-handshake.json, a handshake recorded from a real
 # release worker core (provenance in worker-handshake.txt), and waits for
-# SIGTERM. Its behaviour is set per case through the file $WORK/stub-mode,
+# SIGTERM. Run with build-core.lisp, it writes the core manifest for
+# DSMR_CORE_KIND by replaying tests/build/fixtures/release-core.manifest or
+# release-core-worker.manifest, recorded from a real release (provenance in
+# release-core-manifests.txt), with one change: the sbcl-version value becomes
+# the version the stub reports. --version prints `SBCL ` and the content of
+# $WORK/stub-sbcl-version, 2.6.10 unless a case changes it. Its behaviour is set
+# per case through the files $WORK/stub-mode and $WORK/stub-sbcl-version,
 # because the verify stages scrub the environment. A stub make, first on PATH
 # for every deploy, stands in for the release's bus binary build: it writes two
 # stub binaries into <release>/bin that answer --help.
@@ -35,6 +41,8 @@ set -uo pipefail
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 FIXTURE="$REPO_ROOT/tests/build/fixtures/release-initialize.jsonl"
 HANDSHAKE="$REPO_ROOT/tests/build/fixtures/worker-handshake.json"
+MANIFEST_SERVER="$REPO_ROOT/tests/build/fixtures/release-core.manifest"
+MANIFEST_WORKER="$REPO_ROOT/tests/build/fixtures/release-core-worker.manifest"
 DEPLOY="$REPO_ROOT/scripts/deploy.sh"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/deploy-test.XXXXXX")
 trap 'chmod -R u+w "$WORK" 2>/dev/null; rm -rf "$WORK"' EXIT
@@ -73,11 +81,23 @@ if [ ! -s "$HANDSHAKE" ]; then
     echo "deploy-test: missing recorded fixture $HANDSHAKE; record it with a scratch make deploy (see worker-handshake.txt)" >&2
     exit 2
 fi
+for manifest in "$MANIFEST_SERVER" "$MANIFEST_WORKER"; do
+    if [ ! -s "$manifest" ]; then
+        echo "deploy-test: missing recorded fixture $manifest; record it from a deployed release (see release-core-manifests.txt)" >&2
+        exit 2
+    fi
+    case "$(head -n 1 "$manifest")" in
+      "sbcl-version "*) ;;
+      *) echo "deploy-test: the first line of $manifest is not an sbcl-version line; re-record it (see release-core-manifests.txt)" >&2
+         exit 2 ;;
+    esac
+done
 
 # ---- stubs --------------------------------------------------------------
 
 mkdir -p "$WORK/bin" "$WORK/guard" "$WORK/fakehome"
 echo ok > "$WORK/stub-mode"
+echo 2.6.10 > "$WORK/stub-sbcl-version"
 
 # Stub make: `make -C <release> ... bus-watch bus-host BUS_DEPS_SETUP=...`
 # writes <release>/bin/dsmr-bus-watch and dsmr-bus-host. Each answers --help
@@ -126,7 +146,7 @@ cat > "$WORK/bin/sbcl" <<STUB
 #!/bin/sh
 echo "\$*" >> "$WORK/sbcl.log"
 case "\$*" in
-  --version) echo "SBCL 9.9.stub"; exit 0 ;;
+  --version) echo "SBCL \$(cat "$WORK/stub-sbcl-version")"; exit 0 ;;
   *verify-core-worker.lisp*)
       case "\$(cat "$WORK/stub-mode")" in
         worker-rejected) echo "[verify-core-worker] 0 passed, 1 FAILED - image rejected"; exit 1 ;;
@@ -141,7 +161,7 @@ case "\$*" in
       while :; do sleep 0.1; done ;;
   *--core*)
       cat > /dev/null
-      sha=\$(printf '%s\n' "\$*" | sed -n 's|.*releases/\([0-9a-f]\{40\}\)/core/.*|\1|p')
+      sha=\$(printf '%s\n' "\$*" | sed -n 's|.*releases/\([0-9a-f]\{40\}\)[^/]*/core/.*|\1|p')
       # The single change to the recorded bytes: the commit in id 1's
       # serverInfo.version becomes the commit of the release booted.
       replay() {
@@ -158,7 +178,15 @@ case "\$*" in
       exit 0 ;;
   *build-core.lisp*)
       echo stubcore > "\$DSMR_CORE_OUTPUT"
-      printf 'sbcl-version 9.9.stub\nkind %s\n' "\$DSMR_CORE_KIND" > "\$DSMR_CORE_OUTPUT.manifest"
+      # The single change to the recorded bytes: the sbcl-version value
+      # becomes the version the stub reports.
+      case "\$DSMR_CORE_KIND" in
+        release-worker) src="$MANIFEST_WORKER" ;;
+        *)              src="$MANIFEST_SERVER" ;;
+      esac
+      awk -v v="\$(cat "$WORK/stub-sbcl-version")" \
+          '/^sbcl-version /{ print "sbcl-version " v; next } { print }' \
+          "\$src" > "\$DSMR_CORE_OUTPUT.manifest"
       exit 0 ;;
 esac
 exit 0
@@ -507,6 +535,135 @@ try "it links the bus binaries to the restored release" "resolves to $(readlink 
     test "$(readlink -f "$D/bin/dsmr-bus-watch")" = "$HZ/releases/$C1/bin/dsmr-bus-watch"
 try "the restored release keeps its MANIFEST" "MANIFEST gone" test -f "$HZ/releases/$C1/MANIFEST"
 try "the release left keeps its MANIFEST" "MANIFEST gone" test -f "$HZ/releases/$C2/MANIFEST"
+echo ok > "$WORK/stub-mode"
+
+# ---- a deploy under another SBCL ----------------------------------------
+
+note "a deploy under another SBCL"
+# snapshot <dir>: the sha256 of the type, mode, size and mtime of every entry.
+snapshot() {
+    find "$1" -printf '%P %y %m %s %T@\n' 2>/dev/null | LC_ALL=C sort | sha256sum | awk '{print $1}'
+}
+# read_only <dir>: succeed when <dir> exists and holds no writable non-link entry.
+read_only() {
+    [ -d "$1" ] && [ -z "$(find "$1" ! -type l -perm -u+w 2>/dev/null | head -1)" ]
+}
+HT="$WORK/home-sbcl-current"
+deploy "$HT" "$C1"; deploy "$HT" "$C2"
+# A link with a trailing slash, as a hand-made link on a host may carry.
+ln -sfn "releases/$C2/" "$HT/current"
+HS="$WORK/home-sbcl-roles"
+deploy "$HS" "$C1"; deploy "$HS" "$C2"; deploy "$HS" "$C3"
+snap_ht2=$(snapshot "$HT/releases/$C2")
+snap_hs1=$(snapshot "$HS/releases/$C1")
+snap_hs2=$(snapshot "$HS/releases/$C2")
+echo 2.6.11 > "$WORK/stub-sbcl-version"
+NEW="$C2+sbcl-2.6.11"
+
+deploy "$HT" "$C2"
+try "current built by another SBCL: deploy succeeds" "rc=$RC: $OUT" test "$RC" -eq 0
+try "current built by another SBCL: current names the rebuilt release" "current=$(link "$HT/current")" \
+    test "$(link "$HT/current")" = "releases/$NEW"
+try "current built by another SBCL: previous names the old release" "previous=$(link "$HT/previous")" \
+    test "$(link "$HT/previous")" = "releases/$C2/"
+try "current built by another SBCL: the rebuilt server core records SBCL 2.6.11" \
+    "$(cat "$HT/releases/$NEW/core/dsmr.core.manifest" 2>&1)" \
+    grep -qx 'sbcl-version 2.6.11' "$HT/releases/$NEW/core/dsmr.core.manifest"
+try "current built by another SBCL: the rebuilt worker core records SBCL 2.6.11" \
+    "$(cat "$HT/releases/$NEW/core/dsmr.core.worker.manifest" 2>&1)" \
+    grep -qx 'sbcl-version 2.6.11' "$HT/releases/$NEW/core/dsmr.core.worker.manifest"
+rebuilt_manifest_p() {
+    grep -qx "commit $C2" "$1" && grep -qx 'sbcl-version 2.6.11' "$1"
+}
+try "current built by another SBCL: the rebuilt MANIFEST records the commit and SBCL 2.6.11" \
+    "$(cat "$HT/releases/$NEW/MANIFEST" 2>&1 | head -5)" rebuilt_manifest_p "$HT/releases/$NEW/MANIFEST"
+try "current built by another SBCL: it names the release it leaves and why" "$OUT" \
+    has "$OUT" "export: $HT/releases/$C2 was built by SBCL 2.6.10, running SBCL is 2.6.11; building $HT/releases/$NEW beside it"
+try "current built by another SBCL: it notes which SBCL the old release needs" "$OUT" \
+    has "$OUT" "flip: previous releases/$C2/ was built by SBCL 2.6.10; the launcher starts it only under SBCL 2.6.10, and SBCL 2.6.11 is running"
+unchanged_p() { [ "$(snapshot "$1")" = "$2" ] && [ -f "$1/MANIFEST" ]; }
+try "current built by another SBCL: the old release is unchanged" "snapshot or MANIFEST differs" \
+    unchanged_p "$HT/releases/$C2" "$snap_ht2"
+try "current built by another SBCL: the rebuilt release is read-only" \
+    "writable or absent: $(find "$HT/releases/$NEW" ! -type l -perm -u+w 2>&1 | head -3)" \
+    read_only "$HT/releases/$NEW"
+q0=$(count_lines "$WORK/qlot.log")
+deploy "$HT" "$C2"
+rebuilt_redeploy_p() {
+    test "$RC" -eq 0 && has "$OUT" "export: $HT/releases/$NEW is current; only the host steps run"
+}
+try "rebuilt current under SBCL 2.6.11: a redeploy runs only the host steps" "rc=$RC: $OUT" rebuilt_redeploy_p
+try "rebuilt current under SBCL 2.6.11: a redeploy rebuilds nothing" \
+    "qlot lines $q0 -> $(count_lines "$WORK/qlot.log")" test "$(count_lines "$WORK/qlot.log")" -eq "$q0"
+
+rm -f "$WORK/guard.hit"
+rollback "$HT"
+try "rollback across an SBCL upgrade succeeds" "rc=$RC: $OUT" test "$RC" -eq 0
+try "rollback across an SBCL upgrade: current names the old release" "current=$(link "$HT/current")" \
+    test "$(link "$HT/current")" = "releases/$C2/"
+try "rollback across an SBCL upgrade ran no make, git, qlot, or sbcl" "$(cat "$WORK/guard.hit" 2>/dev/null)" \
+    test ! -e "$WORK/guard.hit"
+try "rollback across an SBCL upgrade names the SBCL the restored release needs" "$OUT" \
+    has "$OUT" "rollback: releases/$C2/ was built by SBCL 2.6.10 and releases/$NEW by SBCL 2.6.11; the launcher starts releases/$C2/ only under SBCL 2.6.10"
+LERR=$(timeout 20 env -i HOME="$WORK/fakehome" PATH="$WORK/bin:$PATH" SBCL="$WORK/bin/sbcl" \
+           XDG_STATE_HOME="$WORK/launch-state" "$HT/current/bin/dsmr-mcp-launch" </dev/null 2>&1 >/dev/null)
+LRC=$?
+try "the launcher refuses a release SBCL 2.6.10 built while SBCL 2.6.11 runs" "rc=$LRC: $LERR" test "$LRC" -eq 78
+try "that launcher refusal names both SBCL versions" "$LERR" \
+    has "$LERR" "was built by SBCL 2.6.10, running SBCL is 2.6.11"
+q0=$(count_lines "$WORK/qlot.log")
+deploy "$HT" "$C2"
+try "after a rollback, deploying the commit again under SBCL 2.6.11 succeeds" "rc=$RC: $OUT" test "$RC" -eq 0
+try "after a rollback under SBCL 2.6.11, current names the rebuilt release again" "current=$(link "$HT/current")" \
+    test "$(link "$HT/current")" = "releases/$NEW"
+try "after a rollback under SBCL 2.6.11, previous names the old release again" "previous=$(link "$HT/previous")" \
+    test "$(link "$HT/previous")" = "releases/$C2/"
+reused_p() {
+    test "$(count_lines "$WORK/qlot.log")" -eq "$q0" && has "$OUT" "is complete; verifying it again without a rebuild"
+}
+try "after a rollback under SBCL 2.6.11, the redeploy reuses the rebuilt release" \
+    "qlot lines $q0 -> $(count_lines "$WORK/qlot.log"): $OUT" reused_p
+D="$WORK/dest-sbcl"
+mkdir -p "$D"
+: > "$D/bin"
+rollback "$HT" HOST_LINKS= BINDIR="$D/bin" SKILLDIR="$D/claude/skills" AGENTDIR="$D/claude" SUBAGENTDIR="$D/claude/agents"
+try "a links failure after a rollback across an SBCL upgrade stops it" "rc=$RC: $OUT" test "$RC" -eq 1
+try "its remedy names the deploy that makes a release the running SBCL built current" "$OUT" \
+    has "$OUT" "current is releases/$C2/; the launcher starts it only under SBCL 2.6.10; fix the cause and run make deploy REF=$C2, which makes a release of that commit the running SBCL built current and finishes the host steps"
+rm -f "$D/bin"
+
+deploy "$HS" "$C2"
+try "previous built by another SBCL: deploy succeeds" "rc=$RC: $OUT" test "$RC" -eq 0
+try "previous built by another SBCL: current names the rebuilt release" "current=$(link "$HS/current")" \
+    test "$(link "$HS/current")" = "releases/$C2+sbcl-2.6.11"
+try "previous built by another SBCL: the old release is unchanged" "snapshot or MANIFEST differs" \
+    unchanged_p "$HS/releases/$C2" "$snap_hs2"
+deploy "$HS" "$C1"
+try "unnamed release built by another SBCL: deploy succeeds" "rc=$RC: $OUT" test "$RC" -eq 0
+try "unnamed release built by another SBCL: current names the rebuilt release" "current=$(link "$HS/current")" \
+    test "$(link "$HS/current")" = "releases/$C1+sbcl-2.6.11"
+try "unnamed release built by another SBCL: it keeps its MANIFEST" "MANIFEST gone" \
+    test -f "$HS/releases/$C1/MANIFEST"
+try "unnamed release built by another SBCL: it is unchanged" "snapshot differs" \
+    test "$(snapshot "$HS/releases/$C1")" = "$snap_hs1"
+rollback "$HS"
+try "rollback between two releases SBCL 2.6.11 built succeeds" "rc=$RC: $OUT" test "$RC" -eq 0
+try "rollback between two releases SBCL 2.6.11 built prints no SBCL note" "$OUT" lacks "$OUT" "was built by SBCL"
+
+: > "$WORK/stub-sbcl-version"
+HE="$WORK/home-sbcl-noversion"
+deploy "$HE" "$C1"
+try "an SBCL that prints no version: deploy is refused" "rc=$RC: $OUT" test "$RC" -eq 1
+try "an SBCL that prints no version: the refusal names the cause" "$OUT" has "$OUT" "--version printed no version"
+try "an SBCL that prints no version: the refusal creates no home" "home exists" test ! -e "$HE"
+echo 2.6.11/x > "$WORK/stub-sbcl-version"
+HE="$WORK/home-sbcl-badversion"
+deploy "$HE" "$C1"
+try "an SBCL version that cannot name a directory: deploy is refused" "rc=$RC: $OUT" test "$RC" -eq 1
+try "an SBCL version that cannot name a directory: the refusal names the cause" "$OUT" \
+    has "$OUT" "cannot name a release directory"
+try "an SBCL version that cannot name a directory: the refusal creates no home" "home exists" test ! -e "$HE"
+echo 2.6.10 > "$WORK/stub-sbcl-version"
 echo ok > "$WORK/stub-mode"
 
 # ---- host destinations -------------------------------------------------

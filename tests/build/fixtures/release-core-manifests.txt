@@ -1,0 +1,33 @@
+release-core.manifest and release-core-worker.manifest: provenance
+
+What they are: the first three lines, byte for byte, of the two core manifests
+scripts/build-core.lisp wrote for a real release:
+<release>/core/dsmr.core.manifest (kind release-server) and
+<release>/core/dsmr.core.worker.manifest (kind release-worker). The stub SBCL
+in tests/build/deploy-test.sh replays the one for DSMR_CORE_KIND when it is run
+with build-core.lisp, with one change to the recorded bytes: the value of the
+sbcl-version line becomes the version the stub reports.
+
+Recorded: 2026-11-29 (UTC), host ghost, release a8a8a56fe81fab6f22993620d0cfdd467a58dbc4
+SBCL: SBCL 2.6.10 (sbcl --version)
+Command: R=~/.local/share/dsmr-mcp/releases/a8a8a56fe81fab6f22993620d0cfdd467a58dbc4/core
+         head -n 3 $R/dsmr.core.manifest > tests/build/fixtures/release-core.manifest
+         head -n 3 $R/dsmr.core.worker.manifest > tests/build/fixtures/release-core-worker.manifest
+         chmod 0644 tests/build/fixtures/release-core*.manifest
+
+The root lines that follow in the real manifests are left out: nothing under
+test reads them, and each names an absolute path on the recording host.
+deploy-test reads the sbcl-version and kind lines. The commit line is replayed
+as recorded and read by nothing under test.
+
+States: the recorded state is a core built by the SBCL that is running. The
+other state the deploy must tell apart, a core built by an SBCL other than the
+running one, is the same recorded bytes read while the stub reports another
+version. No capture of a manifest SBCL 2.6.11 built exists, because SBCL 2.6.11
+was not installed when these were recorded: the stub derives one by replacing
+only the sbcl-version value, and reports `SBCL 2.6.11` in the format of the
+recorded sbcl --version line above.
+
+Re-record both files from the first release built after the SBCL upgrade, and
+whenever scripts/build-core.lisp changes the order or format of these lines.
+deploy-test.sh refuses to run unless each first line starts `sbcl-version `.

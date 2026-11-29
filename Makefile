@@ -1091,7 +1091,10 @@ qlot-lock:
 ## deploy: build a release of REF and make it the one servers run.
 ##
 ##   The only target that changes what a server runs. Exports the commit REF
-##   names with git archive into $(DSMR_HOME)/releases/<sha>/, takes its
+##   names with git archive into $(DSMR_HOME)/releases/<sha>/, or into
+##   releases/<sha>+sbcl-<version>/ when releases/<sha>/ is a complete release
+##   another SBCL built, so a redeploy after an SBCL upgrade builds the commit
+##   again beside releases/<sha>/; takes its
 ##   dependencies from the committed qlfile and qlfile.lock through qlot,
 ##   builds a sealed server core, a worker core and the two bus binaries there
 ##   with plain SBCL, and boots the release's own launcher to answer initialize
@@ -1125,7 +1128,10 @@ deploy:
 ##   commit now current, then repairs a missing bus binary link in $(BINDIR)
 ##   and copies the restored release's skills, agent definitions and harness
 ##   files, behind the same in-place-edit check as deploy.
-##   Builds nothing and runs no git, qlot, sbcl or make. Running servers and
+##   Builds nothing and runs no git, qlot, sbcl or make. A release another
+##   SBCL built is restored all the same, and the launcher refuses to start
+##   from it until that SBCL runs again; make deploy REF=<sha> builds that
+##   commit for the running SBCL instead. Running servers and
 ##   the running bus service keep their release until they restart. The same
 ##   scratch-home rule as deploy applies.
 rollback:
