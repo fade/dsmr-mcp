@@ -29,6 +29,14 @@ Fixes on =main= after the v0.1.0 tag, ahead of the next release:
   =make install-harness= are retired and refuse. A first deploy on a host needs
   qlot provisioned; see [[file:installation.org::*First deploy on a host][First
   deploy on a host]] and [[file:operations.org::*Releases][Releases]].
+- *An SBCL upgrade needs only a redeploy.* After you install a new SBCL,
+  =make deploy REF=<sha>= for the commit =current= names builds that commit
+  with the running SBCL in =releases/<sha>+sbcl-<version>/=, verifies it, and
+  makes it =current=. The release the earlier SBCL built stays as =previous=,
+  unchanged. =make rollback= still restores it and notes which SBCL it needs,
+  and the launcher then refuses to start it (exit 78) while the new SBCL runs.
+  See
+  [[file:operations.org::*After an SBCL upgrade][After an SBCL upgrade]].
 - *Hermetic workers boot from a core and survive memory pressure.* A hermetic
   worker now boots from its own prebuilt image, =dsmr.core.worker=, in about a
   tenth of a second, so the pool keeps no warm standby: a worker starts on a

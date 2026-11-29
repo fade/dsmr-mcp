@@ -32,14 +32,19 @@
 # Gates, before anything is created under the home: a home other than the
 # default does not write to the host's own BINDIR, SKILLDIR, AGENTDIR or
 # SUBAGENTDIR unless HOST_LINKS is 0, the home is not inside a git work tree,
-# REPO has no uncommitted change to a tracked file, and REF is reachable from a
-# branch on origin. A refusal changes nothing.
+# REPO has no uncommitted change to a tracked file, REF is reachable from a
+# branch on origin, and $SBCL --version reports a version that can name a
+# directory: a letter or digit, then letters, digits, `.`, `_`, or `-`. A refusal
+# changes nothing.
 #
 # One flock on <home>/deploy.lock covers a whole deploy or rollback;
 # <home>/deploy.holder names the process that holds it.
 #
 # Stages, each logged on stderr as `deploy: <stage>: ...`:
-#   export        git archive of the commit into <home>/releases/<sha>/
+#   export        git archive of the commit into <home>/releases/<sha>/, or
+#                 <home>/releases/<sha>+sbcl-<version>/ when releases/<sha>/ is
+#                 a complete release whose cores another SBCL built (<version>
+#                 as $SBCL --version reports it)
 #   dependencies  qlot install and qlot bundle into <release>/deps
 #   build-server  the sealed release-server core, built by plain SBCL
 #   build-worker  the release-worker core, <release>/core/dsmr.core.worker,
@@ -81,9 +86,19 @@
 # previous names verifies it again and, on a failure, keeps its MANIFEST. A
 # current or previous release with no MANIFEST is refused, not removed.
 #
+# The release directory, resolved under the lock: releases/<sha>+sbcl-<version>
+# when it exists; else releases/<sha> when it is absent, has no MANIFEST, or
+# both its core manifests record the running SBCL; else
+# releases/<sha>+sbcl-<version>. A deploy never verifies, removes, or changes a
+# complete release (one with a MANIFEST) whose cores another SBCL built. A
+# deploy of the commit current names runs only the host steps when the running
+# SBCL built current.
+#
 # rollback runs check-copies with the release it leaves as the base, swaps
 # current and previous with two renames, then runs the links and copies
-# stages. It runs no git, qlot, sbcl or make.
+# stages. It reads both releases' server core manifests and notes when another
+# SBCL built the release it restores, which the launcher starts only under that
+# SBCL. It runs no git, qlot, sbcl, or make.
 set -euo pipefail
 
 # Directories this script creates are 0755 and files 0644 or 0755 whatever the
@@ -377,6 +392,46 @@ copy_files() {
   say "copies: $copied copied, $same already equal, into $SKILLDIR, $SUBAGENTDIR and $AGENTDIR"
 }
 
+# core_sbcl_mismatch <release dir> <version>
+# Print nothing and return 1 when both core/dsmr.core.manifest and
+# core/dsmr.core.worker.manifest of <release dir> record sbcl-version
+# <version>. Otherwise print the version the first differing manifest records,
+# or unknown when that file or its sbcl-version line is missing, and return 0.
+core_sbcl_mismatch() {
+  local rel="$1" want="$2" m have
+  for m in "$rel/core/dsmr.core.manifest" "$rel/core/dsmr.core.worker.manifest"; do
+    have="$(manifest_sbcl_version "$m" || true)"
+    if [ "$have" != "$want" ]; then
+      printf '%s\n' "${have:-unknown}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# release_name <home> <sha> <version>
+# Print the directory under <home>/releases that a deploy of <sha> under SBCL
+# <version> uses: <sha>+sbcl-<version> when that directory exists. Otherwise
+# print <sha> when <home>/releases/<sha> is one of these:
+#   absent;
+#   without a MANIFEST;
+#   a release whose two core manifests both record <version>.
+# In every other case print <sha>+sbcl-<version>. A complete release whose
+# cores another SBCL built is never the target, so a deploy never verifies,
+# removes, or changes it.
+release_name() {
+  local home="$1" sha="$2" version="$3"
+  local suffixed="$sha+sbcl-$version" plain="$1/releases/$2"
+  if [ -e "$home/releases/$suffixed" ]; then
+    printf '%s\n' "$suffixed"
+  elif [ ! -e "$plain" ] || [ ! -f "$plain/MANIFEST" ] \
+         || ! core_sbcl_mismatch "$plain" "$version" >/dev/null; then
+    printf '%s\n' "$sha"
+  else
+    printf '%s\n' "$suffixed"
+  fi
+}
+
 deploy() {
   local repo="${REPO:-}" ref="${REF:-}" qlot="${QLOT:-}" sbcl="${SBCL:-sbcl}"
   [ -n "$ref" ] || die "REF is empty; run make deploy REF=<sha>"
@@ -410,15 +465,29 @@ deploy() {
       die "$sha is on no origin branch; push it, then re-run"
     fi
   fi
+  local sbcl_running
+  sbcl_running="$(SBCL="$sbcl" running_sbcl_version || true)"
+  if [ -z "$sbcl_running" ]; then
+    die "$sbcl --version printed no version; check that $sbcl runs"
+  fi
+  if ! [[ "$sbcl_running" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    die "$sbcl reports version $sbcl_running, which cannot name a release directory; check what $sbcl --version prints"
+  fi
 
   mkdir -p "$home"
   take_lock "$home" "sha $sha"
   FAIL_NOTE="; current is unchanged"
   mkdir -p "$home/releases"
 
-  local rel="$home/releases/$sha"
+  local relname recorded
+  relname="$(release_name "$home" "$sha" "$sbcl_running")"
+  local rel="$home/releases/$relname"
   local t0 role
   say "deploy $sha into $home"
+  if [ "$relname" != "$sha" ] && [ ! -e "$rel" ]; then
+    recorded="$(core_sbcl_mismatch "$home/releases/$sha" "$sbcl_running" || true)"
+    say "export: $home/releases/$sha was built by SBCL $recorded, running SBCL is $sbcl_running; building $rel beside it"
+  fi
   role="$(live_role "$rel" "$home")"
 
   if [ -n "$role" ] && [ ! -f "$rel/MANIFEST" ]; then
@@ -435,8 +504,8 @@ deploy() {
       prev_rel="$home/$(readlink "$home/previous")"
     fi
     check_copies "$rel" "$prev_rel" || fail check-copies "$COPY_PROBLEM"
-    say "flip: current already names releases/$sha"
-    FAIL_NOTE="; current is releases/$sha; fix the cause and run make deploy REF=$sha again, which repeats only the host steps"
+    say "flip: current already names releases/$relname"
+    FAIL_NOTE="; current is releases/$relname; fix the cause and run make deploy REF=$sha again, which repeats only the host steps"
     link_bus_binaries "$home" || fail links "$LINK_PROBLEM"
     copy_files "$rel" || fail copies "$COPY_PROBLEM"
     return 0
@@ -588,16 +657,22 @@ deploy() {
   if [ -L "$current" ]; then
     local old
     old="$(readlink "$current")"
-    if [ "$old" != "releases/$sha" ]; then
+    if [ "$old" != "releases/$relname" ]; then
       ln -sfn "$old" "$home/previous.new"
       mv -Tf "$home/previous.new" "$home/previous"
       say "flip: previous -> $old"
+      recorded="$(manifest_sbcl_version "$home/$old/core/dsmr.core.manifest" || true)"
+      if [ -z "$recorded" ]; then
+        say "flip: previous $old records no sbcl-version in core/dsmr.core.manifest; the launcher refuses to start it under any SBCL"
+      elif [ "$recorded" != "$sbcl_running" ]; then
+        say "flip: previous $old was built by SBCL $recorded; the launcher starts it only under SBCL $recorded, and SBCL $sbcl_running is running"
+      fi
     fi
   fi
-  ln -sfn "releases/$sha" "$home/current.new"
+  ln -sfn "releases/$relname" "$home/current.new"
   mv -Tf "$home/current.new" "$current"
-  say "flip: current -> releases/$sha"
-  FAIL_NOTE="; current is releases/$sha; fix the cause and run make deploy REF=$sha again, which repeats only the host steps"
+  say "flip: current -> releases/$relname"
+  FAIL_NOTE="; current is releases/$relname; fix the cause and run make deploy REF=$sha again, which repeats only the host steps"
 
   link_bus_binaries "$home" || fail links "$LINK_PROBLEM"
   copy_files "$rel" || fail copies "$COPY_PROBLEM"
@@ -643,8 +718,9 @@ rdie() { printf 'rollback: %s\n' "$*" >&2; exit 1; }
 # rollback
 # Check the copies against the release being left, swap current and previous
 # with two renames, then repair the bus binary links and copy the restored
-# release's skills, agent definitions and harness files. Runs no git, qlot, sbcl
-# or make.
+# release's skills, agent definitions and harness files. Reads both releases'
+# server core manifests and notes when another SBCL built the restored release.
+# Runs no git, qlot, sbcl, or make.
 rollback() {
   local home cur prev
   LOG_PREFIX=rollback
@@ -672,10 +748,22 @@ rollback() {
   mv -Tf "$home/current.new" "$home/current"
   mv -Tf "$home/previous.new" "$home/previous"
   printf 'current -> %s (commit %s)\n' "$prev" "$(manifest_commit "$home/$prev")"
+  local built_prev built_cur commit remedy
+  built_prev="$(manifest_sbcl_version "$home/$prev/core/dsmr.core.manifest" || true)"
+  built_cur="$(manifest_sbcl_version "$home/$cur/core/dsmr.core.manifest" || true)"
+  commit="$(manifest_commit "$home/$prev")"
+  remedy="fix the cause and run make deploy REF=$commit to finish the host steps, not a second rollback, which swaps back"
+  if [ -z "$built_prev" ]; then
+    say "$prev records no sbcl-version in core/dsmr.core.manifest; the launcher refuses to start it under any SBCL"
+    remedy="the launcher refuses to start it; fix the cause and run make deploy REF=$commit, which makes a release of that commit the running SBCL built current and finishes the host steps"
+  elif [ "$built_prev" != "$built_cur" ]; then
+    say "$prev was built by SBCL $built_prev and $cur by SBCL ${built_cur:-unknown}; the launcher starts $prev only under SBCL $built_prev"
+    remedy="the launcher starts it only under SBCL $built_prev; fix the cause and run make deploy REF=$commit, which makes a release of that commit the running SBCL built current and finishes the host steps"
+  fi
   link_bus_binaries "$home" \
-    || rdie "links failed: $LINK_PROBLEM; current is $prev; fix the cause and run make deploy REF=$(manifest_commit "$home/$prev") to finish the host steps, not a second rollback, which swaps back"
+    || rdie "links failed: $LINK_PROBLEM; current is $prev; $remedy"
   copy_files "$home/$prev" \
-    || rdie "copies failed: $COPY_PROBLEM; current is $prev; fix the cause and run make deploy REF=$(manifest_commit "$home/$prev") to finish the host steps, not a second rollback, which swaps back"
+    || rdie "copies failed: $COPY_PROBLEM; current is $prev; $remedy"
 }
 
 # verify_initialize <release> <sbcl> <scratch> <commit>

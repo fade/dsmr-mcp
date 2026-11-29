@@ -485,14 +485,16 @@ server, a worker, the bus service or a watcher loads.
 ** The deploy home
 
 Releases live under the deploy home, =DSMR_HOME=, which defaults to
-=${XDG_DATA_HOME:-~/.local/share}/dsmr-mcp=:
+=${XDG_DATA_HOME:-~/.local/share}/dsmr-mcp=. In the table, =<release>= is
+either release directory name.
 
 | Path                         | Contents                                                                                    |
 |------------------------------+---------------------------------------------------------------------------------------------|
-| =releases/<sha>/=            | One release: the exported tree, its dependency bundle in =deps/=, its images and binaries  |
-| =releases/<sha>/core/=       | =dsmr.core= (the server image) and =dsmr.core.worker= (the worker image), each with a manifest |
-| =releases/<sha>/bin/=        | =dsmr-mcp-launch=, =dsmr-bus-watch= and =dsmr-bus-host=                                     |
-| =releases/<sha>/MANIFEST=    | The release record; a release directory without one is incomplete                          |
+| =releases/<sha>/=            | One release of that commit: the exported tree, its dependency bundle in =deps/=, its images and binaries |
+| =releases/<sha>+sbcl-<version>/= | The same commit built by SBCL =<version>=, made when =releases/<sha>/= holds images another SBCL built |
+| =<release>/core/=            | =dsmr.core= (the server image) and =dsmr.core.worker= (the worker image), each with a manifest |
+| =<release>/bin/=             | =dsmr-mcp-launch=, =dsmr-bus-watch= and =dsmr-bus-host=                                     |
+| =<release>/MANIFEST=         | The release record; a release directory without one is incomplete                          |
 | =current=                    | Link to the release servers start from                                                     |
 | =previous=                   | Link to the release =current= named before the last flip                                   |
 | =deploy.lock=, =deploy.holder= | The lock one deploy or rollback holds, and the process holding it                       |
@@ -511,7 +513,8 @@ Releases live under the deploy home, =DSMR_HOME=, which defaults to
 | =dependency=              | One line per locked dependency: its name and version or commit        |
 
 A finished release is read-only. Releases are never pruned automatically;
-remove an old =releases/<sha>/= by hand once no running process uses it.
+remove an old release directory, under either name, by hand once no running
+process uses it and neither =current= nor =previous= names it.
 
 ** Deploying a release
 
@@ -529,13 +532,18 @@ Before it creates anything, the deploy refuses:
   this, and the release records it);
 - a deploy home inside a git work tree;
 - a scratch =DSMR_HOME= whose host destinations are still the host's own (see
-  below).
+  below);
+- an SBCL whose =--version= prints no version, or a version that cannot name a
+  directory.
 
 Before the export it also refuses a qlot checkout that is missing or not at
 the commit =QLOT_COMMIT= names. It then runs these stages, each logged on standard error as
 =deploy: <stage>: ...=:
 
-1. =export=: =git archive= of the commit into =releases/<sha>/=.
+1. =export=: =git archive= of the commit into =releases/<sha>/=, or into
+   =releases/<sha>+sbcl-<version>/= when =releases/<sha>/= is a complete
+   release whose images another SBCL built. =<version>= is the version
+   =sbcl --version= reports.
 2. =dependencies=: =qlot install= and =qlot bundle= from the committed
    =qlfile= and =qlfile.lock= into =deps/=.
 3. =build-server=, =build-worker=, =build-bus=: the sealed server image, the
@@ -558,9 +566,13 @@ the commit =QLOT_COMMIT= names. It then runs these stages, each logged on standa
 A failure before the flip prints =deploy: <stage> failed: ...; current is
 unchanged= and exits 1. A failure after the flip names the release now current
 and the deploy that finishes the host steps. Deploying the commit that
-=current= names runs only the host steps. Deploying any other commit that
-already has a release verifies it again without rebuilding. One deploy runs at
-a time per deploy home.
+=current= names runs only the host steps when the running SBCL built that
+release. Deploying any other commit that already has a release the running
+SBCL built verifies it again without rebuilding. The deploy reuses
+=releases/<sha>+sbcl-<version>/= when it exists, otherwise =releases/<sha>/=
+when the running SBCL built both its images. It never verifies, removes, or
+changes a complete release (one with a =MANIFEST=) whose images another SBCL
+built. One deploy runs at a time per deploy home.
 
 Run =make check-skills=, =make check-agents=, and =make check-harness= before
 a deploy to see which deployed files differ from the tree. Port an edit you
@@ -578,6 +590,27 @@ make deploy REF=HEAD DSMR_HOME=$(mktemp -d) ALLOW_UNPUBLISHED=1 HOST_LINKS=0
 exercise them against scratch directories instead, set =BINDIR=,
 =SKILLDIR=, =AGENTDIR= and =SUBAGENTDIR= to scratch paths.
 
+** After an SBCL upgrade
+
+SBCL refuses an image that another SBCL build saved. The launcher therefore
+exits 78, naming both versions, when another SBCL built the release's server
+image. When the server image matches the running SBCL and only the worker
+image was built by another SBCL, the launcher starts the server and withholds
+the worker image. After installing a new SBCL, run the deploy on each host for
+the commit =current= names:
+
+#+begin_src sh
+home=${DSMR_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/dsmr-mcp}
+make deploy REF=$(awk '$1 == "commit" { print $2; exit }' "$home/current/MANIFEST")
+#+end_src
+
+The deploy builds =releases/<sha>+sbcl-<version>/= with the running SBCL,
+verifies it, and makes it =current=. The release the earlier SBCL built
+becomes =previous= and is not changed. No new commit is needed, and
+=make register= needs no second run, since the registration names
+=current/bin/dsmr-mcp-launch=. For running sessions and the bus service, see
+[[*What a deploy reaches, and when][What a deploy reaches, and when]].
+
 ** Rolling back
 
 #+begin_src sh
@@ -589,6 +622,17 @@ current, then repairs the bus binary links and copies the restored release's
 skills, agent definitions and harness files, behind the same in-place-edit
 check as a deploy. It builds nothing and runs no git, qlot, SBCL or make. A
 second rollback swaps back.
+
+A rollback runs no SBCL, so it restores =previous= whatever SBCL built it,
+and prints a note when that SBCL differs from the one that built the release
+it leaves. After the first deploy under a new SBCL, =previous= is the release
+the earlier SBCL built, and the launcher refuses to start from it (exit 78)
+while the new SBCL runs. To run that commit under the new SBCL, run
+=make deploy REF=<sha>= for it instead of =make rollback=. After a rollback
+onto such a release, =make rollback= again swaps back, and
+=make deploy REF=<sha>= for the commit =current= names makes its
+=+sbcl-<version>= release current without a rebuild. Installing the earlier
+SBCL again makes the release it built start.
 
 ** Checking a release
 
@@ -629,8 +673,10 @@ The release launcher, =current/bin/dsmr-mcp-launch=, boots the release's
 server image and nothing else. It exits 78 with one line on standard error,
 naming the reason and the remedy, when the release is missing, incomplete,
 inside a git work tree, owned by another user, group- or world-writable, or
-built by another SBCL, or when its image does not boot. A release server also
-exits 78 when its image is not sealed or the guard finds a tie.
+built by another SBCL, or when its image does not boot. For a release
+another SBCL built, see [[*After an SBCL upgrade][After an SBCL upgrade]]. A
+release server also exits 78 when its image is not sealed or the guard finds a
+tie.
 
 The launcher in a checkout, =scripts/dsmr-mcp-launch.sh=, only forwards to
 =<DSMR_HOME>/current/bin/dsmr-mcp-launch= and logs that it did. With no
