@@ -1,0 +1,52 @@
+kitty remote-control replies recorded from a real kitty 0.51.1 on 2026-12-02.
+Placeholders: <SOCK> is the kitty listen address, <C> the window the capture ran
+from, <A> and <B> the ids kitty gave the probe windows, and <DEAD> an id no window held.
+Each probe tab ran `sleep 10` (or `true`) and closed itself; focus did not move.
+
+launch.out
+  kitten @ --to <SOCK> launch --type=tab --keep-focus --match 'window_id:<C>' \
+      --tab-title sisters-probe-a -- sleep 10 > launch.out
+  Byte-exact stdout redirect: the new window's id and a newline.
+
+launch-no-response.out
+  kitten @ --to <SOCK> launch --type=tab --keep-focus --no-response \
+      --match 'window_id:<DEAD> or window_id:<A>' --tab-title sisters-probe-b \
+      -- sleep 10 > launch-no-response.out
+  Byte-exact stdout redirect, 0 bytes. The launcher never passes --no-response;
+  the file stands in for a successful launch that prints no window id.
+
+launch-os-window.out
+  kitten @ --to <SOCK> launch --type=os-window --keep-focus \
+      --tab-title sisters-probe-os -- sleep 3 > launch-os-window.out
+  Recorded 2026-12-02 from kitty 0.51.1, from a shell inside that kitty. Byte-exact
+  stdout redirect: the new window's id and a newline (exit 0). The probe closed
+  itself after 3 seconds; no listing held it afterwards.
+
+launch-no-match.err, launch-no-match.rc
+  kitten @ --to <SOCK> launch --type=tab --keep-focus \
+      --match 'window_id:<A> or window_id:<B>' --tab-title sisters-probe-c \
+      -- true > /dev/null 2> launch-no-match.err; echo $? > launch-no-match.rc
+  Run after probes A and B had closed. Byte-exact stderr redirect and the
+  exit status as one decimal line. Stdout was empty and the window set was
+  unchanged afterwards. The text names the first term only and reads as a
+  parse error: kitty retries a tab expression that matched nothing as a window
+  expression.
+
+ls.json
+  kitten @ --to <SOCK> ls | jq '[ .[] | select([.tabs[].title] | index("sisters-probe-b") != null)
+      | {id, is_focused, is_active, tabs: [ .tabs[]
+        | select(.title == "sisters-probe-a" or .title == "sisters-probe-b")
+        | {id, title, is_focused, is_active, windows: [ .windows[] | {id, title, is_focused} ]} ]} ]'
+  Both probe tabs sat in one OS window together with the capture window.
+  Every other OS window, tab and field (environment, command line, working
+  directory, processes) was cut.
+
+Captured:  a successful tab launch beside a live window; the same with
+           --no-response; a launch whose --match named only closed windows; a
+           successful os-window launch.
+Not captured: a launch refused for any reason other than a closed window; a
+           successful launch whose stdout is non-empty but not a window id; an
+           OS window closed as a whole mid-run (the test models it by closing
+           every window in the stub); a window list taken after launches or
+           closes (the stub rebuilds one in ls.json's shape, and a test checks
+           that its starting list equals ls.json).

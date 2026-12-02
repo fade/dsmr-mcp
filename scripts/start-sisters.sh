@@ -98,6 +98,16 @@ Roles:
       --no-role         Open a bare session with no starting prompt at all
 
 Launching:
+  Every tab of a run opens in one OS window (kitty's top-level window, not a
+  window inside a tab). With --window, a new OS window takes the first tab and
+  the rest join it. Without --window, run inside the kitty it addresses and
+  every tab joins the OS window you ran it from; run anywhere else and every
+  tab joins the OS window the first tab opened in. Before each later launch the
+  run asks kitty which windows that OS window holds, so a session that exits
+  does not move the rest. The run stops, and lists the repositories it did not
+  start, when that OS window has closed or kitty refuses a launch. Running the
+  same command again skips the repositories whose tab is open and starts the
+  rest.
   -p, --permission-mode MODE
                         Value passed to claude --permission-mode
                         (default: $PERMISSION_MODE)
@@ -113,7 +123,7 @@ Launching:
                         of simultaneous starts contends on shared per-user
                         state, and a session that loses that race is not told.
       --no-stagger      Start them as fast as kitty accepts them
-  -w, --window          Put the tabs in a new OS window instead of this one
+  -w, --window          Put the tabs in a new OS window, even when run inside kitty
   -t, --to SOCKET       kitty remote control socket, e.g. unix:/tmp/kitty-1234
                         (default: \$KITTY_LISTEN_ON, else auto-discovered)
   -f, --force           Open a tab even if one with that title already exists
@@ -451,7 +461,18 @@ fi
 
 kitty_rc() { kitten @ --to "$KITTY_SOCKET" "$@"; }
 
+# Read `kitten @ ls` JSON on stdin. Print the id of the OS window holding
+# window $1, or nothing.
+os_of_window() {
+    jq -r --argjson w "$1" '[.[] | select(any(.tabs[].windows[]; .id == $w)) | .id] | first // empty'
+}
+# Read `kitten @ ls` JSON on stdin. Print the id of every window in OS window $1.
+window_ids_in() {
+    jq -r --argjson os "$1" '.[] | select(.id == $os) | .tabs[].windows[].id'
+}
+
 if ((!DRY_RUN)); then
+    command -v jq >/dev/null 2>&1 || die "jq not found; it reads kitty's window list"
     kitty_rc ls >/dev/null 2>&1 ||
         die "kitty remote control is not answering on $KITTY_SOCKET"
 fi
@@ -486,6 +507,57 @@ for _d in "$HOME/.local/bin" "$HOME/.npm-global/bin"; do
 done
 unset _d
 
+# The OS window every tab of the run joins (kitty's id for it), set once.
+# Inside the driven kitty it is the caller's own, provided kitty lists the
+# caller's window; a stale KITTY_WINDOW_ID is treated as not inside kitty.
+# Otherwise it is set from the first launch.
+os_id=""
+if ((!NEW_WINDOW && !DRY_RUN)) && [[ -n ${KITTY_LISTEN_ON:-} && $KITTY_LISTEN_ON == "$KITTY_SOCKET" &&
+    ${KITTY_WINDOW_ID:-} =~ ^[1-9][0-9]*$ ]]; then
+    os_id=$(kitty_rc ls 2>/dev/null | os_of_window "$KITTY_WINDOW_ID") || true
+    [[ -n $os_id ]] ||
+        printf '%s: KITTY_WINDOW_ID=%s is not a window in %s; placing tabs as if outside kitty\n' \
+            "$PROGNAME" "$KITTY_WINDOW_ID" "$KITTY_SOCKET" >&2
+fi
+# A dry run does not ask kitty; it shows a placeholder where the run would match.
+dry_inside=0
+if ((NEW_WINDOW == 0 && DRY_RUN)) && [[ -n ${KITTY_LISTEN_ON:-} && $KITTY_LISTEN_ON == "$KITTY_SOCKET" &&
+    ${KITTY_WINDOW_ID:-} =~ ^[1-9][0-9]*$ ]]; then
+    dry_inside=1
+fi
+
+# Print the repositories from index $1 on that this run would still start.
+pending_from() {
+    local j
+    for ((j = $1; j < ${#names[@]}; j++)); do
+        if ((!FORCE)) && [[ -n $existing ]] && grep -qxF -- "${names[j]}" <<<"$existing"; then
+            continue
+        fi
+        printf '%s\n' "${names[j]}"
+    done
+}
+
+# End a run that cannot go on, with exit 1. $1 is the index of the first
+# repository not attempted, $2 is 1 when kitty refused a launch (non-zero
+# exit), $3 is the diagnostic.
+stop_run() {
+    local list=() n
+    printf '%s: %s\n' "$PROGNAME" "$3" >&2
+    if (($2)) && [[ -n ${match:-} ]]; then
+        printf '%s: the launch named %s; kitty refuses a launch when none of those windows is open\n' \
+            "$PROGNAME" "$match" >&2
+    fi
+    while IFS= read -r n; do list+=("$n"); done < <(pending_from "$1")
+    if ((${#list[@]})); then
+        printf '%s: not started: %s\n' "$PROGNAME" "${list[*]}" >&2
+        ((FORCE)) ||
+            printf '%s: running the same command again skips repositories whose tab is open and starts the rest\n' \
+                "$PROGNAME" >&2
+    fi
+    printf '\n%d opened, %d skipped, %d not started\n' "$launched" "$skipped" "${#list[@]}"
+    exit 1
+}
+
 launched=0
 skipped=0
 for i in "${!names[@]}"; do
@@ -498,9 +570,24 @@ for i in "${!names[@]}"; do
         continue
     fi
 
-    launch_args=(launch --type=tab --tab-title "$name" --cwd "$path")
-    # The first tab may open a new OS window; the rest join whatever window the
-    # run is targeting, or they would each get one of their own.
+    # Without a match kitty puts a new tab in its active OS window, which follows
+    # focus while a run waits out the stagger. Name every window the OS window
+    # holds now, so a session that has exited does not strand the rest.
+    launch_args=(launch --type=tab)
+    match=""
+    if [[ -n $os_id ]]; then
+        if ! ls_json=$(kitty_rc ls 2>/dev/null); then
+            stop_run "$i" 0 "kitty stopped answering on $KITTY_SOCKET"
+        fi
+        members=$(window_ids_in "$os_id" <<<"$ls_json")
+        [[ -n $members ]] || stop_run "$i" 0 "OS window $os_id is no longer open"
+        while IFS= read -r a; do match+=${match:+ or }window_id:$a; done <<<"$members"
+        launch_args+=(--match "$match")
+    elif ((DRY_RUN && (dry_inside || launched > 0))); then
+        launch_args+=(--match '<ids of the windows in the OS window>')
+    fi
+    launch_args+=(--tab-title "$name" --cwd "$path")
+    # The first tab opens the new OS window; the rest join it.
     if ((NEW_WINDOW && launched == 0)); then
         launch_args=(launch --type=os-window --tab-title "$name" --cwd "$path")
     fi
@@ -550,10 +637,28 @@ for i in "${!names[@]}"; do
     fi
 
     if ((DRY_RUN)); then
-        printf 'kitten @ --to %s %s\n' "$KITTY_SOCKET" "${launch_args[*]}"
+        shown=()
+        for a in "${launch_args[@]}"; do
+            if ((${#shown[@]})) && [[ ${shown[-1]} == --match ]]; then a="'$a'"; fi
+            shown+=("$a")
+        done
+        printf 'kitten @ --to %s %s\n' "$KITTY_SOCKET" "${shown[*]}"
     else
-        kitty_rc "${launch_args[@]}" >/dev/null
+        # Kitty's refusal text reads as a parse error, so only the exit status
+        # tells a refusal from success.
+        if ! new_id=$(kitty_rc "${launch_args[@]}"); then
+            stop_run "$i" 1 "kitty did not open $name"
+        fi
         printf 'opened %s\n' "$name"
+        ((launched++)) || true
+        if [[ -z $os_id ]] && [[ -n $(pending_from "$((i + 1))") ]]; then
+            [[ $new_id =~ ^[1-9][0-9]*$ ]] ||
+                stop_run "$((i + 1))" 0 "the launch of $name printed no window id (got: ${new_id:-nothing}), so the OS window for the rest is unknown"
+            os_id=$(kitty_rc ls 2>/dev/null | os_of_window "$new_id") || true
+            [[ -n $os_id ]] ||
+                stop_run "$((i + 1))" 0 "window $new_id is not listed by kitty, so the OS window for the rest is unknown"
+        fi
+        continue
     fi
     ((launched++)) || true
 done
