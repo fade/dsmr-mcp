@@ -1,0 +1,35 @@
+[
+  {
+    "id": 1,
+    "is_focused": true,
+    "is_active": true,
+    "tabs": [
+      {
+        "id": 10,
+        "title": "sisters-probe-a",
+        "is_focused": false,
+        "is_active": false,
+        "windows": [
+          {
+            "id": 10,
+            "title": "sleep",
+            "is_focused": true
+          }
+        ]
+      },
+      {
+        "id": 11,
+        "title": "sisters-probe-b",
+        "is_focused": false,
+        "is_active": false,
+        "windows": [
+          {
+            "id": 11,
+            "title": "sleep",
+            "is_focused": true
+          }
+        ]
+      }
+    ]
+  }
+]

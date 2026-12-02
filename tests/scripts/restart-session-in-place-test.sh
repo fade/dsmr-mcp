@@ -8,6 +8,9 @@
 # The stub refuses any socket outside the scratch socket directory, so a slip
 # in this driver cannot reach a live kitty.
 #
+# The same stub also drives scripts/start-sisters.sh tab placement: its `launch`
+# verb answers from the recordings under fixtures/kitty-launch.
+#
 # Usage: tests/scripts/restart-session-in-place-test.sh
 
 set -uo pipefail
@@ -37,6 +40,7 @@ unset KITTY_WINDOW_ID KITTY_LISTEN_ON
 export DSMR_KITTY_SOCKET_DIR=$SD
 export CLAUDE_CONFIG_DIR=$WORK/claude
 export FX=$WORK/fx
+export KL=$REPO_ROOT/tests/scripts/fixtures/kitty-launch
 mkdir -p "$WORK/bin"
 export DSMR_KITTEN=$WORK/bin/kitten
 export PATH=$WORK/bin:$PATH
@@ -63,6 +67,20 @@ key=$sb-$win
 busyf=$FX/state/$key.busy
 case $sub in
     ls)
+        if [[ -f $FX/dynls ]]; then
+            # Placement cases: the window list follows launches and closes. Same
+            # shape as the recorded ls.json: one tab per window, in an OS window.
+            while read -r w o t; do
+                grep -qx "$w" "$FX/live" && printf '%s\t%s\t%s\n' "$w" "$o" "$t"
+            done < "$FX/oswin" | jq -R -s '
+                split("\n") | map(select(length > 0) | split("\t")
+                    | {w: (.[0] | tonumber), o: (.[1] | tonumber), t: .[2]})
+                | group_by(.o)
+                | map({id: .[0].o, is_focused: true, is_active: true,
+                       tabs: map({id: .w, title: .t, is_focused: false, is_active: false,
+                                  windows: [{id: .w, title: "sleep", is_focused: true}]})})'
+            exit 0
+        fi
         [[ -f $FX/ls/$sb.json ]] || exit 1
         cat "$FX/ls/$sb.json"
         ;;
@@ -113,6 +131,82 @@ case $sub in
         fi
         exit 0
         ;;
+    launch)
+        # Log every call, one line per launch, fields joined by the unit separator.
+        n=$(( $(cat "$FX/launchn" 2>/dev/null || echo 0) + 1 ))
+        echo "$n" > "$FX/launchn"
+        line=""
+        for a in "$@"; do line+=$a$'\037'; done
+        printf '%s\n' "$line" >> "$FX/launchlog"
+        match="" have=0 type=tab title="" args=("$@")
+        for ((k = 0; k < ${#args[@]}; k++)); do
+            case ${args[k]} in
+                --) break ;;
+                --match) match=${args[k + 1]:-}; have=1; k=$((k + 1)) ;;
+                --match=*) match=${args[k]#--match=}; have=1 ;;
+                --type=*) type=${args[k]#--type=} ;;
+                --tab-title) title=${args[k + 1]:-}; k=$((k + 1)) ;;
+                --cwd | --env) k=$((k + 1)) ;;
+            esac
+        done
+        if ((have)); then
+            if ! [[ $match =~ ^window_id:[0-9]+( or window_id:[0-9]+)*$ ]]; then
+                echo "stub: unsupported --match: $match" >&2
+                exit 2
+            fi
+            hit=0
+            for id in $(grep -o '[0-9][0-9]*' <<<"$match"); do
+                grep -qx "$id" "$FX/live" && hit=1
+            done
+            if ((!hit)); then
+                cat "$KL/launch-no-match.err" >&2
+                exit "$(cat "$KL/launch-no-match.rc")"
+            fi
+        fi
+        # Hook: kitty refuses launch N for a reason the window list did not show.
+        if grep -qx "$n" "$FX/refuse" 2>/dev/null; then
+            cat "$KL/launch-no-match.err" >&2
+            exit "$(cat "$KL/launch-no-match.rc")"
+        fi
+        id=$(cat "$FX/nextid")
+        echo $((id + 1)) > "$FX/nextid"
+        echo "$id" >> "$FX/live"
+        if [[ -f $FX/dynls ]]; then
+            if [[ $type == os-window ]]; then
+                os=$(<"$FX/nextos"); echo $((os + 1)) > "$FX/nextos"
+            elif ((have)); then
+                os=""
+                for mid in $(grep -o '[0-9][0-9]*' <<<"$match"); do
+                    grep -qx "$mid" "$FX/live" || continue
+                    os=$(awk -v w="$mid" '$1 == w { print $2; exit }' "$FX/oswin")
+                    break
+                done
+            else
+                os=$(<"$FX/activeos")
+            fi
+            printf '%s %s %s\n' "$id" "$os" "$title" >> "$FX/oswin"
+        fi
+        echo "$id" >> "$FX/handed"
+        if grep -qx "$n" "$FX/noid" 2>/dev/null; then
+            cat "$KL/launch-no-response.out"
+        else
+            printf '%s' "$id"
+            [[ $(tail -c1 "$KL/launch.out" | od -An -c | tr -d ' ') == '\n' ]] && echo
+        fi
+        # Hook: close windows after launch N. The file lists handed-out ordinals, or `all`.
+        if [[ -f $FX/closeafter/$n ]]; then
+            if [[ $(<"$FX/closeafter/$n") == all ]]; then
+                : > "$FX/live"
+            else
+                for o in $(<"$FX/closeafter/$n"); do
+                    gone=$(sed -n "${o}p" "$FX/handed")
+                    grep -vx "$gone" "$FX/live" > "$FX/live.new" || true
+                    mv -f "$FX/live.new" "$FX/live"
+                done
+            fi
+        fi
+        exit 0
+        ;;
     *) exit 2 ;;
 esac
 STUB
@@ -121,7 +215,7 @@ chmod +x "$WORK/bin/kitten"
 # Start every case from nothing: no sockets, no fixtures, no transcripts.
 reset() {
     rm -rf "$FX" "$CLAUDE_CONFIG_DIR" "$SD"/kitty-*
-    mkdir -p "$FX"/{ls,screen,state,tdir,notranscript,noturn,afterclear,decoy,wake,lsafterclear,lsonget} \
+    mkdir -p "$FX"/{ls,screen,state,tdir,notranscript,noturn,afterclear,decoy,wake,lsafterclear,lsonget,closeafter} \
         "$CLAUDE_CONFIG_DIR/projects"
     : > "$FX/sendlog"
     unset KITTY_WINDOW_ID KITTY_LISTEN_ON
@@ -638,6 +732,240 @@ try "[start-sisters-no-library] discovery without a library says so" "rc=$lone_f
     test "$lone_find_rc" != 0 -a -n "$(grep 'kitty-sockets.sh not found' <<<"$lone_find")"
 try "[start-sisters-installed-layout] library found under ../lib/dsmr-mcp" "rc=$inst_rc out=$inst" \
     test "$inst_rc" = 0 -a -n "$(grep -- "--to unix:$SD/kitty-A" <<<"$inst")"
+
+note "start-sisters tab placement"
+
+# Setup: two kitties (A, B); A holds the recorded probe windows, in one OS
+# window. Sisters are the directories named in the arguments. Ids the stub
+# hands out start above those in the recording.
+SP='[start-sisters-placement]'
+CWIN=$(jq '.[0].tabs[0].windows[0].id' "$KL/ls.json")
+placement_setup() {
+    reset
+    mksock A
+    mksock B
+    cp "$KL/ls.json" "$FX/ls/kitty-A.json"
+    jq -r '.[].tabs[].windows[].id' "$KL/ls.json" > "$FX/live"
+    echo $(($(jq '[.[].tabs[].windows[].id] | max' "$KL/ls.json") + 1)) > "$FX/nextid"
+    : > "$FX/handed"; : > "$FX/launchlog"; rm -f "$FX/launchn"
+    jq -r '.[] | .id as $o | .tabs[] | .title as $t | .windows[] | "\(.id) \($o) \($t)"' \
+        "$KL/ls.json" > "$FX/oswin"
+    echo $(($(jq '[.[].id] | max' "$KL/ls.json") + 1)) > "$FX/nextos"
+    jq '.[0].id' "$KL/ls.json" > "$FX/activeos"
+    : > "$FX/dynls"
+    local d
+    for d in "$@"; do mkdir -p "$WORK/fleet/$d/.git" "$WORK/fleet/$d/.planning"; done
+}
+# placement_run NAMES... -- FLAGS...: sets RC, OUT, ERR.
+placement_run() {
+    local flags=() sep=0 x extra=""
+    for x in "$@"; do
+        if [[ $x == -- ]]; then sep=1
+        elif ((sep)); then flags+=("$x")
+        else extra+=${extra:+,}$WORK/fleet/$x; fi
+    done
+    RC=0
+    "$REPO_ROOT/scripts/start-sisters.sh" --no-scan --extra "$extra" --no-direnv \
+        --no-stagger --no-role "${flags[@]}" > "$WORK/out" 2> "$WORK/err" || RC=$?
+    OUT=$(<"$WORK/out"); ERR=$(<"$WORK/err")
+}
+# launch_field N type|match: a field value of the Nth recorded launch.
+launch_field() {
+    local line f
+    line=$(sed -n "${1}p" "$FX/launchlog")
+    local IFS=$'\037'
+    local -a fs
+    read -ra fs <<<"$line"
+    for ((f = 0; f < ${#fs[@]}; f++)); do
+        case ${fs[f]} in
+            --type=*) [[ $2 == type ]] && { printf '%s' "${fs[f]#--type=}"; return; } ;;
+            --match) [[ $2 == match ]] && { printf '%s' "${fs[f + 1]}"; return; } ;;
+            --) return ;;
+        esac
+    done
+}
+nlaunch() { wc -l < "$FX/launchlog"; }
+hid() { sed -n "${1}p" "$FX/handed"; }
+# open_tab TITLE: a tab that is already open in the active OS window; prints its window id.
+open_tab() {
+    local id
+    id=$(<"$FX/nextid"); echo $((id + 1)) > "$FX/nextid"
+    echo "$id" >> "$FX/live"; echo "$id $(<"$FX/activeos") $1" >> "$FX/oswin"
+    echo "$id"
+}
+# The windows the recording holds in its OS window, as a --match expression.
+RECW="window_id:$(jq '.[0].tabs[0].windows[0].id' "$KL/ls.json") or window_id:$(jq '.[0].tabs[1].windows[0].id' "$KL/ls.json")"
+
+try "$SP the recordings hold one window id per launch, an empty reply, and a refusal" "recordings" \
+    test "$(awk 'END { print NR }' "$KL/launch.out")" = 1 \
+    -a -n "$(grep -xE '[1-9][0-9]*' "$KL/launch.out")" \
+    -a -f "$KL/launch-no-response.out" -a ! -s "$KL/launch-no-response.out" \
+    -a "$(wc -l < "$KL/launch-no-match.rc")" = 1 -a "$(cat "$KL/launch-no-match.rc")" -ne 0 \
+    -a -s "$KL/launch-no-match.err" \
+    -a "$(wc -l < "$KL/launch-os-window.out")" = 1 -a -n "$(grep -xE '[1-9][0-9]*' "$KL/launch-os-window.out")"
+
+placement_setup
+try "$SP the stub's window list starts as the recorded one" "ls differs" \
+    test "$(kitten @ --to "unix:$SD/kitty-A" ls | jq -cS .)" = "$(jq -cS . "$KL/ls.json")"
+
+placement_setup
+stub_rc=0
+kitten @ --to "unix:$SD/kitty-A" launch --type=tab --match 'window_id:900 or window_id:901' -- true \
+    > "$WORK/s.out" 2> "$WORK/s.err" || stub_rc=$?
+try "$SP the stub refuses a launch beside closed windows as kitty did" "rc=$stub_rc" \
+    test "$stub_rc" = "$(cat "$KL/launch-no-match.rc")" -a ! -s "$WORK/s.out" \
+    -a "$(cat "$WORK/s.err")" = "$(cat "$KL/launch-no-match.err")"
+
+stub_rc=0
+kitten @ --to "unix:$SD/kitty-A" launch --type=tab --match "window_id:900 or window_id:$CWIN" -- true \
+    > "$WORK/s.out" 2> "$WORK/s.err" || stub_rc=$?
+try "$SP the stub opens a launch beside an open window" "rc=$stub_rc out=$(cat "$WORK/s.out")" \
+    test "$stub_rc" = 0 -a -n "$(grep -xE '[1-9][0-9]*' "$WORK/s.out")"
+
+TO="unix:$SD/kitty-A"
+# Run from inside kitty A, in the window the recording calls probe-a (CWIN).
+inside() { KITTY_LISTEN_ON=$TO KITTY_WINDOW_ID=$CWIN placement_run "$@"; }
+last() { tail -n 1 <<<"$OUT"; }
+
+placement_setup one two three
+placement_run one two three -- --to "$TO"
+try "$SP later tabs open in the OS window the first tab opened in" "rc=$RC err=$ERR out=$OUT m2=$(launch_field 2 match) m3=$(launch_field 3 match)" \
+    test "$RC" = 0 -a "$(nlaunch)" = 3 -a -z "$(launch_field 1 match)" \
+    -a "$(launch_field 2 match)" = "$RECW or window_id:$(hid 1)" \
+    -a "$(launch_field 3 match)" = "$RECW or window_id:$(hid 1) or window_id:$(hid 2)" \
+    -a "$(launch_field 1 type)$(launch_field 2 type)$(launch_field 3 type)" = tabtabtab \
+    -a "$(last)" = '3 opened, 0 skipped'
+
+placement_setup one two three
+echo 1 > "$FX/closeafter/2"
+placement_run one two three -- --to "$TO"
+try "$SP a closed first tab does not move the rest" "rc=$RC err=$ERR out=$OUT m3=$(launch_field 3 match)" \
+    test "$RC" = 0 -a "$(nlaunch)" = 3 \
+    -a "$(launch_field 3 match)" = "$RECW or window_id:$(hid 2)" \
+    -a "$(last)" = '3 opened, 0 skipped'
+
+placement_setup one two three four
+echo "1 2" > "$FX/closeafter/2"
+placement_run one two three four -- --to "$TO"
+try "$SP every run tab closed with the OS window still populated, the run continues" "rc=$RC err=$ERR out=$OUT m3=$(launch_field 3 match) m4=$(launch_field 4 match)" \
+    test "$RC" = 0 -a "$(nlaunch)" = 4 \
+    -a "$(launch_field 3 match)" = "$RECW" \
+    -a "$(launch_field 4 match)" = "$RECW or window_id:$(hid 3)" \
+    -a "$(last)" = '4 opened, 0 skipped'
+
+placement_setup one two three
+inside one two three --
+try "$SP run inside the kitty it addresses, every tab joins the caller's OS window" "rc=$RC err=$ERR m1=$(launch_field 1 match) m3=$(launch_field 3 match)" \
+    test "$RC" = 0 -a "$(launch_field 1 match)" = "$RECW" \
+    -a "$(launch_field 3 match)" = "$RECW or window_id:$(hid 1) or window_id:$(hid 2)"
+
+placement_setup one two three
+KITTY_LISTEN_ON=$TO KITTY_WINDOW_ID=$CWIN placement_run one two three -- --to "$TO"
+try "$SP an explicit --to equal to KITTY_LISTEN_ON counts as inside" "rc=$RC err=$ERR m1=$(launch_field 1 match)" \
+    test "$RC" = 0 -a "$(launch_field 1 match)" = "$RECW"
+
+placement_setup one two three
+KITTY_LISTEN_ON=unix:$SD/kitty-B KITTY_WINDOW_ID=$CWIN placement_run one two three -- --to "$TO"
+try "$SP a caller in another kitty does not anchor the first launch" "rc=$RC err=$ERR m1=$(launch_field 1 match)" \
+    test "$RC" = 0 -a -z "$(launch_field 1 match)"
+
+placement_setup one two three
+KITTY_LISTEN_ON=$TO KITTY_WINDOW_ID=999 placement_run one two three -- --to "$TO"
+try "$SP a stale caller window id is treated as not inside kitty" "rc=$RC err=$ERR out=$OUT m1=$(launch_field 1 match) m2=$(launch_field 2 match)" \
+    test "$RC" = 0 -a "$(nlaunch)" = 3 -a -z "$(launch_field 1 match)" \
+    -a "$(launch_field 2 match)" = "$RECW or window_id:$(hid 1)" \
+    -a -n "$(grep 'KITTY_WINDOW_ID=999' <<<"$ERR")" -a "$(last)" = '3 opened, 0 skipped'
+
+placement_setup one two three
+inside one two three -- -w
+try "$SP --window wins over being inside kitty: one new OS window, the rest join it" "rc=$RC err=$ERR" \
+    test "$RC" = 0 -a "$(launch_field 1 type)" = os-window -a -z "$(launch_field 1 match)" \
+    -a "$(launch_field 2 type)" = tab -a "$(launch_field 2 match)" = "window_id:$(hid 1)" \
+    -a "$(launch_field 3 type)" = tab \
+    -a "$(launch_field 3 match)" = "window_id:$(hid 1) or window_id:$(hid 2)" \
+    -a -z "$(grep -c "window_id:$CWIN" "$FX/launchlog" | grep -vx 0)"
+
+placement_setup one two three
+echo "1 2" > "$FX/closeafter/2"
+inside one two three --
+try "$SP the caller's window holds the OS window after every run tab has closed" "rc=$RC err=$ERR out=$OUT" \
+    test "$RC" = 0 -a "$(nlaunch)" = 3 -a "$(launch_field 3 match)" = "$RECW" \
+    -a "$(last)" = '3 opened, 0 skipped'
+
+placement_setup one two three
+open_tab one > /dev/null
+placement_run one two three -- --to "$TO"
+try "$SP a skipped first sister leaves the first launch to open the OS window" "rc=$RC err=$ERR out=$OUT" \
+    test "$RC" = 0 -a "$(nlaunch)" = 2 -a -z "$(launch_field 1 match)" \
+    -a "$(launch_field 2 match)" = "$RECW or window_id:$(($(hid 1) - 1)) or window_id:$(hid 1)" \
+    -a "$(last)" = '2 opened, 1 skipped'
+
+placement_setup one two three four
+echo all > "$FX/closeafter/2"
+placement_run one two three four -- --to "$TO" -w
+try "$SP with the OS window gone the run stops, and says so without claiming a refusal" "rc=$RC err=$ERR out=$OUT" \
+    test "$RC" = 1 -a "$(nlaunch)" = 2 \
+    -a -n "$(grep -x '.*OS window 2 is no longer open' <<<"$ERR")" \
+    -a -z "$(grep 'kitty refuses' <<<"$ERR")" \
+    -a -n "$(grep -x '.*not started: three four' <<<"$ERR")" \
+    -a -n "$(grep 'skips repositories whose tab is open and starts the rest' <<<"$ERR")" \
+    -a -z "$(grep 'open only those' <<<"$ERR")" \
+    -a "$(last)" = '2 opened, 0 skipped, 2 not started'
+
+# The stop list leaves out repositories that already have a tab; "four" is open.
+placement_setup one two three four
+open_tab four > /dev/null
+echo all > "$FX/closeafter/2"
+placement_run one two three four -- --to "$TO" -w
+try "$SP the stop list leaves out repositories whose tab is already open" "rc=$RC err=$ERR out=$OUT" \
+    test "$RC" = 1 -a "$(nlaunch)" = 2 -a -n "$(grep -x '.*not started: three' <<<"$ERR")" \
+    -a "$(last)" = '2 opened, 0 skipped, 1 not started'
+
+placement_setup one two three
+echo 2 > "$FX/refuse"
+placement_run one two three -- --to "$TO"
+try "$SP a refused launch stops the run with kitty's refusal and the repositories left" "rc=$RC err=$ERR out=$OUT" \
+    test "$RC" = 1 -a "$(nlaunch)" = 2 \
+    -a -n "$(grep -F -f "$KL/launch-no-match.err" <<<"$ERR")" \
+    -a -n "$(grep 'the launch named .*kitty refuses' <<<"$ERR")" \
+    -a -n "$(grep -x '.*not started: two three' <<<"$ERR")" \
+    -a -n "$(grep 'skips repositories whose tab is open and starts the rest' <<<"$ERR")" \
+    -a "$(last)" = '1 opened, 0 skipped, 2 not started'
+
+placement_setup one two three
+echo 1 > "$FX/noid"
+placement_run one two three -- --to "$TO"
+try "$SP a first launch that prints no window id stops the run before the rest" "rc=$RC err=$ERR out=$OUT" \
+    test "$RC" = 1 -a "$(nlaunch)" = 1 \
+    -a -n "$(grep 'printed no window id' <<<"$ERR")" -a -n "$(grep 'not started: two three' <<<"$ERR")" \
+    -a -z "$(grep 'kitty refuses' <<<"$ERR")" \
+    -a "$(last)" = '1 opened, 0 skipped, 2 not started'
+
+placement_setup one two three
+echo 3 > "$FX/noid"
+placement_run one two three -- --to "$TO"
+try "$SP a last launch that prints no window id still completes the run" "rc=$RC err=$ERR out=$OUT" \
+    test "$RC" = 0 -a "$(nlaunch)" = 3 -a -z "$ERR" -a "$(last)" = '3 opened, 0 skipped'
+
+placement_setup one
+echo 1 > "$FX/noid"
+placement_run one -- --to "$TO"
+try "$SP a lone sister whose launch prints no window id completes the run" "rc=$RC err=$ERR out=$OUT" \
+    test "$RC" = 0 -a "$(nlaunch)" = 1 -a -z "$ERR" -a "$(last)" = '1 opened, 0 skipped'
+
+placement_setup lead one two
+inside lead one two -- --leader lead --dry-run
+try "$SP a dry run shows where each tab would open, with a placeholder for the ids" "rc=$RC err=$ERR out=$OUT" \
+    test "$RC" = 0 -a ! -s "$FX/launchlog" \
+    -a "$(grep -c -F -- "--match '<ids of the windows in the OS window>'" <<<"$OUT")" = 3 \
+    -a -z "$(grep -F -- 'window_id:' <<<"$OUT")" \
+    -a "$(last)" = '3 tab(s) would be opened'
+
+placement_setup lead one
+placement_run lead one -- --to "$TO" --dry-run
+try "$SP a dry run outside kitty leaves the first launch unmatched" "rc=$RC err=$ERR out=$OUT" \
+    test "$RC" = 0 -a "$(grep -c -F -- '--match' <<<"$OUT")" = 1 \
+    -a -z "$(grep -m1 -F -- 'launch' <<<"$OUT" | grep -F -- '--match')"
 
 printf '\n%d passed, %d failed\n' "$PASSED" "$FAILED"
 ((FAILED == 0))

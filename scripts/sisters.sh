@@ -173,14 +173,18 @@ else
 fi
 
 cd -- "$FLEET_DIR"
-"$LAUNCHER" "${args[@]}"
+# The launcher exits 1 when it stops early; keep going so the reminder below
+# still prints, then exit with its status.
+launcher_rc=0
+"$LAUNCHER" "${args[@]}" || launcher_rc=$?
 
-# Only reached on a real start. The launcher reports skips in one line among
-# many, and a skipped repository is a sister that did not start, so say it again
-# here where it is the last thing on screen.
+# Reached on a real start, also after the launcher stopped early. The launcher
+# reports skips in one line among many, and a skipped repository is a sister
+# that did not start, so say it again here where it is the last thing on screen.
 if (($# == 1)); then
     printf '\nRead the lines above for "skip": a skipped repository did NOT start.\n'
     printf 'Then confirm the fleet by rollcall, not by counting tabs.\n'
     printf '\nThis bring-up is recorded in %s\n' "$LOG_DIR"
     printf 'Replay a session with: scriptreplay -T NAME.timing NAME.typescript\n'
 fi
+exit "$launcher_rc"
