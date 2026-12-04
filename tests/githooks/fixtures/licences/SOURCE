@@ -1,0 +1,118 @@
+Licence texts for the licence tier of scripts/githooks/dsmr-workproduct-lint.sh.
+Each file is a byte-exact recording made with git show or cp, or one line cut from one with sed; none is edited.
+The files in the section at the end are not recordings: each is built from a recording above, by the command shown.
+The sha256 is of the recorded bytes. Recorded 2026-12-03.
+
+LICENSE.gpl-3.0-fsf
+  The FSF GPL-3.0 text, centred title. Section 13 names the GNU Affero General
+  Public License, which is what a whole-file mention test trips on.
+  Origin:  https://www.gnu.org/licenses/gpl-3.0.txt (byte-identical, compared 2026-12-03);
+           recorded from the committed LICENSE of a GPL-3.0 repository on the
+           development host.
+  Command: git show HEAD:LICENSE   (in that repository)
+  sha256:  3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986
+
+LICENSE.gpl-3.0-spdx
+  The GPL-3.0 text as the SPDX licence list carries it.
+  Origin:  Arch Linux package licenses 20240728-1
+  Command: cp /usr/share/licenses/spdx/GPL-3.0-only.txt
+  sha256:  fb981668c18a279e285fc4d83fba1e836cc84dd4daa73c9697d3cfd2d8aca6e0
+
+LICENSE.agpl-3.0-fsf
+  The FSF AGPL-3.0 text, centred title.
+  Origin:  https://www.gnu.org/licenses/agpl-3.0.txt (byte-identical, compared 2026-12-03);
+           this repository's LICENSE at 28c2906.
+  Command: git show 28c2906:LICENSE
+  sha256:  0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0
+
+LICENSE.agpl-3.0-spdx
+  The AGPL-3.0 text as the SPDX licence list carries it.
+  Origin:  Arch Linux package licenses 20240728-1
+  Command: cp /usr/share/licenses/spdx/AGPL-3.0-only.txt
+  sha256:  d8a6cc31abc16b6748c7a21f21611f5a1ec33f67d22ca23d7da1c19b95496bee
+
+LICENSE.agpl-3.0-org
+  The AGPL-3.0 text converted to Org: line 1 is `-*- mode: org -*-`, and the
+  title is the level-one heading `* GNU AFFERO GENERAL PUBLIC LICENSE` on line 3.
+  Origin:  https://github.com/fade/eve-gate at c8e1d2a, file LICENSE
+  Command: git show c8e1d2a:LICENSE   (in a checkout of that repository)
+  sha256:  261bbddcdc0a52643b1e0afc8b1e8b08a673fbfae456ea405abc50651c87c0b7
+
+asd-license-line
+  One system-definition line declaring the licence, `  :license "AGPL-3.0-or-later"`.
+  Origin:  this repository's dsmr-mcp-bridge.asd at 28c2906, line 23.
+  Command: git show 28c2906:dsmr-mcp-bridge.asd | sed -n 23p
+  sha256:  6e87a480f04072b160f2029c72bf4b1fc94c14d29adc972728336408c682c62e
+
+LICENSE.agpl-spdx-id
+  One SPDX identifier line, `;;;; SPDX-License-Identifier: AGPL-3.0-or-later`, with no
+  title anywhere. No licence file on the development host carries an AGPL SPDX
+  identifier line, so this is the identifier line from this repository's own
+  source header, alone.
+  Origin:  this repository's src/wire-strings.lisp at 28c2906, line 2.
+  Command: git show 28c2906:src/wire-strings.lisp | sed -n 2p
+  sha256:  5155f939a16e0b88fcfb25b4c1fcbaff2f28b3ebb03cacc7f7a8d25e0003bf8b
+
+LICENSE.gpl-2.0-spdx-id
+  The Linux kernel COPYING file: 20 lines, line 3 is a tab then
+  `SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note`. No Affero mention.
+  Origin:  kernel.org torvalds/linux, HEAD 067c5c24cef2; COPYING last changed in 74835c7db032.
+  Command: git show HEAD:COPYING   (in a checkout of that repository)
+  sha256:  fb5a425bd3b3cd6071a3a9aff9909a859e7c1158d54d32e07658398cd67eb6a0
+
+Built from the recordings above. No file of these shapes exists on the development
+host (searched ~/SourceCode to depth 4), so each is the nearest recording with one
+change. Run in this directory.
+
+LICENSE.agpl-bom
+  LICENSE.agpl-3.0-fsf with a UTF-8 BOM before the first byte.
+  Command: { printf '\357\273\277'; cat LICENSE.agpl-3.0-fsf; } > LICENSE.agpl-bom
+  sha256:  0982c2151d09d6f3a66e2a537d1f971a360fd34f290231a5a7bb3ea1b8487170
+
+LICENSE.agpl-org-title
+  LICENSE.agpl-3.0-fsf with its title line replaced by an Org #+TITLE: line.
+  Command: { printf '#+TITLE: GNU Affero General Public License\n'; sed -n '2,$p' LICENSE.agpl-3.0-fsf; } > LICENSE.agpl-org-title
+  sha256:  60e45566a102d2b08867404387adb2bc4a39b74e1c856b5789997f67673dd245
+
+LICENSE.agpl-licence-spelling
+  LICENSE.agpl-3.0-fsf with the title spelled LICENCE.
+  Command: sed 's/AFFERO GENERAL PUBLIC LICENSE/AFFERO GENERAL PUBLIC LICENCE/' LICENSE.agpl-3.0-fsf > LICENSE.agpl-licence-spelling
+  sha256:  35b9ac1e46ca83114cc2e7e7782a13ec3a76ba5f5b764ead0a7b55a697dded66
+
+LICENSE.agpl-long-line
+  The AGPL title on line 1 and line 2 of LICENSE.agpl-3.0-fsf, then one line of
+  307200 x bytes, then lines 3 to 40 of the recording. A classifier whose
+  pipeline ends in grep -q exits on the title while sed is still writing the
+  long line.
+  Command: { sed -n 1,2p LICENSE.agpl-3.0-fsf; head -c 307200 /dev/zero | tr '\0' x; printf '\n'; sed -n 3,40p LICENSE.agpl-3.0-fsf; } > LICENSE.agpl-long-line
+  sha256:  051db99e50095b0bc3b40a3bd25ce03f480ddfb58826e78302afcff23d84b8db
+
+LICENSE.gpl-3.0-late-title
+  LICENSE.gpl-3.0-fsf with a line opening with the Affero title inserted after line 40.
+  Command: { sed -n 1,40p LICENSE.gpl-3.0-fsf; printf 'GNU Affero General Public License\n'; sed -n '41,$p' LICENSE.gpl-3.0-fsf; } > LICENSE.gpl-3.0-late-title
+  sha256:  5a5dd6a8f709e3d30be2cb25bb5cfaf80e646294760db961dc5209847bdb6a00
+
+LICENSE.gpl-3.0-midline
+  LICENSE.gpl-3.0-fsf with a first line that names the Affero licence mid-line.
+  Command: { printf 'The 2.x series is MIT; the 1.x series used the GNU Affero General Public License.\n'; cat LICENSE.gpl-3.0-fsf; } > LICENSE.gpl-3.0-midline
+  sha256:  b8b9c19c7ab478a650d67bb87ed6aa3c3a174156e8770dd56d408eff6ae0a1ac
+
+LICENSE.spdx-or-agpl-second
+  LICENSE.agpl-spdx-id with AGPL as the second operand of an OR expression.
+  Command: sed 's/AGPL-3.0-or-later/MIT OR AGPL-3.0-or-later/' LICENSE.agpl-spdx-id > LICENSE.spdx-or-agpl-second
+  sha256:  4f16bf59ba59fb85fe6e4cf13e28a9e6d2db5c21742fd4b4c6a7aa40bcded90d
+
+LICENSE.spdx-agpl-parens
+  LICENSE.agpl-spdx-id with the identifier in parentheses.
+  Command: sed 's/AGPL-3.0-or-later/(AGPL-3.0-or-later)/' LICENSE.agpl-spdx-id > LICENSE.spdx-agpl-parens
+  sha256:  2aac23bcdd1c30baa140027b0589db613c32a6103ccbd9eb19ca41a618835bb2
+
+LICENSE.spdx-agpl-nospace
+  LICENSE.agpl-spdx-id with no space after the colon.
+  Command: sed 's/: AGPL-3.0-or-later/:AGPL-3.0-or-later/' LICENSE.agpl-spdx-id > LICENSE.spdx-agpl-nospace
+  sha256:  3614dec49023e20ff155d134d7bbb0eced4e1d72e9dc0017e16ac0d6be5dcdf6
+
+LICENSE.spdx-licenseref-agpl
+  LICENSE.agpl-spdx-id with a LicenseRef- identifier that contains AGPL-.
+  Command: sed 's/AGPL-3.0-or-later/LicenseRef-AGPL-3.0-with-exception/' LICENSE.agpl-spdx-id > LICENSE.spdx-licenseref-agpl
+  sha256:  1ee739c66b3e413c10befafa6c20b25be6befc7e239f219da09d37b1553ceebb
