@@ -214,6 +214,29 @@ style_density() {
 # hook's own
 # directory and the public writing-style guide are skipped because they spell
 # every phrase the hook rejects.
+# is_lint_copy PATH: succeed when the staged blob at PATH is a copy of this lint:
+# the basename is dsmr-workproduct-lint.sh and line 2 opens with the lint's own
+# title. A name alone is not enough, since any file could be given it. Line 2,
+# not a whole-file hash, so a copy of an older or newer version still matches.
+is_lint_copy() {
+  local l
+  case "${1##*/}" in dsmr-workproduct-lint.sh) ;; *) return 1 ;; esac
+  l=$(git show ":0:$1" 2>/dev/null | LC_ALL=C sed -n 2p)
+  case "$l" in '# Outward-facing work-product lint'*) return 0 ;; esac
+  return 1
+}
+
+# lint_copy_excludes: set the array lint_ex to one literal exclude pathspec per
+# staged copy of this lint.
+lint_copy_excludes() {
+  local f
+  lint_ex=()
+  while IFS= read -r -d '' f; do
+    is_lint_copy "$f" && lint_ex+=(":(exclude,literal)$f")
+  done < <(git diff --cached --name-only --diff-filter=ACMR -z 2>/dev/null)
+  return 0
+}
+
 style_class() {
   local f="$1" g
   while IFS= read -r g; do
@@ -221,6 +244,9 @@ style_class() {
     # shellcheck disable=SC2254  # the configured value is a glob on purpose
     case "$f" in $g) printf 'exempt'; return 0 ;; esac
   done < <(git config --get-all dsmr.workproductlint.styleexempt 2>/dev/null)
+  # A copy of the work-product lint outside scripts/githooks/ (a template
+  # repository ships one) holds the patterns this tier rejects.
+  if is_lint_copy "$f"; then printf 'exempt'; return 0; fi
   case "$f" in
     LICENSE*|LICENCE*|COPYING*|*/LICENSE*|*/LICENCE*|*/COPYING*) printf 'exempt' ;;
     agents/README.md) printf 'prose' ;;
@@ -314,9 +340,12 @@ run_workproduct_lint() {
       # --no-verify, which is strictly worse: that turns the whole gate off for
       # the commit rather than excusing one known file.
       #
-      # Scoped to the hook directory by exact path, so it silences the tool's own
-      # vocabulary and nothing else. A repository without that directory matches
-      # nothing here and is unaffected.
+      # Scoped to the hook directory and to staged copies of the work-product
+      # lint at any depth (a repository that ships the hooks as a template
+      # carries one), so it silences the tool's own vocabulary and nothing else.
+      # A copy is recognised by name and by the title on its second line.
+      # GIT_LITERAL_PATHSPECS=0 keeps the excludes working when the caller runs
+      # git --literal-pathspecs.
       #
       # An agent definition (agents/<name>.md, one level deep, not README.md)
       # stays in this scan: attribution, planning indices and the mark are
@@ -328,9 +357,10 @@ run_workproduct_lint() {
       # byte as binary, reports it on stderr, and drops the line, so a banned
       # phrase on a line with a stray byte would pass unchecked. NUL is
       # removed because a shell variable cannot hold one.
-      text=$(git diff --cached --no-color -U0 -- . ':(exclude)scripts/githooks/*' 2>/dev/null \
+      lint_copy_excludes
+      text=$(GIT_LITERAL_PATHSPECS=0 git diff --cached --no-color -U0 -- . ':(exclude)scripts/githooks/*' ${lint_ex[@]+"${lint_ex[@]}"} 2>/dev/null \
              | tr -d '\000' | LC_ALL=C grep -aE '^\+' | LC_ALL=C grep -aEv '^\+\+\+' | LC_ALL=C sed 's/^+//')
-      text_plan=$({ git diff --cached --no-color -U0 -- . ':(exclude)scripts/githooks/*' ':(exclude,glob)agents/*.md' 2>/dev/null
+      text_plan=$({ GIT_LITERAL_PATHSPECS=0 git diff --cached --no-color -U0 -- . ':(exclude)scripts/githooks/*' ${lint_ex[@]+"${lint_ex[@]}"} ':(exclude,glob)agents/*.md' 2>/dev/null
                     git diff --cached --no-color -U0 -- agents/README.md 2>/dev/null; } \
                   | tr -d '\000' | LC_ALL=C grep -aE '^\+' | LC_ALL=C grep -aEv '^\+\+\+' | LC_ALL=C sed 's/^+//')
       ;;
