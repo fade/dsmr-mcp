@@ -86,10 +86,14 @@ TRAILER_RE="^($(printf '\xf0\x9f\x84\xaf')|$(printf '\xc2\xa9'))[[:space:]]+Bria
 #
 # Derived from the licence on disk so it cannot drift from the thing it
 # describes, with an explicit override for a repository the derivation reads
-# wrongly. Three questions in order: has someone set the answer explicitly, does
-# a licence file say AGPL, and failing both, did this project arrive here from
-# somewhere else. Only a tree that answers no to all three is treated as ours
-# and unreleased.
+# wrongly. Tiers, first to answer wins:
+#   1. the explicit setting;
+#   2. a licence file, read by its title or SPDX identifier (AGPL gives
+#      copyleft, any other licence gives copyright);
+#   3. a top-level .asd :license declaration;
+#   4. an adoption remote (upstream, github-archived, or *-fork), which gives
+#      copyright.
+# A tree that answers none of them is treated as ours and unreleased.
 #
 # Override:  git config dsmr.attribution.glyph copyleft|copyright|none
 # none means the repository takes no trailer. Any other value, the empty string
@@ -106,17 +110,39 @@ warn_unknown_glyph() {
   echo "    Accepted values: copyleft, copyright, none. The setting is ignored; the mark is derived from the repository."
   return 0
 }
-attribution_glyph() {
+# licence_is_agpl FILE: succeed when FILE is an AGPL licence text. Within its
+# first 40 lines, after dropping a UTF-8 BOM, either:
+#   a line opens, after whitespace and the heading marks * # =, with the title
+#   GNU AFFERO GENERAL PUBLIC LICENSE (or LICENCE), optionally behind an Org
+#   #+TITLE: keyword; or
+#   a line carries SPDX-License-Identifier: with an AGPL- identifier as any
+#   operand of the expression.
+# Both match case-insensitively. A mention elsewhere does not count: section 13
+# of the GPL-3.0 text names the Affero licence.
+# Known limits: a short notice with no title, a Markdown link or blockquote
+# title, a non-breaking space before the title, LicenseRef- identifiers, and
+# UTF-16 text all read as not AGPL.
+# Counts matches rather than ending a pipeline in grep -q, so a caller's
+# pipefail cannot turn a match into a miss.
+licence_is_agpl() {
+  local n bom
+  bom=$(printf '\357\273\277')
+  n=$(LC_ALL=C sed -n "1s/^$bom//;1,40p" "$1" \
+        | LC_ALL=C grep -aciE '^[[:space:]*#=]*(#\+title:[[:space:]]*)?GNU AFFERO GENERAL PUBLIC LICEN[CS]E|SPDX-License-Identifier:(.*[^[:alnum:]-])?AGPL-') || true
+  [ "${n:-0}" -gt 0 ]
+}
+# attribution_derive: print MARK|BASIS, the mark and the tier that gave it.
+attribution_derive() {
   local v root f
   v=$(git config --get dsmr.attribution.glyph 2>/dev/null)
-  case "$v" in copyleft|copyright|none) printf '%s' "$v"; return 0 ;; esac
-  root=$(git rev-parse --show-toplevel 2>/dev/null) || { printf 'copyleft'; return 0; }
+  case "$v" in copyleft|copyright|none) printf '%s|the dsmr.attribution.glyph setting' "$v"; return 0 ;; esac
+  root=$(git rev-parse --show-toplevel 2>/dev/null) || { printf 'copyleft|the default, outside a work tree'; return 0; }
   for f in LICENSE LICENCE COPYING LICENSE.txt LICENSE.md COPYING.txt; do
     if [ -f "$root/$f" ]; then
-      if grep -qiE 'affero general public license|AGPL' "$root/$f"; then
-        printf 'copyleft'
+      if licence_is_agpl "$root/$f"; then
+        printf 'copyleft|the title or SPDX identifier in %s' "$f"
       else
-        printf 'copyright'
+        printf 'copyright|the title or SPDX identifier in %s' "$f"
       fi
       return 0
     fi
@@ -134,9 +160,9 @@ attribution_glyph() {
   decl=$(find "$root" -maxdepth 1 -name '*.asd' -exec grep -ihm1 ':license' {} + 2>/dev/null | head -1)
   if [ -n "$decl" ]; then
     if printf '%s' "$decl" | grep -qiE 'agpl|affero'; then
-      printf 'copyleft'
+      printf 'copyleft|the :license declaration in a .asd'
     else
-      printf 'copyright'
+      printf 'copyright|the :license declaration in a .asd'
     fi
     return 0
   fi
@@ -149,11 +175,14 @@ attribution_glyph() {
   # checkout that has an upstream remote and no LICENSE at all.
   if git -C "$root" remote 2>/dev/null \
        | grep -qiE '^(upstream|github-archived|.*-fork)$'; then
-    printf 'copyright'
+    printf 'copyright|an adoption remote, with no licence file or .asd licence'
     return 0
   fi
-  printf 'copyleft'
+  printf 'copyleft|the default: no setting, licence file, .asd licence, or adoption remote'
 }
+attribution_glyph() { local d; d=$(attribution_derive) || return; printf '%s' "${d%%|*}"; }
+attribution_basis() { local d; d=$(attribution_derive) || return; printf '%s' "${d#*|}"; }
+
 
 strict_on() {
   local v
@@ -353,7 +382,7 @@ run_workproduct_lint() {
   # mark: a third party's message can carry the copyright sign in prose, such as
   # a notice-year bump.
   if [ "$mode" != "staged" ]; then
-    local want; want=$(attribution_glyph)
+    local want basis; want=$(attribution_glyph); basis=$(attribution_basis)
     warn_unknown_glyph
     local wrong_mark wrong_name
     if [ "$want" = "none" ]; then
@@ -374,13 +403,11 @@ run_workproduct_lint() {
       if printf '%s\n' "$text" | LC_ALL=C grep -aq "$(printf '%b' "$wrong_mark")"; then
         echo "✗ work-product lint: wrong attribution mark for this licence."
         if [ "$want" = "copyright" ]; then
-          echo "    This project's licence is inherited and is not AGPL, so its trailer"
-          echo "    takes the ordinary copyright sign, not the $wrong_name."
+          echo "    This project takes the copyright sign, not the $wrong_name (decided by $basis)."
         else
-          echo "    This project is AGPL-3.0-or-later, so its trailer takes the copyleft"
-          echo "    mark, not the $wrong_name."
+          echo "    This project takes the copyleft mark, not the $wrong_name (decided by $basis)."
         fi
-        echo "    Override if the derivation is wrong here:"
+        echo "    Check that this is the right basis. To override it:"
         echo "      git config dsmr.attribution.glyph copyleft|copyright|none"
         blocked=1
       # A trailer is a line that opens with an attribution mark and the name. The

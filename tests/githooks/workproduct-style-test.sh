@@ -225,6 +225,177 @@ done
 git -C "$repo" config --unset dsmr.attribution.glyph
 git -C "$repo" config --unset dsmr.shellcheck.enabled
 
+# Tier 2 of the glyph derivation reads a licence file by its title or SPDX
+# identifier, not by any mention of AGPL. The texts are recordings, or edits of
+# recordings, named in fixtures/licences/SOURCE.
+lic_fx="$here/tests/githooks/fixtures/licences"
+# lic_fixture_fail NAME REASON: count the case as failed when its fixture is not the intended one.
+lic_fixture_fail() {
+  fail=$((fail + 1)); echo "FAIL  $1: fixture: $2"
+}
+# lic_repo NAME FIXTURE: create a scratch repository NAME whose LICENSE is FIXTURE
+# and set lic_dir to its path. Runs in the calling shell, so a failed check is
+# counted; lic_dir is then empty and expect_mark and expect_commit skip it.
+lic_dir=
+lic_repo() {
+  local d="$scratch/lic-$1" f
+  lic_dir=
+  git init -q "$d"
+  git -C "$d" config user.name "Hook Test"
+  git -C "$d" config user.email "hook-test@example.invalid"
+  git -C "$d" config commit.gpgsign false
+  git -C "$d" config --bool dsmr.shellcheck.enabled false
+  for f in dsmr-workproduct-lint.sh dsmr-shell-lint.sh commit-msg pre-commit; do
+    cp "$here/scripts/githooks/$f" "$d/.git/hooks/$f"
+    chmod 755 "$d/.git/hooks/$f"
+  done
+  cp "$lic_fx/$2" "$d/LICENSE"
+  printf 'seed\n' > "$d/seed.txt"
+  git -C "$d" add seed.txt LICENSE
+  git -C "$d" commit -q --no-verify -m "seed"
+  if [ -n "$(git -C "$d" config --get dsmr.attribution.glyph 2>/dev/null)" ]; then
+    lic_fixture_fail "licence scratch repository $1" "dsmr.attribution.glyph is set at some config level"
+    return 0
+  fi
+  if [ -n "$(git -C "$d" remote)" ]; then
+    lic_fixture_fail "licence scratch repository $1" "the repository has a remote"
+    return 0
+  fi
+  lic_dir=$d
+}
+# expect_mark NAME DIR WANT: attribution_glyph in DIR, sourced under pipefail.
+expect_mark() {
+  local name="$1" dir="$2" want="$3" got
+  [ -n "$dir" ] || return 0
+  got=$(cd "$dir" && set -o pipefail && . .git/hooks/dsmr-workproduct-lint.sh && attribution_glyph)
+  if [ "$got" = "$want" ]; then
+    pass=$((pass + 1)); echo "ok    $name"
+  else
+    fail=$((fail + 1)); echo "FAIL  $name: wanted $want, got $got"
+  fi
+}
+# expect_commit NAME DIR accepted|refused TRAILER: commit through the real hooks.
+expect_commit() {
+  local name="$1" dir="$2" want="$3" trailer="$4" got why=""
+  [ -n "$dir" ] || return 0
+  mkdir -p "$dir/docs"
+  printf '%s\n' "$name" > "$dir/docs/licence-case.md"
+  git -C "$dir" add docs/licence-case.md
+  printf 'docs: tidy\n\nPlain body.\n\n%s\n' "$trailer" > "$scratch/lic-msg.txt"
+  if git -C "$dir" commit -q -F "$scratch/lic-msg.txt" >"$scratch/lic.out" 2>&1; then got=accepted; else got=refused; fi
+  if [ "$got" != "$want" ]; then
+    why="wanted $want, got $got"
+  elif [ "$want" = refused ] && ! grep -aqF 'wrong attribution mark' "$scratch/lic.out"; then
+    why="refused, but output does not name 'wrong attribution mark'"
+  elif [ "$want" = accepted ] && grep -aqF 'wrong attribution mark' "$scratch/lic.out"; then
+    why="accepted, but output names 'wrong attribution mark'"
+  fi
+  if [ -z "$why" ]; then
+    pass=$((pass + 1)); echo "ok    $name"
+  else
+    fail=$((fail + 1)); echo "FAIL  $name: $why"
+    cat -v "$scratch/lic.out" | sed 's/^/        /'
+  fi
+  git -C "$dir" reset -q --hard HEAD
+}
+# Each GPL-3.0 fixture must mention Affero or AGPL outside its title.
+for g in LICENSE.gpl-3.0-fsf LICENSE.gpl-3.0-spdx; do
+  if ! grep -qiE 'affero general public license|AGPL' "$lic_fx/$g"; then
+    lic_fixture_fail "licence: $g" "does not mention Affero or AGPL"
+  fi
+done
+if ! sed -n 1,40p "$lic_fx/LICENSE.agpl-3.0-fsf" | grep -qiE '^[[:space:]]+GNU AFFERO GENERAL PUBLIC LICENSE'; then
+  lic_fixture_fail "licence: LICENSE.agpl-3.0-fsf" "title line does not open with whitespace"
+fi
+if sed -n 1p "$lic_fx/LICENSE.agpl-3.0-org" | grep -qiE 'AFFERO GENERAL PUBLIC LICENSE' \
+   || ! sed -n 3p "$lic_fx/LICENSE.agpl-3.0-org" | grep -qE '^\* GNU AFFERO GENERAL PUBLIC LICENSE'; then
+  lic_fixture_fail "licence: LICENSE.agpl-3.0-org" "title is not a '* ' heading on line 3, or line 1 holds it"
+fi
+if ! grep -qiE 'AGPL' "$lic_fx/asd-license-line"; then
+  lic_fixture_fail "licence: asd-license-line" "does not mention AGPL"
+fi
+lic_repo gpl LICENSE.gpl-3.0-fsf; r_gpl=$lic_dir
+lic_repo gpl-spdx LICENSE.gpl-3.0-spdx; r_gpl_spdx=$lic_dir
+lic_repo agpl LICENSE.agpl-3.0-fsf; r_agpl=$lic_dir
+lic_repo agpl-spdx LICENSE.agpl-3.0-spdx; r_agpl_spdx=$lic_dir
+lic_repo agpl-org LICENSE.agpl-3.0-org; r_agpl_org=$lic_dir
+if ! grep -qE 'SPDX-License-Identifier:' "$lic_fx/LICENSE.agpl-spdx-id" \
+   || grep -qiE 'GNU AFFERO GENERAL PUBLIC LICENSE' "$lic_fx/LICENSE.agpl-spdx-id"; then
+  lic_fixture_fail "licence: LICENSE.agpl-spdx-id" "has no SPDX identifier line, or has a title"
+fi
+if ! grep -qE 'SPDX-License-Identifier:' "$lic_fx/LICENSE.gpl-2.0-spdx-id" \
+   || grep -qiE 'affero|AGPL' "$lic_fx/LICENSE.gpl-2.0-spdx-id"; then
+  lic_fixture_fail "licence: LICENSE.gpl-2.0-spdx-id" "has no SPDX identifier line, or mentions Affero or AGPL"
+fi
+lic_repo agpl-id LICENSE.agpl-spdx-id; r_agpl_id=$lic_dir
+lic_repo gpl2-id LICENSE.gpl-2.0-spdx-id; r_gpl2_id=$lic_dir
+lic_repo outrank LICENSE.gpl-3.0-fsf; r_outrank=$lic_dir
+
+# Fixture shape checks for the added cases, then repositories for them.
+lic_has() { grep -aqiE "$2" "$lic_fx/$1"; }
+if ! LC_ALL=C head -c3 "$lic_fx/LICENSE.agpl-bom" | od -An -tx1 | grep -q 'ef bb bf'; then
+  lic_fixture_fail "licence: LICENSE.agpl-bom" "does not start with a UTF-8 BOM"
+fi
+if ! sed -n 1p "$lic_fx/LICENSE.agpl-org-title" | grep -qE '^#\+TITLE: GNU Affero General Public License$'; then
+  lic_fixture_fail "licence: LICENSE.agpl-org-title" "line 1 is not the Org title"
+fi
+if ! sed -n 1p "$lic_fx/LICENSE.agpl-licence-spelling" | grep -qE 'AFFERO GENERAL PUBLIC LICENCE$'; then
+  lic_fixture_fail "licence: LICENSE.agpl-licence-spelling" "line 1 does not carry the LICENCE spelling"
+fi
+if sed -n 1,40p "$lic_fx/LICENSE.gpl-3.0-late-title" | grep -qiE 'affero' \
+   || ! sed -n '41,$p' "$lic_fx/LICENSE.gpl-3.0-late-title" | grep -qE '^GNU Affero General Public License$'; then
+  lic_fixture_fail "licence: LICENSE.gpl-3.0-late-title" "an Affero title is inside line 40, or no line past 40 opens with it"
+fi
+if ! sed -n 1,40p "$lic_fx/LICENSE.gpl-3.0-midline" | grep -qE '^[A-Za-z].*GNU Affero General Public License' \
+   || sed -n 1,40p "$lic_fx/LICENSE.gpl-3.0-midline" | grep -qiE '^[[:space:]*#=]*GNU AFFERO GENERAL PUBLIC LICEN'; then
+  lic_fixture_fail "licence: LICENSE.gpl-3.0-midline" "the Affero mention is not mid-line within 40 lines, or a line opens with it"
+fi
+if ! sed -n 1p "$lic_fx/LICENSE.agpl-long-line" | grep -qiE '^[[:space:]]*GNU AFFERO GENERAL PUBLIC LICENSE' \
+   || [ "$(sed -n 3p "$lic_fx/LICENSE.agpl-long-line" | wc -c)" -lt 300000 ]; then
+  lic_fixture_fail "licence: LICENSE.agpl-long-line" "line 1 is not the title, or line 3 is under 300000 bytes"
+fi
+lic_has LICENSE.spdx-or-agpl-second '^[^[:alnum:]]*SPDX-License-Identifier: MIT OR AGPL-' \
+  || lic_fixture_fail "licence: LICENSE.spdx-or-agpl-second" "AGPL is not the second operand"
+lic_has LICENSE.spdx-agpl-parens 'SPDX-License-Identifier: \(AGPL-' \
+  || lic_fixture_fail "licence: LICENSE.spdx-agpl-parens" "the identifier is not parenthesised"
+lic_repo agpl-bom LICENSE.agpl-bom; r_bom=$lic_dir
+lic_repo agpl-orgtitle LICENSE.agpl-org-title; r_orgtitle=$lic_dir
+lic_repo agpl-licence LICENSE.agpl-licence-spelling; r_licence=$lic_dir
+lic_repo gpl-late LICENSE.gpl-3.0-late-title; r_late=$lic_dir
+lic_repo gpl-midline LICENSE.gpl-3.0-midline; r_midline=$lic_dir
+lic_repo agpl-long LICENSE.agpl-long-line; r_long=$lic_dir
+lic_repo spdx-or LICENSE.spdx-or-agpl-second; r_spdx_or=$lic_dir
+lic_repo spdx-parens LICENSE.spdx-agpl-parens; r_spdx_parens=$lic_dir
+lic_has LICENSE.spdx-agpl-nospace 'SPDX-License-Identifier:AGPL-' \
+  || lic_fixture_fail "licence: LICENSE.spdx-agpl-nospace" "there is a space after the colon, or no AGPL identifier"
+lic_has LICENSE.spdx-licenseref-agpl 'SPDX-License-Identifier: LicenseRef-AGPL-' \
+  || lic_fixture_fail "licence: LICENSE.spdx-licenseref-agpl" "the identifier is not a LicenseRef- naming AGPL-"
+lic_repo spdx-nospace LICENSE.spdx-agpl-nospace; r_spdx_nospace=$lic_dir
+lic_repo spdx-ref LICENSE.spdx-licenseref-agpl; r_spdx_ref=$lic_dir
+[ -n "$r_outrank" ] && cp "$lic_fx/asd-license-line" "$r_outrank/system.asd"
+expect_mark "licence: GPL-3.0 FSF text gives copyright" "$r_gpl" copyright
+expect_mark "licence: GPL-3.0 SPDX list text gives copyright" "$r_gpl_spdx" copyright
+expect_mark "licence: AGPL-3.0 FSF text gives copyleft" "$r_agpl" copyleft
+expect_mark "licence: AGPL-3.0 SPDX list text gives copyleft" "$r_agpl_spdx" copyleft
+expect_mark "licence: AGPL-3.0 Org text gives copyleft" "$r_agpl_org" copyleft
+expect_mark "licence: GPL-3.0 licence file outranks an AGPL system definition" "$r_outrank" copyright
+expect_mark "licence: AGPL SPDX identifier gives copyleft" "$r_agpl_id" copyleft
+expect_mark "licence: GPL-2.0 SPDX identifier gives copyright" "$r_gpl2_id" copyright
+expect_mark "licence: AGPL title after a UTF-8 BOM gives copyleft" "$r_bom" copyleft
+expect_mark "licence: Org #+TITLE: AGPL gives copyleft" "$r_orgtitle" copyleft
+expect_mark "licence: AGPL title spelled LICENCE gives copyleft" "$r_licence" copyleft
+expect_mark "licence: AGPL title then a 300 KB line gives copyleft" "$r_long" copyleft
+expect_mark "licence: SPDX expression naming AGPL second gives copyleft" "$r_spdx_or" copyleft
+expect_mark "licence: parenthesised SPDX AGPL identifier gives copyleft" "$r_spdx_parens" copyleft
+expect_mark "licence: SPDX AGPL identifier with no space after the colon gives copyleft" "$r_spdx_nospace" copyleft
+expect_mark "licence: SPDX LicenseRef naming AGPL- gives copyright" "$r_spdx_ref" copyright
+expect_mark "licence: Affero title past line 40 gives copyright" "$r_late" copyright
+expect_mark "licence: Affero mention mid-line gives copyright" "$r_midline" copyright
+expect_commit "licence: GPL-3.0 repository: copyleft mark refused" "$r_gpl" refused "$TRAILER"
+expect_commit "licence: GPL-3.0 repository: copyright sign accepted" "$r_gpl" accepted "$TRAILER_C"
+expect_commit "licence: AGPL-3.0 repository: copyright sign refused" "$r_agpl" refused "$TRAILER_C"
+expect_commit "licence: AGPL-3.0 repository: copyleft mark accepted" "$r_agpl" accepted "$TRAILER"
+
 # The tier can be switched off per repository.
 git -C "$repo" config --bool dsmr.workproductlint.style false
 expect "style tier disabled"         accepted docs/off.md "A ${EM} dash."
