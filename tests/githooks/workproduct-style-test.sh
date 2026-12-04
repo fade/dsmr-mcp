@@ -396,6 +396,71 @@ expect_commit "licence: GPL-3.0 repository: copyright sign accepted" "$r_gpl" ac
 expect_commit "licence: AGPL-3.0 repository: copyright sign refused" "$r_agpl" refused "$TRAILER_C"
 expect_commit "licence: AGPL-3.0 repository: copyleft mark accepted" "$r_agpl" accepted "$TRAILER"
 
+# A repository that ships the hooks as a template carries the lint's own files
+# at another path. The inputs are this checkout's real hook files, copied byte
+# for byte; the control line is cut from the lint's own UNIVERSAL definition.
+tpl="$scratch/tpl"
+git init -q "$tpl"
+git -C "$tpl" config user.name "Hook Test"
+git -C "$tpl" config user.email "hook-test@example.invalid"
+git -C "$tpl" config commit.gpgsign false
+git -C "$tpl" config --bool dsmr.shellcheck.enabled false
+for f in dsmr-workproduct-lint.sh dsmr-shell-lint.sh commit-msg pre-commit; do
+  cp "$here/scripts/githooks/$f" "$tpl/.git/hooks/$f"
+  chmod 755 "$tpl/.git/hooks/$f"
+done
+printf 'seed\n' > "$tpl/seed.txt"
+git -C "$tpl" add seed.txt
+git -C "$tpl" commit -q --no-verify -m "seed"
+# expect_tpl NAME accepted|refused KIND SRC DEST [GITOPT]: stage DEST in the
+# template scratch repository and commit, with git run under GITOPT when given.
+# KIND file copies SRC, a path in this checkout, and fails the case when SRC is
+# missing or empty; KIND text writes SRC itself as the file content.
+expect_tpl() {
+  local name="$1" want="$2" kind="$3" src="$4" dest="$5" gopt="${6:-}" got base
+  base=$(git -C "$tpl" rev-parse HEAD)
+  mkdir -p "$(dirname "$tpl/$dest")"
+  if [ "$kind" = file ]; then
+    if [ ! -s "$src" ]; then lic_fixture_fail "$name" "missing or empty source $src"; return 0; fi
+    cp "$src" "$tpl/$dest"
+  else
+    printf '%s\n' "$src" > "$tpl/$dest"
+  fi
+  if [ -n "${tpl_pre:-}" ]; then
+    mkdir -p "$(dirname "$tpl/$tpl_pre")"; cp "$tpl_lint" "$tpl/$tpl_pre"; git -C "$tpl" add -- "$tpl_pre"
+  fi
+  git -C "$tpl" add -- "$dest"
+  printf 'chore: carry a hook\n\n%s\n' "$TRAILER" > "$scratch/tpl-msg.txt"
+  # shellcheck disable=SC2086  # GITOPT is one optional global option
+  if git -C "$tpl" $gopt commit -q -F "$scratch/tpl-msg.txt" >"$scratch/tpl.out" 2>&1; then got=accepted; else got=refused; fi
+  if [ "$got" = "$want" ]; then
+    pass=$((pass + 1)); echo "ok    $name ($got)"
+  else
+    fail=$((fail + 1)); echo "FAIL  $name: wanted $want, got $got"; sed 's/^/        /' "$scratch/tpl.out"
+  fi
+  git -C "$tpl" reset -q --hard "$base"
+}
+tpl_line=$(grep -m1 '^UNIVERSAL=' "$here/scripts/githooks/dsmr-workproduct-lint.sh")
+if [ -z "$tpl_line" ]; then lic_fixture_fail "template copy control" "no UNIVERSAL line in the lint"; tpl_line='x'; fi
+tpl_lint="$here/scripts/githooks/dsmr-workproduct-lint.sh"
+expect_tpl "template copy of the work-product lint is accepted" accepted file \
+  "$tpl_lint" git/template/hooks/dsmr-workproduct-lint.sh
+expect_tpl "template copy is accepted under git --literal-pathspecs" accepted file \
+  "$tpl_lint" git/template/hooks/dsmr-workproduct-lint.sh --literal-pathspecs
+expect_tpl "a banned definition line in another hook file is refused" refused text \
+  "$tpl_line" git/template/hooks/other.sh
+# The name alone is not an exemption: the same banned line without the lint's title.
+expect_tpl "a file named like the lint without its title is refused" refused text \
+  "$tpl_line" git/template/hooks/dsmr-workproduct-lint.sh
+# A prose file beside the copy keeps the style tier: a widened exemption would pass it.
+expect_tpl "a prose file under the template hooks keeps the style tier" refused text \
+  "It is worth noting that this holds." git/template/hooks/README.md
+# A path starting 0: must not borrow a real copy's title through index-stage syntax.
+tpl_pre=x/dsmr-workproduct-lint.sh
+expect_tpl "a banned file at a 0: path beside a real copy is refused" refused text \
+  "$tpl_line" 0:x/dsmr-workproduct-lint.sh
+tpl_pre=
+
 # The tier can be switched off per repository.
 git -C "$repo" config --bool dsmr.workproductlint.style false
 expect "style tier disabled"         accepted docs/off.md "A ${EM} dash."
