@@ -44,9 +44,13 @@ ls.json
 Captured:  a successful tab launch beside a live window; the same with
            --no-response; a launch whose --match named only closed windows; a
            successful os-window launch.
-Not captured: a launch refused for any reason other than a closed window; a
-           successful launch whose stdout is non-empty but not a window id; an
-           OS window closed as a whole mid-run (the test models it by closing
-           every window in the stub); a window list taken after launches or
-           closes (the stub rebuilds one in ls.json's shape, and a test checks
-           that its starting list equals ls.json).
+Not captured: a launch, or a window list, while no kitty OS window has focus
+           (the stub builds that listing in ls.json's shape with every OS
+           window's is_focused set to false; no real kitty reply or
+           compositor behaviour was recorded for it); a launch refused for
+           any reason other than a closed window; a successful launch whose
+           stdout is non-empty but not a window id; an OS window closed as a
+           whole mid-run (the test models it by closing every window in the
+           stub); a window list taken after launches or closes (the stub
+           rebuilds one in ls.json's shape, and a test checks that its
+           starting list equals ls.json).

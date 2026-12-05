@@ -70,19 +70,26 @@ case $sub in
         if [[ -f $FX/dynls ]]; then
             # Placement cases: the window list follows launches and closes. Same
             # shape as the recorded ls.json: one tab per window, in an OS window.
+            # While $FX/unfocused exists, the listing has no focused OS window (derived, not recorded).
+            focused=true; [[ -f $FX/unfocused ]] && focused=false
             while read -r w o t; do
                 grep -qx "$w" "$FX/live" && printf '%s\t%s\t%s\n' "$w" "$o" "$t"
-            done < "$FX/oswin" | jq -R -s '
+            done < "$FX/oswin" | jq -R -s --argjson focused "$focused" '
                 split("\n") | map(select(length > 0) | split("\t")
                     | {w: (.[0] | tonumber), o: (.[1] | tonumber), t: .[2]})
                 | group_by(.o)
-                | map({id: .[0].o, is_focused: true, is_active: true,
+                | map({id: .[0].o, is_focused: $focused, is_active: true,
                        tabs: map({id: .w, title: .t, is_focused: false, is_active: false,
                                   windows: [{id: .w, title: "sleep", is_focused: true}]})})'
             exit 0
         fi
         [[ -f $FX/ls/$sb.json ]] || exit 1
-        cat "$FX/ls/$sb.json"
+        # While $FX/unfocused exists, the listing has no focused OS window.
+        if [[ -f $FX/unfocused ]]; then
+            jq 'map(.is_focused = false)' "$FX/ls/$sb.json"
+        else
+            cat "$FX/ls/$sb.json"
+        fi
         ;;
     get-text)
         # A foreground change that lands between the idle test and the send.
@@ -769,7 +776,9 @@ placement_run() {
         --no-stagger --no-role "${flags[@]}" > "$WORK/out" 2> "$WORK/err" || RC=$?
     OUT=$(<"$WORK/out"); ERR=$(<"$WORK/err")
 }
-# launch_field N type|match: a field value of the Nth recorded launch.
+# launch_field N type|match|focus: a field value of the Nth recorded launch.
+# focus is the focus option as passed (--keep-focus or --dont-take-focus,
+# with any =VALUE), or nothing.
 launch_field() {
     local line f
     line=$(sed -n "${1}p" "$FX/launchlog")
@@ -780,6 +789,8 @@ launch_field() {
         case ${fs[f]} in
             --type=*) [[ $2 == type ]] && { printf '%s' "${fs[f]#--type=}"; return; } ;;
             --match) [[ $2 == match ]] && { printf '%s' "${fs[f + 1]}"; return; } ;;
+            --keep-focus | --keep-focus=* | --dont-take-focus | --dont-take-focus=*)
+                [[ $2 == focus ]] && { printf '%s' "${fs[f]}"; return; } ;;
             --) return ;;
         esac
     done
@@ -966,6 +977,45 @@ placement_run lead one -- --to "$TO" --dry-run
 try "$SP a dry run outside kitty leaves the first launch unmatched" "rc=$RC err=$ERR out=$OUT" \
     test "$RC" = 0 -a "$(grep -c -F -- '--match' <<<"$OUT")" = 1 \
     -a -z "$(grep -m1 -F -- 'launch' <<<"$OUT" | grep -F -- '--match')"
+
+placement_setup one two three
+placement_run one two three -- --to "$TO"
+F=""; for n in 1 2 3; do F+="$(launch_field "$n" focus),"; done
+try "$SP an OS window focused: every tab launch carries --keep-focus, with or without --match" "rc=$RC err=$ERR out=$OUT focus=$F" \
+    test "$RC" = 0 -a "$(nlaunch)" = 3 -a "$F" = '--keep-focus,--keep-focus,--keep-focus,' \
+    -a -z "$(launch_field 1 match)" -a -n "$(launch_field 2 match)"
+
+placement_setup one two three
+inside one two three -- -w
+try "$SP --window: the os-window launch carries no focus option, the tabs that join it carry --keep-focus" \
+    "rc=$RC err=$ERR out=$OUT f1=$(launch_field 1 focus) f2=$(launch_field 2 focus) f3=$(launch_field 3 focus)" \
+    test "$RC" = 0 -a "$(launch_field 1 type)" = os-window -a -z "$(launch_field 1 focus)" \
+    -a "$(launch_field 2 type)" = tab -a "$(launch_field 2 focus)" = --keep-focus \
+    -a "$(launch_field 3 type)" = tab -a "$(launch_field 3 focus)" = --keep-focus
+
+placement_setup one two three
+placement_run one two three -- --to "$TO" --dry-run -w
+try "$SP a dry run shows the focus condition on every tab launch and not on the os-window launch" "rc=$RC err=$ERR out=$OUT" \
+    test "$RC" = 0 -a ! -s "$FX/launchlog" \
+    -a "$(grep -c -F -- '--type=tab' <<<"$OUT")" = 2 \
+    -a "$(grep -F -- '--type=tab' <<<"$OUT" | grep -c -F -- " '<--keep-focus while a kitty OS window has focus>' ")" = 2 \
+    -a "$(grep -c -F -- '--type=os-window' <<<"$OUT")" = 1 \
+    -a "$(grep -F -- '--type=os-window' <<<"$OUT" | grep -c -F -- '--keep-focus')" = 0
+
+placement_setup one two three
+touch "$FX/unfocused"
+placement_run one two three -- --to "$TO"
+F=""; for n in 1 2 3; do F+="$(launch_field "$n" focus),"; done
+try "$SP no OS window focused: no tab launch carries a focus option" "rc=$RC err=$ERR out=$OUT focus=$F" \
+    test "$RC" = 0 -a "$(nlaunch)" = 3 -a "$F" = ',,,' \
+    -a -z "$(launch_field 1 match)" -a -n "$(launch_field 2 match)"
+
+placement_setup one two three
+touch "$FX/unfocused"
+inside one two three -- -w
+F=""; for n in 1 2 3; do F+="$(launch_field "$n" focus),"; done
+try "$SP no OS window focused, --window: no launch carries a focus option" "rc=$RC err=$ERR out=$OUT focus=$F" \
+    test "$RC" = 0 -a "$(nlaunch)" = 3 -a "$F" = ',,,'
 
 printf '\n%d passed, %d failed\n' "$PASSED" "$FAILED"
 ((FAILED == 0))
