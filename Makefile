@@ -46,7 +46,7 @@ WORKER_CORE_IMAGE ?= $(WORKER_CORE)
 
 .PHONY: bridge bus-watch bus-host bus-sources bus-binaries install-bus-watch install-bus-host install-host-unit check-host-unit test test-integration core core-server core-verify core-worker core-verify-worker core-sources test-core test-warm \
         install-skills check-skills install-agents check-agents install-harness check-harness install-sisters check-sisters \
-        preflight check-preflight self-test-preflight check-release install-hooks check-hooks test-hooks test-restart-session install-restart-session check-restart-session test-routing-probe test-memory-store-path \
+        preflight check-preflight self-test-preflight check-release install-hooks check-hooks test-hooks test-restart-session install-restart-session check-restart-session test-sister-stall-check test-routing-probe test-memory-store-path \
         deploy rollback register test-leaf qlot-lock test-build \
         test-worktree-sister install-worktree-sister check-worktree-sister test-lisp-edit-guard \
         install-worktree-permissions check-worktree-permissions
@@ -492,6 +492,16 @@ test-lisp-edit-guard:
 test-restart-session:
 	@bash tests/scripts/restart-session-in-place-test.sh
 
+## test-sister-stall-check: drive the sister stall check against a stub kitten.
+##
+##   No kitty is involved. The stub answers get-text from the recorded screens
+##   in tests/scripts/fixtures and ls from listings the test generates, and logs
+##   every command it receives; one case fails if any command other than ls or
+##   get-text reached it. No recorded permission dialog exists yet, so a
+##   recorded shell screen, which is neither idle nor running, stands in for one.
+test-sister-stall-check:
+	@bash tests/scripts/sister-stall-check-test.sh
+
 ## test-routing-probe: check the routing probe readers against recorded sessions.
 ##
 ##   Needs ROUTING_PROBE_RECORDED, the directory holding the recorded sessions
@@ -594,11 +604,12 @@ check-worktree-sister:
 	else echo "DIFFERS: $(BINDIR)/worktree-sister.sh"; diff -u "$(BINDIR)/worktree-sister.sh" scripts/worktree-sister.sh | head -40; \
 	     echo "run 'make install-worktree-sister' to deploy this tree, or port the other way first"; fi
 
-## install-restart-session: publish the in-place session restart onto PATH.
+## install-restart-session: publish the in-place session restart and the sister stall check onto PATH.
 ##
-##   The script finds its socket library beside itself in a checkout and under
-##   ../lib/dsmr-mcp once installed, so both files are deployed together, the
-##   library first. That lookup assumes BINDIR is $$(PREFIX)/bin.
+##   Both scripts find their libraries (kitty-sockets.sh, claude-screen.sh)
+##   beside themselves in a checkout and under ../lib/dsmr-mcp once installed,
+##   so the libraries are deployed with them, first. That lookup assumes BINDIR
+##   is $$(PREFIX)/bin.
 ##   Install atomically: a half-written script is run by a leader that is
 ##   about to type into live sessions.
 install-restart-session:
@@ -608,20 +619,32 @@ install-restart-session:
 	chmod 644 "$(LIBDIR)/.kitty-sockets.sh.tmp"; \
 	mv -f "$(LIBDIR)/.kitty-sockets.sh.tmp" "$(LIBDIR)/kitty-sockets.sh"; \
 	echo "installed $(LIBDIR)/kitty-sockets.sh"; \
+	cp scripts/claude-screen.sh "$(LIBDIR)/.claude-screen.sh.tmp"; \
+	chmod 644 "$(LIBDIR)/.claude-screen.sh.tmp"; \
+	mv -f "$(LIBDIR)/.claude-screen.sh.tmp" "$(LIBDIR)/claude-screen.sh"; \
+	echo "installed $(LIBDIR)/claude-screen.sh"; \
 	cp scripts/restart-session-in-place.sh "$(BINDIR)/.restart-session-in-place.sh.tmp"; \
 	chmod 755 "$(BINDIR)/.restart-session-in-place.sh.tmp"; \
 	mv -f "$(BINDIR)/.restart-session-in-place.sh.tmp" "$(BINDIR)/restart-session-in-place.sh"; \
 	echo "installed $(BINDIR)/restart-session-in-place.sh"; \
 	command -v restart-session-in-place.sh >/dev/null 2>&1 \
-	  || echo "NOTE: $(BINDIR) is not on this shell's PATH, so 'restart-session-in-place.sh' will not resolve by name"
+	  || echo "NOTE: $(BINDIR) is not on this shell's PATH, so 'restart-session-in-place.sh' will not resolve by name"; \
+	cp scripts/sister-stall-check.sh "$(BINDIR)/.sister-stall-check.sh.tmp"; \
+	chmod 755 "$(BINDIR)/.sister-stall-check.sh.tmp"; \
+	mv -f "$(BINDIR)/.sister-stall-check.sh.tmp" "$(BINDIR)/sister-stall-check.sh"; \
+	echo "installed $(BINDIR)/sister-stall-check.sh"; \
+	command -v sister-stall-check.sh >/dev/null 2>&1 \
+	  || echo "NOTE: $(BINDIR) is not on this shell's PATH, so 'sister-stall-check.sh' will not resolve by name"
 
-## check-restart-session: report whether the deployed restart script and its library match this tree.
+## check-restart-session: report whether the deployed restart script, stall check and their libraries match this tree.
 ##
 ##   Never edits. The deployed copies are what a leader runs, so a tree edited
 ##   without a deploy is a fix nobody is getting.
 check-restart-session:
 	@for pair in "scripts/restart-session-in-place.sh:$(BINDIR)/restart-session-in-place.sh" \
-	             "scripts/kitty-sockets.sh:$(LIBDIR)/kitty-sockets.sh"; do \
+	             "scripts/sister-stall-check.sh:$(BINDIR)/sister-stall-check.sh" \
+	             "scripts/kitty-sockets.sh:$(LIBDIR)/kitty-sockets.sh" \
+	             "scripts/claude-screen.sh:$(LIBDIR)/claude-screen.sh"; do \
 	  src=$${pair%%:*}; dst=$${pair#*:}; \
 	  if [ ! -f "$$dst" ]; then echo "NOT DEPLOYED: $$dst"; \
 	  elif cmp -s "$$src" "$$dst"; then echo "match: $$dst"; \

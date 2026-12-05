@@ -763,6 +763,9 @@ Report to the operator, in this order and nothing else:
    BLOCKED items, naming the repository the operator must type in. It stays in the footer until her
    line clears. `parked=1` is a park, not deafness. The watcher's desktop notification covers the
    operator between your replies; the footer is what makes sure he never has to have seen it.
+   Run `~/.local/bin/sister-stall-check.sh` with every sister's repository root at every reply as
+   well. List every line that is not `IDLE`, `RUNNING`, `NOFRAME`, `CHANGING` or `NOTAB`, and any
+   exit status other than 0 or 1, beside the deaf sisters, with its window id and any `capture=` file.
    The footer also carries the host bus service, from `~/.local/bin/dsmr-bus-watch --host-status`
    (Step 4) at every reply, reduced to four things: every bus that reads `owner=client`, the
    service line's state and `beat-age`, the memory line while it reads `state=pressure`, and any
