@@ -108,6 +108,10 @@ Launching:
   start, when that OS window has closed or kitty refuses a launch. Running the
   same command again skips the repositories whose tab is open and starts the
   rest.
+  While kitty has focus, tabs open without taking focus from the tab you are
+  working in, except the first tab of a --window run. Otherwise each new tab
+  becomes the active tab, because kitty's --keep-focus would ask the window
+  system for focus.
   -p, --permission-mode MODE
                         Value passed to claude --permission-mode
                         (default: $PERMISSION_MODE)
@@ -575,6 +579,7 @@ for i in "${!names[@]}"; do
     # holds now, so a session that has exited does not strand the rest.
     launch_args=(launch --type=tab)
     match=""
+    ls_json=""
     if [[ -n $os_id ]]; then
         if ! ls_json=$(kitty_rc ls 2>/dev/null); then
             stop_run "$i" 0 "kitty stopped answering on $KITTY_SOCKET"
@@ -590,6 +595,20 @@ for i in "${!names[@]}"; do
     # The first tab opens the new OS window; the rest join it.
     if ((NEW_WINDOW && launched == 0)); then
         launch_args=(launch --type=os-window --tab-title "$name" --cwd "$path")
+    else
+        # On kitty 0.51.1, --keep-focus re-activates kitty's last active
+        # window, which asks the window system to focus kitty when no kitty
+        # OS window has focus. Pass it only while kitty reports a focused OS
+        # window; when the listing fails, omit it and let the launch report
+        # any fault.
+        if ((DRY_RUN)); then
+            launch_args=("${launch_args[@]:0:2}" "'<--keep-focus while a kitty OS window has focus>'" "${launch_args[@]:2}")
+        else
+            [[ -n $ls_json ]] || ls_json=$(kitty_rc ls 2>/dev/null) || ls_json=""
+            if jq -e 'any(.[]; .is_focused)' >/dev/null 2>&1 <<<"$ls_json"; then
+                launch_args=("${launch_args[@]:0:2}" --keep-focus "${launch_args[@]:2}")
+            fi
+        fi
     fi
     # Every session is given the PATH computed above. Without it a session
     # inherits whatever the kitty server happened to start with.
