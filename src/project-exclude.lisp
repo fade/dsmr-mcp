@@ -54,6 +54,9 @@
            #:exclude-record-empty
            #:exclude-record-unconfigured
            #:exclude-record-unreadable
+           #:exclude-record-report
+           #:exclude-record-status
+           #:exclude-record-main
            #:parse-exclude-patterns
            #:repo-exclude-path
            #:missing-exclude-patterns
@@ -424,3 +427,95 @@ Returns a plist (:path PATH :backup-path {PATH | NIL} :action-taken
                  :backup-path backup
                  :action-taken (if existed :updated :created)
                  :added-patterns missing)))))))
+
+;;; ---------------------------------------------------------------------------
+;;; Reporting the lists that fall short of the record
+;;; ---------------------------------------------------------------------------
+
+;;; The template and every comparison list are opened for reading only: each
+;;; list's owner fixes it, so a report never copies into the lists it compares.
+
+(defun %report-source (stream label path record-patterns)
+  "Write to STREAM the source line for PATH under LABEL, then one missing line
+per member of RECORD-PATTERNS the file lacks, a complete line when it lacks
+none, or an absent line when PATH is not a readable file."
+  (format stream "source ~A ~A~%" label (namestring path))
+  (let ((found (probe-file path)))
+    (if (or (null found) (uiop:directory-pathname-p found))
+        (format stream "absent ~A~%" label)
+        (let ((missing (missing-exclude-patterns
+                        (parse-exclude-patterns
+                         (uiop:read-file-string found :external-format :utf-8))
+                        record-patterns)))
+          (if missing
+              (dolist (pattern missing)
+                (format stream "missing ~A ~A~%" label pattern))
+              (format stream "complete ~A~%" label))))))
+
+(defun exclude-record-report (stream &key record sections template-path compare-paths)
+  "Write to STREAM which patterns of RECORD each other list lacks. Writes nothing
+else.
+
+Lines, in order:
+  record <RECORD>
+  patterns <count of RECORD-EXCLUDE-PATTERNS of RECORD and SECTIONS>
+then, for TEMPLATE-PATH when given (label template) and for each of
+COMPARE-PATHS (labels compare-1, compare-2, and so on):
+  source <label> <path>
+  missing <label> <pattern>, one per record pattern the file lacks,
+  or complete <label> when it lacks none,
+  or absent <label> when the file does not exist.
+
+Signals EXCLUDE-RECORD-ERROR before writing anything when the record cannot
+supply a pattern set."
+  (let ((patterns (record-exclude-patterns record sections)))
+    (format stream "record ~A~%patterns ~D~%" (namestring record) (length patterns))
+    (when template-path
+      (%report-source stream "template" template-path patterns))
+    (loop for path in compare-paths
+          for index from 1
+          do (%report-source stream (format nil "compare-~D" index) path patterns))))
+
+(defun exclude-record-status (&key (output *standard-output*) (errors *error-output*))
+  "Write the report of the configured record to OUTPUT and return a process
+status. Does not exit.
+
+The record and sections come from EXCLUDE-RECORD-CONFIGURATION, the template
+from EXCLUDE-TEMPLATE-PATH, and the comparison files from DSMR_EXCLUDE_COMPARE,
+separated by colons. Returns:
+  0 after the report;
+  2 after an EXCLUDE-RECORD-ERROR, whose report goes to ERRORS;
+  3 when DSMR_EXCLUDE_RECORD is unset, with a line on ERRORS.
+OUTPUT receives nothing unless the status is 0."
+  (multiple-value-bind (record sections) (exclude-record-configuration)
+    (if (null record)
+        (progn
+          (format errors "exclude record: DSMR_EXCLUDE_RECORD is not set; set it to the record file and DSMR_EXCLUDE_RECORD_SECTIONS to its header prefixes.~%")
+          3)
+        (handler-case
+            (let ((compare (remove "" (mapcar #'%trim
+                                              (uiop:split-string
+                                               (or (uiop:getenv "DSMR_EXCLUDE_COMPARE") "")
+                                               :separator '(#\:)))
+                                   :test #'string=)))
+              (write-string
+               (with-output-to-string (report)
+                 (exclude-record-report report
+                                        :record record
+                                        :sections sections
+                                        :template-path (exclude-template-path)
+                                        :compare-paths (mapcar #'pathname compare)))
+               output)
+              0)
+          (exclude-record-error (condition)
+            (format errors "~A~%" condition)
+            2)))))
+
+(defun exclude-record-main ()
+  "Print the report of the configured record on standard output and exit with
+the status EXCLUDE-RECORD-STATUS returns: 0, 2 or 3.
+Entry point for sbcl --eval."
+  (let ((status (exclude-record-status)))
+    (finish-output *standard-output*)
+    (finish-output *error-output*)
+    (uiop:quit status)))

@@ -1,0 +1,10 @@
+# A fixture template holding part of the record's pattern set.
+.planning/
+.planning
+.claude/
+.claude
+AGENTS.md
+CLAUDE.md
+
+# An entry the record does not carry.
+template-only/

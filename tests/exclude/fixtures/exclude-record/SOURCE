@@ -28,3 +28,15 @@ record
   They keep the shape that matters to the tests: a non-configured header right
   after the last configured section, followed by entries that must never be
   copied.
+
+template, compare
+  Written for the report tests, not captured: short exclude-format files that
+  each hold a different part of the record's configured pattern set, so the
+  report has missing lines for both.
+
+report.out
+  The output of exclude-record-main for this record, its four configured
+  sections, template as the template and compare as the only comparison file,
+  with the fixture directory replaced by the literal FIXTURES/. It is this
+  program's own output, pinned so a shell test can print it from an sbcl stub.
+  Every missing line in it is checked against the files by the Lisp test.

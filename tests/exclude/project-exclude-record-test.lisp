@@ -31,6 +31,8 @@
                 #:exclude-record-empty
                 #:exclude-record-unconfigured
                 #:exclude-record-unreadable
+                #:exclude-record-report
+                #:exclude-record-status
                 #:template-exclude-patterns
                 #:parse-exclude-patterns
                 #:repo-exclude-path
@@ -418,3 +420,120 @@ CONTROL: the same repair under the intact record changes the file."
             (repair-repo-exclude root))
           (isnt string= before (uiop:read-file-string exclude)
                 "control: the intact record changes the file"))))))
+
+;;; ---------------------------------------------------------------------------
+;;; Reporting the lists that fall short of the record
+;;; ---------------------------------------------------------------------------
+
+(defun %replace-all (text old new)
+  "Return TEXT with every occurrence of OLD replaced by NEW."
+  (with-output-to-string (out)
+    (loop with start = 0
+          for hit = (search old text :start2 start)
+          while hit
+          do (write-string text out :start start :end hit)
+             (write-string new out)
+             (setf start (+ hit (length old)))
+          finally (write-string text out :start start))))
+
+(defun %masked (text)
+  "Return TEXT with the fixture directory replaced by FIXTURES/."
+  (%replace-all text
+                (namestring (uiop:pathname-directory-pathname (%fixture "record")))
+                "FIXTURES/"))
+
+(defun %report (&rest compare-paths)
+  "Return the report of the fixture record against the fixture template and
+COMPARE-PATHS."
+  (with-output-to-string (out)
+    (exclude-record-report out :record (%fixture "record")
+                               :sections +record-sections+
+                               :template-path (%fixture "template")
+                               :compare-paths compare-paths)))
+
+(define-test the-report-names-what-each-list-lacks
+  "The report of the fixtures equals report.out once the fixture directory is
+masked, and each missing line in it is true of the fixtures.
+
+CONTROL: report.out holds missing lines for both lists, so the pinned report
+can show a gap, and each one is checked against the files rather than taken
+from the program under test."
+  (let* ((report (%report (%fixture "compare")))
+         (lines (uiop:split-string (string-right-trim '(#\Newline) report)
+                                   :separator '(#\Newline)))
+         (lists `(("template" . ,(parse-exclude-patterns
+                                  (uiop:read-file-string (%fixture "template"))))
+                  ("compare-1" . ,(parse-exclude-patterns
+                                   (uiop:read-file-string (%fixture "compare")))))))
+    (is string= (uiop:read-file-string (%fixture "report.out") :external-format :utf-8)
+        (%masked report))
+    (dolist (entry lists)
+      (let* ((prefix (format nil "missing ~A " (car entry)))
+             (missing (loop for line in lines
+                            when (eql 0 (search prefix line))
+                              collect (subseq line (length prefix)))))
+        (true missing (format nil "control: ~A has a missing line" (car entry)))
+        (is equal (remove-if (lambda (pattern)
+                               (member pattern (cdr entry) :test #'string=))
+                             +record-patterns+)
+            missing
+            (format nil "~A lacks exactly what its missing lines name" (car entry)))))))
+
+(define-test an-absent-comparison-file-is-reported-not-fatal
+  "A comparison file that does not exist gives an absent line and the report
+goes on to the next file; a list that lacks nothing gives a complete line."
+  (let* ((dir (%make-temp-directory))
+         (absent (merge-pathnames "no-such-list" dir))
+         (full (merge-pathnames "full-list" dir)))
+    (unwind-protect
+         (progn
+           (with-open-file (out full :direction :output :if-does-not-exist :create)
+             (format out "~{~A~%~}" +record-patterns+))
+           (let ((lines (uiop:split-string (%report absent full (%fixture "compare"))
+                                           :separator '(#\Newline))))
+             (true (member (format nil "source compare-1 ~A" (namestring absent)) lines
+                           :test #'string=))
+             (true (member "absent compare-1" lines :test #'string=))
+             (true (member "complete compare-2" lines :test #'string=))
+             (false (find-if (lambda (line) (search "missing compare-2 " line)) lines))
+             (true (member "missing compare-3 prompts/" lines :test #'string=)
+                   "the file after the absent one is still compared")))
+      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+
+(define-test the-entry-status-separates-report-misconfiguration-and-no-record
+  "The entry status is 0 after a report, 2 after a record error with its report
+on the error stream, and 3 with no record configured, naming both variables.
+DSMR_EXCLUDE_COMPARE lists the comparison files, separated by colons."
+  (flet ((run ()
+           (let* ((out (make-string-output-stream))
+                  (err (make-string-output-stream))
+                  (status (exclude-record-status :output out :errors err)))
+             (list status (get-output-stream-string out)
+                   (get-output-stream-string err)))))
+    (with-fixture-template (template)
+      (with-environment (("DSMR_EXCLUDE_COMPARE"
+                          (format nil "~A:~A" (namestring (%fixture "compare"))
+                                  (namestring (%fixture "no-such-list")))))
+        (with-configured-record ()
+          (destructuring-bind (status out err) (run)
+            (is = 0 status)
+            (true (eql 0 (search "record " out)))
+            (true (search "missing template .opencode/" out)
+                  "control: the template lacks part of the record")
+            (true (search "source compare-1 " out))
+            (true (search "absent compare-2" out))
+            (is string= "" err)))
+        (with-planted-record (path (%replace-once (%fixture-text)
+                                                  "# claude-code-runtime"
+                                                  "# claude-runtime"))
+          (with-configured-record (:path (namestring path))
+            (destructuring-bind (status out err) (run)
+              (is = 2 status)
+              (is string= "" out)
+              (true (search "no header starts with \"claude-code-runtime\"" err)))))
+        (with-configured-record (:path nil)
+          (destructuring-bind (status out err) (run)
+            (is = 3 status)
+            (is string= "" out)
+            (true (search "DSMR_EXCLUDE_RECORD " err))
+            (true (search "DSMR_EXCLUDE_RECORD_SECTIONS" err))))))))
