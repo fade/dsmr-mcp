@@ -1,0 +1,17 @@
+leader capture, key names only, Claude Code 2.1.337, ghost, 2026-12-06
+
+project-entry-keys.txt
+  The key names of one trusted project entry in the Claude Code user
+  configuration, one per line, sorted, with no values. Copied byte for byte
+  from the fleet leader's capture; nothing here read the configuration file.
+  In that entry `hasTrustDialogAccepted` holds a boolean.
+
+Not captured:
+  No recorded screen of the folder-trust dialog exists. The leader records one
+  from a throwaway directory as an operator check; no code reads the screen.
+  Whether a trusted parent directory covers its children is not established;
+  that is an operator check too.
+  `gh repo create` has no capture, successful or refused. The adopt test stubs
+  gh, and the adopt script reads only gh's exit status.
+  `bus-roster` replies have no capture and need none: no script parses them,
+  and the skills read them through the MCP server.
