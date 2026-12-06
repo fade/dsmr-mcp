@@ -93,3 +93,8 @@ done
 record check-live-live --check-live
 record park --park --all-buses
 record check-live-parked --check-live
+
+# Leave and retire: unpark, reap, and reap again with nothing left.
+record unpark --unpark --all-buses
+record reap --reap --all-buses
+record reap-none --reap --all-buses

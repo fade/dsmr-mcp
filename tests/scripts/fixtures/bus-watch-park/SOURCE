@@ -1,4 +1,4 @@
-dsmr-bus-watch answers across a park cycle, recorded 2026-12-06T22:51Z on host
+dsmr-bus-watch answers across a park cycle, recorded 2026-12-06T22:52Z on host
 kernel 7.3.7-2-cachyos by capture.sh in this directory:
 
   tests/scripts/fixtures/bus-watch-park/capture.sh tests/scripts/fixtures/bus-watch-park
@@ -49,6 +49,20 @@ park.out
 check-live-parked.out
   dsmr-bus-watch --check-live <P>
   Exit 0. The live line ends with ` parked=1`.
+
+unpark.out
+  dsmr-bus-watch --unpark --all-buses <P>
+  Exit 0.
+
+reap.out
+  dsmr-bus-watch --reap --all-buses <P>
+  Exit 0. The probe's own detached watcher, so the signal is term.
+
+reap-none.out
+  dsmr-bus-watch --reap --all-buses <P>
+  Run again with nothing left to reap. Exit 0. With --all-buses the answer
+  names no bus: it reads `none bus=*`, not the `none bus=<name>` that --help
+  gives for a reap of the resolved bus.
 
 Not captured:
   ` deaf=<epoch>` on a --check-live line. Raising the deafness alarm needs a
