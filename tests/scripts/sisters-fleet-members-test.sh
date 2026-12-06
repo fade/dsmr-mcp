@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 #
-# Checks that scripts/sisters.sh takes each fleet's members from its config
-# file, that the launcher's --extra and the host check's --repo list name the
-# same set, and that a config error stops the run before anything starts.
+# Checks that scripts/sisters.sh takes each fleet's members and settings from
+# its config file, that the launcher's --extra and the host check's --repo list
+# name the same set, and that a config error stops the run before anything
+# starts.
 #
 # Runs show mode against a scratch workspace and config directory. The launcher
 # and host check are stubs that record their arguments. The test reads the
@@ -63,8 +64,11 @@ repo_set() { flag_values preflight --repo | sort; }
 differs() { ! diff <(printf '%s\n' "$1" | sort) <(printf '%s\n' "$2" | sort) > /dev/null; }
 has_line() { grep -qxF -- "$2" "$T/argv/$1"; }
 
-# Reference reader for an example: first field of each non-empty line, comments stripped.
-entries_of() { sed -e 's/#.*//' "$1" | awk 'NF {print $1}'; }
+# Reference reader for an example: each one-field line, comments stripped.
+# Two-field lines are settings, not members.
+entries_of() { sed -e 's/#.*//' "$1" | awk 'NF == 1 {print $1}'; }
+# Values of the dir and exclude settings in an example.
+setting_names_of() { sed -e 's/#.*//' "$1" | awk 'NF == 2 && ($1 == "dir" || $1 == "exclude") {print $2}'; }
 resolve_entry() {
     case $1 in
         \~/*) printf '%s\n' "$T/home/${1#\~/}" ;;
@@ -87,7 +91,9 @@ printf '%s\n' \
     '   #off2' \
     '#off1' \
     "$T/elsewhere/abs" \
-    "$tilde/hm" > "$T/cfg/dsmr-mcp.conf"
+    "$tilde/hm" \
+    'scan no' \
+    'stagger 3-10' > "$T/cfg/dsmr-mcp.conf"
 export DSMR_FLEET_CONFIG_DIR=$T/cfg
 run dsmr-mcp show
 want=$(printf '%s\n' "$T/ws/dsmr-mcp" "$T/ws/alpha" "$T/ws/beta" "$T/elsewhere/abs" "$T/home/hm")
@@ -126,6 +132,7 @@ pass "default config directory follows XDG_CONFIG_HOME"
 export DSMR_FLEET_CONFIG_DIR=$T/cfg
 
 # Case 5: help and bare run.
+printf '%s\n' 'valis' > "$T/cfg/valis.conf"
 run --help
 [[ $rc = 0 ]] || fail "help" "exit $rc"
 for w in "$T/cfg" valis dsmr-mcp; do
@@ -159,7 +166,7 @@ mkdir -p "$T/bad"
 expect_stop() {
     local case_name=$1
     shift
-    run dsmr-mcp show
+    run "${STOP_FLEET:-dsmr-mcp}" show
     [[ $rc != 0 ]] || fail "$case_name" "exit 0"
     invoked && fail "$case_name" "a stub ran"
     local w
@@ -237,7 +244,7 @@ for ex in "${examples[@]}"; do
         b=${e##*/}
         [[ $b = "$fleet" || $b = valis || $b = dsmr-mcp ]] && continue
         names+=("$b")
-    done < <(entries_of "$ex")
+    done < <(entries_of "$ex"; setting_names_of "$ex")
 done
 ((${#names[@]} > 0)) || fail "no member list in script" "no entries to look for"
 # script_names FILE: member names from the examples that FILE contains as whole words.
@@ -267,7 +274,12 @@ mkdir -p "$T/ws2/DeepSkyV2/worktree/.planning"
 printf 'gitdir: elsewhere\n' > "$T/ws2/DeepSkyV2/worktree/.git"
 export LISP_WORKSPACE=$T/ws2/
 export DSMR_FLEET_CONFIG_DIR=$T/bad
-printf '%s\n' 'outside' > "$T/bad/valis.conf"
+# valis_conf MEMBER...: write the valis fleet's config, its settings after the
+# members so member line numbers start at 1.
+valis_conf() {
+    printf '%s\n' "$@" 'dir DeepSkyV2' 'scan yes' 'exclude meta-bridge' 'stagger 3-10' > "$T/bad/valis.conf"
+}
+valis_conf outside
 
 # Case 13: the scan matches the launcher's sister test.
 run valis show
@@ -277,14 +289,14 @@ repo_set | grep -qxF "$T/ws2/DeepSkyV2/worktree" || fail "scan predicate" ".git 
 pass "scan skips .git without .planning and accepts .git as a file"
 
 # Case 14: an entry the launcher would drop silently stops the run.
-printf '%s\n' 'outside' 'meta-bridge' > "$T/bad/valis.conf"
+valis_conf outside meta-bridge
 mkmember "$T/ws2/meta-bridge"
 run valis show
 [[ $rc != 0 ]] || fail "excluded name" "exit 0"
 invoked && fail "excluded name" "a stub ran"
 grep -qF "valis.conf:2:" "$T/err" || fail "excluded name" "stderr lacks file and line: $(cat "$T/err")"
 pass "an entry named like the excluded member stops the run"
-printf '%s\n' 'outside' 'scanned-a' > "$T/bad/valis.conf"
+valis_conf outside scanned-a
 mkmember "$T/ws2/scanned-a"
 run valis show
 [[ $rc != 0 ]] || fail "scan collision" "exit 0"
@@ -294,7 +306,7 @@ pass "an entry named like a scanned member stops the run"
 
 # Case 15: a listed directory the launcher would refuse stops the run.
 mkdir -p "$T/ws2/plain"
-printf '%s\n' 'outside' 'plain' > "$T/bad/valis.conf"
+valis_conf outside plain
 run valis show
 [[ $rc != 0 ]] || fail "not a sister" "exit 0"
 invoked && fail "not a sister" "a stub ran"
@@ -303,7 +315,7 @@ pass "a listed directory without .git and .planning stops the run"
 
 # Case 16: the leader must be a member.
 rm -rf "$T/ws2/DeepSkyV2/valis"
-printf '%s\n' 'outside' > "$T/bad/valis.conf"
+valis_conf outside
 run valis show
 [[ $rc != 0 ]] || fail "leader missing, scan" "exit 0"
 invoked && fail "leader missing, scan" "a stub ran"
@@ -339,5 +351,74 @@ LISP_WORKSPACE=relative/ws run dsmr-mcp show
 invoked && fail "relative workspace" "a stub ran"
 grep -q 'absolute' "$T/err" || fail "relative workspace" "stderr lacks 'absolute': $(cat "$T/err")"
 pass "a relative LISP_WORKSPACE stops the run"
+
+# Cases 20 onward: settings. A fleet the script has never heard of, in a
+# workspace of its own.
+mkdir -p "$T/ws3/hive"
+for n in orbweaver spinner drop-a drop-b; do mkmember "$T/ws3/hive/$n"; done
+mkmember "$T/ws3/lone"
+export LISP_WORKSPACE=$T/ws3
+STOP_FLEET=orbweaver
+conf=$T/bad/orbweaver.conf
+
+# Case 20: a fleet named only by its config starts with its settings.
+[[ $(grep -c -- orbweaver "$SCRIPT") = 0 ]] || fail "unnamed fleet" "the script names orbweaver"
+printf '%s\n' 'lone' 'dir hive' 'scan yes' 'stagger 2-5' > "$conf"
+run orbweaver show
+[[ $rc = 0 ]] || fail "unnamed fleet" "exit $rc: $(cat "$T/err")"
+[[ $(flag_values launcher --leader) = orbweaver ]] || fail "unnamed fleet" "no --leader orbweaver"
+[[ $(flag_values launcher --stagger) = 2-5 ]] || fail "unnamed fleet" "no --stagger 2-5"
+[[ $(flag_values preflight --fleet-dir) = "$T/ws3/hive" ]] || fail "unnamed fleet" "fleet dir is $(flag_values preflight --fleet-dir)"
+has_line launcher --no-scan && fail "unnamed fleet" "a scanning fleet passed --no-scan"
+has_line launcher --exclude && fail "unnamed fleet" "--exclude without an exclude line"
+differs "$(extra_set)" "$T/ws3/lone" && fail "unnamed fleet" "--extra differs: $(extra_set | tr '\n' ' ')"
+differs "$(repo_set)" "$(printf '%s\n' "$T/ws3/lone" "$T/ws3/hive/"{orbweaver,spinner,drop-a,drop-b})" \
+    && fail "unnamed fleet" "--repo differs: $(repo_set | tr '\n' ' ')"
+pass "a fleet named only by its config starts"
+
+# Case 21: two exclusions.
+printf '%s\n' 'lone' 'dir hive' 'scan yes' 'exclude drop-a' 'exclude drop-b' > "$conf"
+run orbweaver show
+[[ $rc = 0 ]] || fail "two excludes" "exit $rc: $(cat "$T/err")"
+differs "$(repo_set)" "$(printf '%s\n' "$T/ws3/lone" "$T/ws3/hive/orbweaver" "$T/ws3/hive/spinner")" \
+    && fail "two excludes" "--repo differs: $(repo_set | tr '\n' ' ')"
+[[ $(flag_values launcher --exclude) = drop-a,drop-b ]] || fail "two excludes" "--exclude is $(flag_values launcher --exclude)"
+has_line launcher --stagger && fail "two excludes" "--stagger without a stagger line"
+pass "a scanning fleet with two excludes skips both and starts the rest"
+
+# Case 22: a member line naming either excluded repository stops the run.
+mkmember "$T/ws3/drop-b"
+printf '%s\n' 'lone' 'drop-b' 'dir hive' 'scan yes' 'exclude drop-a' 'exclude drop-b' > "$conf"
+expect_stop "member excluded" "orbweaver.conf:2:" "excluded"
+pass "a member line naming an excluded repository stops"
+
+# Cases 23 to 26: malformed settings stop the run at their line.
+printf '%s\n' 'lone' 'scan yes' > "$conf"
+expect_stop "scan without dir" "orbweaver.conf:2:" "dir line"
+pass "scan yes without dir stops"
+printf '%s\n' 'lone' 'exclude drop-a' > "$conf"
+expect_stop "exclude without scan" "orbweaver.conf:2:" "scan yes"
+pass "exclude without scan stops"
+printf '%s\n' 'lone' 'dir hive' 'dir hive' 'scan yes' > "$conf"
+expect_stop "second dir" "orbweaver.conf:3:" "second dir"
+pass "a second dir line stops"
+for st in 10-3 3to10 3- -3 'x-y'; do
+    printf '%s\n' 'lone' "stagger $st" > "$conf"
+    expect_stop "stagger $st" "orbweaver.conf:2:" "stagger" "$st"
+done
+printf '%s\n' 'lone' 'scan yes no' > "$conf"
+expect_stop "three-field setting" "orbweaver.conf:2:" "one value"
+pass "a malformed stagger or setting stops"
+
+# Case 27: a disabled member is not started, and prose is not a member. The
+# library is checked directly too: the membership scripts read the same parse.
+printf '%s\n' "$T/ws3/hive/orbweaver" '#lone' '# Disabled: lone' > "$conf"
+run orbweaver show
+[[ $rc = 0 ]] || fail "disabled member" "exit $rc: $(cat "$T/err")"
+differs "$(extra_set)" "$T/ws3/hive/orbweaver" && fail "disabled member" "--extra differs: $(extra_set | tr '\n' ' ')"
+parsed=$(bash -c 'source "$1"; fc_read "$2" "$3" || exit 1; printf "%s\n" "${FC_DISABLED[*]}|${FC_DISABLED_LINES[*]}|${FC_ENTRIES[*]}|$FC_DIRECTIVE_COUNT"' \
+    _ "$REPO_ROOT/scripts/fleet-config.sh" "$conf" "$T/ws3")
+[[ $parsed = "lone|2|$T/ws3/hive/orbweaver|0" ]] || fail "disabled member" "library parse: $parsed"
+pass "a disabled member is not started"
 
 printf 'ok: %d cases passed\n' "$pass_count"

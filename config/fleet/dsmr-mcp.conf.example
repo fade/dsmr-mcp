@@ -10,6 +10,9 @@
 # Blank lines are ignored.
 #
 # This fleet does not scan its directory: only the repositories listed start.
+scan no
+stagger 3-10
+
 dsmr-mcp
 rhizome
 fade-rhizome-init

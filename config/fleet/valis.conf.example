@@ -11,6 +11,11 @@
 #
 # This fleet also starts every repository in $LISP_WORKSPACE/DeepSkyV2
 # (meta-bridge excepted), so this file lists only members outside that directory.
+dir DeepSkyV2
+scan yes
+exclude meta-bridge
+stagger 3-10
+
 Whistler
 cl-kademlia
 ekphrasis
