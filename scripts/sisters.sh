@@ -209,6 +209,17 @@ fi
 if [[ -z ${seen_line[$leader]-} && -z ${scanned_name[$leader]-} ]]; then
     printf 'sisters.sh: %s does not name the leader %s, and the scan of %s does not find it\n' "$FLEET_CONFIG" "$leader" "$FLEET_DIR" >&2
     printf 'Add %s to the file; a fleet without its leader reads as quiet, not unheard.\n' "$leader" >&2
+    # A config written before the settings moved into it holds members only,
+    # and its fleet would start without its directory or its scan.
+    if ((FC_DIRECTIVE_COUNT == 0)); then
+        example=${LAUNCHER%/*}/../config/fleet/$leader.conf.example
+        if [[ -f $example ]]; then
+            example=$(cd -- "${example%/*}" && pwd)/$leader.conf.example
+        else
+            example="config/fleet/$leader.conf.example in the dsmr-mcp checkout"
+        fi
+        printf '%s holds no setting: if the leader lives in the fleet directory, the dir directive naming it is missing. Copy the settings from %s.\n' "$FLEET_CONFIG" "$example" >&2
+    fi
     exit 1
 fi
 

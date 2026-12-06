@@ -224,17 +224,48 @@ for ex in "${examples[@]}"; do
     run "$fleet" show
     [[ $rc = 0 ]] || fail "example $fleet" "exit $rc: $(cat "$T/err")"
     differs "$(extra_set)" "$want" && fail "example $fleet" "--extra differs from the entries"
+    [[ $(flag_values launcher --stagger) = 3-10 ]] || fail "example $fleet" "no --stagger 3-10"
     if [[ $fleet = valis ]]; then
+        [[ $(flag_values preflight --fleet-dir) = "$T/ws/DeepSkyV2" ]] || fail "example $fleet" "fleet dir is $(flag_values preflight --fleet-dir)"
         differs "$(repo_set)" "$(printf '%s\n%s\n%s\n' "$want" "$T/ws/DeepSkyV2/scanned-a" "$T/ws/DeepSkyV2/valis")" \
             && fail "example $fleet" "--repo differs: $(repo_set | tr '\n' ' ')"
         repo_set | grep -q meta-bridge && fail "example $fleet" "meta-bridge reached the host check"
         has_line launcher --no-scan && fail "example $fleet" "valis passed --no-scan"
         [[ $(flag_values launcher --exclude) = meta-bridge ]] || fail "example $fleet" "no --exclude meta-bridge"
     else
+        has_line launcher --no-scan || fail "example $fleet" "no --no-scan"
         differs "$(repo_set)" "$(extra_set)" && fail "example $fleet" "--repo differs from --extra"
     fi
-    pass "shipped example $fleet"
+    pass "the shipped example $fleet parses and starts its members"
 done
+
+# Case 11a: a bare run lists the configured fleets.
+mkdir -p "$T/listed"
+printf '%s\n' 'one' > "$T/listed/fleet-one.conf"
+printf '%s\n' 'two' > "$T/listed/fleet-two.conf"
+printf '%s\n' 'not a config' > "$T/listed/notes.txt"
+DSMR_FLEET_CONFIG_DIR=$T/listed run
+[[ $rc != 0 ]] || fail "bare run lists" "exit 0"
+invoked && fail "bare run lists" "a stub ran"
+for w in '  fleet-one' '  fleet-two'; do
+    grep -qxF -- "$w" "$T/err" || fail "bare run lists" "stderr lacks '$w': $(cat "$T/err")"
+done
+grep -q notes "$T/err" && fail "bare run lists" "listed a file that is not a config"
+DSMR_FLEET_CONFIG_DIR=$T/empty run
+grep -qxF '  none yet' "$T/err" || fail "bare run lists" "empty directory not reported: $(cat "$T/err")"
+pass "a bare run lists the configured fleets"
+
+# Case 11b: the peer example with its settings deleted, as a config written
+# before the settings moved into it, stops at the leader check.
+rm -rf "$T/unmigrated" && mkdir "$T/unmigrated"
+sed -E '/^(dir|scan|exclude|stagger|bus|map) /d' "$REPO_ROOT/config/fleet/valis.conf.example" > "$T/unmigrated/valis.conf"
+grep -qE '^(dir|scan|exclude|stagger|bus|map) ' "$T/unmigrated/valis.conf" && fail "unmigrated" "settings left in the copy"
+DSMR_FLEET_CONFIG_DIR=$T/unmigrated run valis show
+[[ $rc != 0 ]] || fail "unmigrated" "exit 0"
+invoked && fail "unmigrated" "a stub ran"
+grep -qF 'does not name the leader valis' "$T/err" || fail "unmigrated" "not the leader check: $(cat "$T/err")"
+grep -qF 'dir directive' "$T/err" || fail "unmigrated" "stderr lacks the dir directive: $(cat "$T/err")"
+pass "an unmigrated scanning config stops naming the dir directive"
 
 # Case 12: no member list in the script.
 names=()
@@ -320,6 +351,7 @@ run valis show
 [[ $rc != 0 ]] || fail "leader missing, scan" "exit 0"
 invoked && fail "leader missing, scan" "a stub ran"
 grep -qF "valis.conf" "$T/err" || fail "leader missing, scan" "stderr lacks file: $(cat "$T/err")"
+grep -qF 'dir directive' "$T/err" && fail "leader missing, scan" "migration hint for a config that has settings"
 pass "a valis fleet without its leader in the scan stops the run"
 mkmember "$T/ws2/dsmr-mcp"
 printf '%s\n' '#dsmr-mcp' 'outside' > "$T/bad/dsmr-mcp.conf"

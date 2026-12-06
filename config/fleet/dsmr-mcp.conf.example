@@ -1,17 +1,43 @@
-# Member list for the dsmr-mcp fleet, read by `sisters.sh dsmr-mcp`.
+# Config for the dsmr-mcp fleet, read by `sisters.sh dsmr-mcp`.
 #
 # The copy that is read is dsmr-mcp.conf in $DSMR_FLEET_CONFIG_DIR if set, else in
 # $XDG_CONFIG_HOME/dsmr-mcp/fleet, else in ~/.config/dsmr-mcp/fleet. Edit that
-# copy. `make install-sisters` creates it from this file only when it is absent.
+# copy. `make install-sisters` creates it from this file only when it is absent,
+# and `make check-sisters` names each setting here that the copy lacks.
 #
-# One repository per line: a name under $LISP_WORKSPACE, an absolute path, or a
-# ~/ path. Names are case-sensitive and match the directory on disk. A # starts
-# a comment, so a leading # leaves that repository out of the next bring-up.
-# Blank lines are ignored.
+# A line of two fields is a setting:
 #
-# This fleet does not scan its directory: only the repositories listed start.
+#   dir PATH         fleet directory: a name under $LISP_WORKSPACE, an absolute
+#                    path, or a ~/ path (default: $LISP_WORKSPACE)
+#   scan yes|no      also start every repository in dir (default no; yes needs
+#                    a dir line)
+#   exclude NAME     leave NAME out of the scan, one line per name (needs scan yes)
+#   stagger MIN-MAX  seconds between session starts (default: the launcher's)
+#   bus TAG          the fleet's bus (default: the leader's name)
+#   map PATH         the fleet's map file, an absolute or ~/ path
+#
+# Each setting except exclude appears at most once.
+#
+# A line of one field is a member: a name under $LISP_WORKSPACE, an absolute
+# path, or a ~/ path. Names are case-sensitive and match the directory on disk.
+#
+# A # starts a comment. A line holding only #NAME, with no space after the #,
+# is a disabled member and stays out of the next bring-up. Prose comments put a
+# space after the #. Blank lines are ignored.
+
+# scan no is required, not a tuning choice. This fleet's repositories sit in
+# the workspace beside many that are not members: dependency forks and retired
+# checkouts carry .git and .planning too, so a scan proposes all of them and
+# labels every one a worker. Membership is declared below, never found by
+# scanning.
 scan no
+
+# The gap between session starts keeps a bring-up from arriving as a burst.
+# Spelled out here, it changes only when this line does, not when the
+# launcher's default does.
 stagger 3-10
+bus dsmr-mcp
+map ~/SourceCode/lisp/dsmr-mcp/docs/CONSTELLATION.org
 
 dsmr-mcp
 rhizome
