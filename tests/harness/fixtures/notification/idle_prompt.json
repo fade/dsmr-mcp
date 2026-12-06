@@ -1,0 +1,10 @@
+{
+  "cwd": "/home/x/notify-probe-repo",
+  "hook_event_name": "Notification",
+  "message": "Claude is waiting for your input",
+  "notification_type": "idle_prompt",
+  "prompt_id": "PROMPT-ID",
+  "scratchpad_dir": "/SCRATCHPAD-DIR",
+  "session_id": "SESSION-ID",
+  "transcript_path": "/TRANSCRIPT-PATH.jsonl"
+}

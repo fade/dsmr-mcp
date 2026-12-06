@@ -48,7 +48,7 @@ WORKER_CORE_IMAGE ?= $(WORKER_CORE)
         install-skills check-skills install-agents check-agents install-harness check-harness install-sisters check-sisters \
         preflight check-preflight self-test-preflight check-release install-hooks check-hooks test-hooks test-restart-session install-restart-session check-restart-session test-sister-stall-check test-sisters-fleet-members test-routing-probe test-memory-store-path \
         deploy rollback register test-leaf qlot-lock test-build \
-        test-worktree-sister install-worktree-sister check-worktree-sister test-lisp-edit-guard \
+        test-worktree-sister install-worktree-sister check-worktree-sister test-lisp-edit-guard test-notification-filter \
         install-worktree-permissions check-worktree-permissions
 
 PREFIX ?= $(HOME)/.local
@@ -487,6 +487,17 @@ test-hooks:
 ##   tests/harness/fixtures/pretooluse/SOURCE.
 test-lisp-edit-guard:
 	@bash tests/harness/lisp-edit-guard-test.sh
+
+## test-notification-filter: drive the Notification hook against recorded Claude Code hook input and variants of it.
+##
+##   A stub notify-send records each call. Each dropped case runs against a hook
+##   that forwards everything and each forwarded case against one that drops
+##   everything, and the case fails there. The cases for escaping, stdout,
+##   multiple JSON values, a missing notify-send, and a slow notify-send run
+##   against a hook copy with that behaviour removed, and fail there too.
+##   Fixture provenance is in tests/harness/fixtures/notification/SOURCE.
+test-notification-filter:
+	@bash tests/harness/notification-filter-test.sh
 
 ## test-restart-session: drive the in-place session restart against a stub kitten.
 ##
