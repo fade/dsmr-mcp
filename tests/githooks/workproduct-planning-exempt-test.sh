@@ -25,6 +25,56 @@ PLANDIR=".plan""ning/"
 PLANLINE="see ${PLANDIR}STATE.md"
 ATTR="Gener""ated with Cla""ude Code"
 LIST=.dsmr-workproduct-planning-exempt
+EM=$(printf '\xe2\x80\x94')
+IDX="pha""se-3"
+
+# red_control LABEL ANCHOR INSERT CASE...: run the suite against a scratch copy of
+# the hooks with INSERT placed directly after the line ANCHOR. The control fires
+# when the run fails and every named CASE reports FAIL; it is silent when the
+# anchor is missing or a named case still passes.
+red_control() {
+  local label="$1" anchor="$2" insert="$3" d c missing=""
+  shift 3
+  d=$(mktemp -d -p "$scratch")
+  cp "$here"/scripts/githooks/{dsmr-workproduct-lint.sh,dsmr-shell-lint.sh,commit-msg,pre-commit} "$d/"
+  awk -v a="$anchor" -v ins="$insert" '{ print } $0 == a { print ins }' \
+    "$here/scripts/githooks/dsmr-workproduct-lint.sh" > "$d/dsmr-workproduct-lint.sh"
+  if cmp -s "$here/scripts/githooks/dsmr-workproduct-lint.sh" "$d/dsmr-workproduct-lint.sh"; then
+    echo "RED CONTROL SILENT $label: anchor '$anchor' not found"; red_silent=$((red_silent + 1)); return
+  fi
+  if WORKPRODUCT_HOOKS_DIR="$d" bash "${BASH_SOURCE[0]}" > "$d/out" 2>&1; then
+    echo "RED CONTROL SILENT $label: suite still passes"; red_silent=$((red_silent + 1)); return
+  fi
+  for c in "$@"; do
+    grep -aqF -- "FAIL  $c:" "$d/out" || missing="$missing [$c]"
+  done
+  if [ -n "$missing" ]; then
+    echo "RED CONTROL SILENT $label: cases still pass:$missing"; red_silent=$((red_silent + 1))
+  else
+    echo "red control $label: fired"; red_fired=$((red_fired + 1))
+  fi
+}
+
+if [ "${1:-}" = "--red-controls" ]; then
+  red_fired=0; red_silent=0
+  red_control "no exemptions" 'planning_exempt_excludes() {' 'plan_ex=(); return 0' \
+    "listed directory passes" "listed file passes" \
+    "entry outside the repository refused, valid entry kept" \
+    "staged list edit applies in the same commit" "list with CRLF line endings applies"
+  red_control "no all-path refusal" 'exempt_entry_covers_all() {' 'return 1' \
+    "entry '**' refused" "entry '.' refused" "entry './' refused" \
+    "entry '**/*' refused" "entry '*' refused"
+  red_control "git probe accepts everything" 'exempt_entry_git_ok() {' 'return 0' \
+    "outside-repository entry does not open the check" \
+    "entry outside the repository refused, valid entry kept"
+  # shellcheck disable=SC2016  # the insert is code for the hook copy, expanded there
+  red_control "list read from the working tree" 'planning_exempt_list() {' \
+    'cat "$PLANNING_EXEMPT_FILE"; return 0' \
+    "unstaged list edit does not widen" "staged list removal applies in the same commit"
+  echo "red controls: $red_fired fired, $red_silent silent"
+  [ "$red_fired" -eq 4 ] && [ "$red_silent" -eq 0 ]
+  exit
+fi
 
 repo="$scratch/repo"
 git init -q "$repo"
@@ -125,6 +175,54 @@ put_list '../outside' '/abs'
 put tests/exclude/fixtures/exclude-record/exclude "$PLANLINE"
 run_case "entry outside the repository refused, valid entry kept" accepted \
   "refused exemption '../outside'" "refused exemption '/abs'"
+
+# Planning index and long dash on listed paths still refuse.
+put tests/exclude/index.lisp ";; Run ${IDX} first."
+run_case "listed file: planning index refused" refused "internal planning/coordination index"
+put tests/exclude/notes.md "The exclude list ${EM} here."
+run_case "listed prose file: long dash refused" refused "long dash in prose"
+
+# The list is read from the index.
+printf '%s\n' 'tests/other/' >> "$repo/$LIST"
+if git -C "$repo" diff --quiet -- "$LIST"; then
+  fixture_fail "unstaged list edit does not widen" "working-tree list was not changed"
+fi
+put tests/other/exclude-record "$PLANLINE"
+run_case "unstaged list edit does not widen" refused "$PLANLINE"
+put_list 'tests/other/'
+put tests/other/exclude-record "$PLANLINE"
+run_case "staged list edit applies in the same commit" accepted
+git -C "$repo" rm --cached -q -- "$LIST"
+[ -f "$repo/$LIST" ] || fixture_fail "staged list removal applies in the same commit" "working-tree list is gone"
+put tests/exclude/fixtures/exclude-record/exclude "$PLANLINE"
+run_case "staged list removal applies in the same commit" refused "$PLANLINE"
+
+# The list is always scanned, even when it names itself.
+put_list "$LIST" "# ${PLANLINE}"
+run_case "list naming itself is still scanned" refused "# ${PLANLINE}"
+
+# Entries covering every path are refused.
+for e in . ./ '**/*'; do
+  put_list "$e"
+  put tests/other/exclude-record "$PLANLINE"
+  run_case "entry '$e' refused" refused "refused exemption '$e'" "$PLANLINE"
+done
+put_list '*'
+put exclude-record.txt "$PLANLINE"
+run_case "entry '*' refused" refused "refused exemption '*'" "$PLANLINE"
+
+# A rejected entry never empties the scan for the rest of the commit.
+put_list '../outside'
+put tests/other/exclude-record "$PLANLINE"
+run_case "outside-repository entry does not open the check" refused "$PLANLINE" "refused exemption '../outside'"
+
+# CRLF line endings in the list.
+printf '# crlf list\r\ntests/exclude/\r\n' > "$repo/$LIST"
+git -C "$repo" add -- "$LIST"
+git -C "$repo" show ":0:$LIST" > "$scratch/blob"
+grep -aqF -- "$(printf '\r')" "$scratch/blob" || fixture_fail "list with CRLF line endings applies" "staged list holds no CR"
+put tests/exclude/fixtures/exclude-record/exclude "$PLANLINE"
+run_case "list with CRLF line endings applies" accepted
 
 echo "planning exemption: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

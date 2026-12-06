@@ -475,9 +475,14 @@ install-hooks:
 ## test-hooks: drive real commits through the hooks in a scratch repository.
 ##
 ##   Each blocking rule has a commit it must refuse and one it must accept, so a
-##   lint that refuses everything fails, as does one that refuses nothing.
+##   lint that refuses everything fails, as does one that refuses nothing. It
+##   also runs the planning-path exemption suite, then its red controls, which
+##   break one mechanism at a time in a scratch copy of the hooks and require
+##   the cases that depend on it to fail.
 test-hooks:
 	@bash tests/githooks/workproduct-style-test.sh
+	@bash tests/githooks/workproduct-planning-exempt-test.sh
+	@bash tests/githooks/workproduct-planning-exempt-test.sh --red-controls
 
 ## test-lisp-edit-guard: drive the Lisp edit guard with recorded PreToolUse input.
 ##
