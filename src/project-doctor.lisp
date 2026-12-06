@@ -142,6 +142,7 @@
            #:report-debt-baseline
            #:report-remote-added
            #:report-envrc
+           #:report-gitignore-leak
            #:report-head-sha-before
            #:report-head-sha-after
            #:report-dry-run
@@ -245,7 +246,7 @@ DISPOSITION-RECORDED is the plist RECORD-DISPOSITION returned, or one with
 :ALREADY-PRESENT naming the file the disposition was read from. WARNINGS are
 the strings DISPOSITION-WARNINGS returned. ENVRC is the plist
 %ENSURE-ENVRC-DECLARATIONS returned, or NIL when the .envrc lacked no managed
-declaration.
+declaration. GITIGNORE-LEAK is the plist %GITIGNORE-LEAK returned, or NIL.
 
 HEAD-SHA-BEFORE and HEAD-SHA-AFTER are both carried even though they are
 required to match, because a reader checking that nothing was committed should
@@ -265,6 +266,7 @@ be able to see the two values rather than take the claim on trust."
   (debt-baseline   nil :read-only t)
   (remote-added    nil :read-only t)
   (envrc           nil :read-only t)
+  (gitignore-leak  nil :read-only t)
   (head-sha-before nil :read-only t)
   (head-sha-after  nil :read-only t)
   (dry-run         nil :read-only t))
@@ -442,6 +444,59 @@ of is exactly the one that would appear in a maintainer's git status."
          (extra (remove-if (lambda (path) (member path template :test #'string=))
                            (apparatus-paths-for-profile profile catalog))))
     (append template extra)))
+
+;;; ---------------------------------------------------------------------------
+;;; A tracked .gitignore that lists our patterns
+;;; ---------------------------------------------------------------------------
+
+(defun %leak-patterns (catalog)
+  "Return every pattern that belongs in a local exclude and never in a tracked
+file: the pattern set of record and the apparatus paths of every profile."
+  (remove-duplicates (append (template-exclude-patterns)
+                             (apparatus-paths-for-profile :ours catalog)
+                             (apparatus-paths-for-profile :foreign catalog))
+                     :test #'string= :from-end t))
+
+(defun %leak-line-p (trimmed patterns)
+  "Return true when the trimmed .gitignore line TRIMMED names one of PATTERNS,
+as written or with one trailing slash added or removed."
+  (flet ((named (candidate) (member candidate patterns :test #'string=)))
+    (and (plusp (length trimmed))
+         (char/= #\# (char trimmed 0))
+         (or (named trimmed)
+             (named (concatenate 'string trimmed "/"))
+             (and (char= #\/ (char trimmed (1- (length trimmed))))
+                  (named (subseq trimmed 0 (1- (length trimmed))))))
+         t)))
+
+(defun %gitignore-leak (root catalog)
+  "Return NIL, or a plist (:PATH P :LINES L :WHOLE-FILE W) for ROOT's top-level
+.gitignore when git tracks it and it names a pattern from %LEAK-PATTERNS.
+
+L lists (:LINE N :TEXT S) for each such line, N counted from 1 and S the line
+as written. W is true when every other line is blank or a comment, so the file
+could go. Reads only: a tracked file is never edited here, and the edit itself
+belongs to a caller that commits."
+  (let ((path (merge-pathnames ".gitignore" root)))
+    (when (and (member ".gitignore" (git-tracked-files root) :test #'string=)
+               (probe-file path))
+      (let ((patterns (%leak-patterns catalog))
+            (lines '())
+            (whole t))
+        (loop for text in (uiop:split-string
+                           (uiop:read-file-string path :external-format :latin-1)
+                           :separator '(#\Newline))
+              for number from 1
+              for trimmed = (string-trim '(#\Space #\Tab #\Return) text)
+              do (cond ((%leak-line-p trimmed patterns)
+                        (push (list :line number
+                                    :text (string-right-trim '(#\Return) text))
+                              lines))
+                       ((and (plusp (length trimmed))
+                             (char/= #\# (char trimmed 0)))
+                        (setf whole nil))))
+        (when lines
+          (list :path path :lines (nreverse lines) :whole-file whole))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; The post-condition on our own work
@@ -745,6 +800,10 @@ rest of the managed table); a line already present is never changed. Any other
 run reports the names it would add. A .envrc the run creates defaults
 SLYNK_PORT to the port derived from ROOT.
 
+Every run, dry or not and under every disposition, reports a tracked top-level
+.gitignore that lists a pattern belonging in the local exclude, with the lines to
+strip. The file itself is never edited.
+
 UPSTREAM-URL, when supplied for a repository that records no upstream, adds that
 remote. It decides nothing about the disposition.
 
@@ -896,6 +955,7 @@ Returns a DOCTOR-REPORT."
          :debt-baseline baseline
          :remote-added remote-added
          :envrc envrc
+         :gitignore-leak (%gitignore-leak root catalog)
          :head-sha-before head-before
          :head-sha-after head-after
          :dry-run (and dry-run t))))))

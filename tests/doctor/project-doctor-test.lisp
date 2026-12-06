@@ -50,6 +50,7 @@
                 #:report-debt-baseline
                 #:report-remote-added
                 #:report-envrc
+                #:report-gitignore-leak
                 #:report-head-sha-before
                 #:report-head-sha-after
                 #:verify-no-tracked-apparatus
@@ -1233,6 +1234,89 @@ derived from the repository root, under either profile."
           (dolist (name (%managed-names))
             (true (declared-p text name) "~(~A~): ~A is declared"
                   disposition name)))))))
+
+(defun %leak-lines (report)
+  "Return the gitignore leak REPORT names as a list of (LINE TEXT)."
+  (mapcar (lambda (entry) (list (getf entry :line) (getf entry :text)))
+          (getf (report-gitignore-leak report) :lines)))
+
+(define-test a-tracked-gitignore-leak-is-reported-line-by-line
+  "Each line of a tracked .gitignore naming a pattern our tooling keeps local is
+reported with its 1-based number and text, with and without a trailing slash."
+  (with-fixture-template ()
+    (with-temp-git-repo (root :origin-url +ours-origin-url+
+                              :initial-file "README.md" :initial-content "x")
+      (%foreign-fixture root)
+      (fixture-commit-file root ".gitignore"
+                           (format nil "*.fasl~%.claude/~%CLAUDE.md~%.claude~%"))
+      (let ((report (normalise-repository root :disposition :ours)))
+        (is equal '((2 ".claude/") (3 "CLAUDE.md") (4 ".claude"))
+            (%leak-lines report))
+        (false (getf (report-gitignore-leak report) :whole-file)
+               "*.fasl would remain")
+        (true (search ".gitignore"
+                      (namestring (getf (report-gitignore-leak report) :path)))
+              "the finding names the file")))))
+
+(define-test a-gitignore-holding-only-our-patterns-is-reported-whole
+  "A tracked .gitignore whose every other line is blank or a comment is reported
+as whole."
+  (with-fixture-template (:patterns '(".planning" ".claude/"))
+    (with-temp-git-repo (root :origin-url +ours-origin-url+
+                              :initial-file "README.md" :initial-content "x")
+      (%foreign-fixture root)
+      (fixture-commit-file root ".gitignore"
+                           (format nil "# local tooling~%~%.planning~%.envrc~%"))
+      (let ((report (normalise-repository root :disposition :ours)))
+        (is equal '((3 ".planning") (4 ".envrc")) (%leak-lines report))
+        (true (getf (report-gitignore-leak report) :whole-file)
+              "nothing but comments and blank lines would remain")))))
+
+(define-test an-untracked-gitignore-is-not-a-leak
+  "An untracked .gitignore is no finding, nor is a tracked one naming none of
+our patterns."
+  (with-fixture-template ()
+    (with-temp-git-repo (root :origin-url +ours-origin-url+
+                              :initial-file "README.md" :initial-content "x")
+      (%foreign-fixture root)
+      (write-fixture-file root ".gitignore" (format nil ".claude/~%"))
+      (false (report-gitignore-leak (normalise-repository root :disposition :ours))
+             "an untracked .gitignore is not reported"))
+    (with-temp-git-repo (root :origin-url +ours-origin-url+
+                              :initial-file "README.md" :initial-content "x")
+      (%foreign-fixture root)
+      (fixture-commit-file root ".gitignore" (format nil "*.fasl~%/build/~%"))
+      (false (report-gitignore-leak (normalise-repository root :disposition :ours))
+             "a tracked .gitignore with none of our patterns is not reported"))))
+
+(define-test the-gitignore-is-never-edited-and-head-never-moves
+  "Under every disposition, in a dry run and a writing run, the leaking tracked
+.gitignore is byte-identical afterwards, HEAD is unchanged, and the finding is
+reported."
+  (dolist (disposition '(:ours :contributing :forked))
+    (dolist (dry-run '(t nil))
+      (with-fixture-template ()
+        (with-temp-git-repo (root :origin-url (if (eq disposition :ours)
+                                                  +ours-origin-url+
+                                                  +third-party-origin-url+)
+                                  :initial-file "README.md" :initial-content "x")
+          (%foreign-fixture root)
+          (fixture-commit-file root ".gitignore"
+                               (format nil "*.fasl~%.claude/~%CLAUDE.md~%"))
+          (let* ((path (merge-pathnames ".gitignore" root))
+                 (bytes (%octets path))
+                 (head (git-head-sha root))
+                 (report (normalise-repository root :policy :repair
+                                                    :disposition disposition
+                                                    :dry-run dry-run)))
+            (is equalp bytes (%octets path)
+                "~(~A~) dry-run ~A: .gitignore is byte-identical"
+                disposition dry-run)
+            (is equal head (git-head-sha root)
+                "~(~A~) dry-run ~A: HEAD did not move" disposition dry-run)
+            (is equal '((2 ".claude/") (3 "CLAUDE.md")) (%leak-lines report)
+                "~(~A~) dry-run ~A: the finding is reported"
+                disposition dry-run)))))))
 
 (define-test a-file-at-the-gate-path-that-is-not-the-gate-is-left-alone
   "FOREIGN-FILE CONTROL. An executable script of somebody else's at the gate path

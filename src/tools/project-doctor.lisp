@@ -59,6 +59,7 @@
                 #:report-debt-baseline
                 #:report-remote-added
                 #:report-envrc
+                #:report-gitignore-leak
                 #:report-dry-run
                 #:head-moved-error
                 #:write-outside-root-error
@@ -294,6 +295,18 @@ was not written."
            (setf (gethash "reason" hash) (getf envrc :reason)))
          hash)))
 
+(defun %gitignore-leak-hash (leak)
+  "Return the wire hash for the tracked .gitignore finding LEAK, or NIL.
+Carries path, lines (objects with line and text), and whole_file."
+  (and leak
+       (make-ht "path"       (or (%path-string (getf leak :path)) 'null)
+                "lines"      (map 'simple-vector
+                                  (lambda (entry)
+                                    (make-ht "line" (getf entry :line)
+                                             "text" (getf entry :text)))
+                                  (getf leak :lines))
+                "whole_file" (and (getf leak :whole-file) t))))
+
 (defun %source-string (source)
   "Return the wire form of a disposition SOURCE: \"argument\" or the file's path."
   (if (eq source :argument) "argument" (%path-string source)))
@@ -356,6 +369,9 @@ carries the outcomes it admits. Call again with policy set to act on them.")))
                                           (report-remote-added report))
                                          'null)
                    "envrc"           (or (%envrc-hash (report-envrc report))
+                                         'null)
+                   "gitignore_leak"  (or (%gitignore-leak-hash
+                                          (report-gitignore-leak report))
                                          'null)
                    "dry_run"         (and (report-dry-run report) t)
                    "server_release"  (guard-report)

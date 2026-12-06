@@ -511,6 +511,32 @@ the action taken. A repeat run adds nothing and the field is null."
         (is eq 'null (gethash "envrc" again)
             "a run that adds nothing reports null")))))
 
+(define-test the-reply-carries-the-gitignore-edit
+  "The gitignore_leak field carries the path, each leaking line as an object
+with line and text, and whole_file; it is null when nothing leaks."
+  (with-fixture-template
+    (with-temp-git-repo (root :origin-url +ours-origin-url+
+                              :initial-file "seed" :initial-content "seed")
+      (%prepare root)
+      (let ((clean (%call root (%args "disposition" "ours"))))
+        (false (gethash "isError" clean) "the assessment completes")
+        (is eq 'null (gethash "gitignore_leak" clean)
+            "with no tracked .gitignore the field is null"))
+      (fixture-commit-file root ".gitignore" (format nil "*.fasl~%.claude/~%"))
+      (let* ((reply (%call root (%args "disposition" "ours")))
+             (leak (gethash "gitignore_leak" reply)))
+        (true (hash-table-p leak) "the reply carries a gitignore_leak object")
+        (when (hash-table-p leak)
+          (true (search ".gitignore" (or (gethash "path" leak) ""))
+                "it names the file")
+          (is eq nil (gethash "whole_file" leak) "*.fasl would remain")
+          (let ((lines (gethash "lines" leak)))
+            (true (vectorp lines) "lines is an array")
+            (is = 1 (length lines))
+            (when (and (vectorp lines) (= 1 (length lines)))
+              (is = 2 (gethash "line" (aref lines 0)))
+              (is equal ".claude/" (gethash "text" (aref lines 0))))))))))
+
 (define-test the-result-carries-the-server-release-report
   "A run reports server_release, the release guard's report, with release_root,
 sealed, launcher, ties, residuals and status.
