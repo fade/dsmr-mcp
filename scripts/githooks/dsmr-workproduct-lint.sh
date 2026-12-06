@@ -34,6 +34,16 @@
 #
 # Checks ADDED lines only (git diff --cached), so pre-existing debt in a repo
 # does not block unrelated commits — you fix what you touch.
+#
+# A repository can exempt files from the planning-path check, and from that
+# check only, by listing git glob pathspecs, one per line, in a tracked file at
+# its root named .dsmr-workproduct-planning-exempt (# starts a comment). The
+# attribution, strict and style checks still run on listed files. The list is
+# read from the index: an unstaged edit exempts nothing, and a staged edit
+# applies to the commit that carries it. An entry that would cover every path,
+# or that git rejects as a pathspec, is refused with a printed notice and the
+# other entries still apply. The list file is always scanned, even when it lists
+# itself. A repository with no list in its index gets the full check.
 
 set -u
 
@@ -41,6 +51,8 @@ set -u
 UNIVERSAL='co-authored-by:[[:space:]]*(claude|codex|chatgpt|gpt-|copilot|gemini|anthropic)|generated (with|by)[^\n]*(claude|codex|copilot|gpt)|🤖'
 # Checked apart from UNIVERSAL: an agent definition may name the planning files.
 PLANNING_REF='(^|[^[:alnum:]])\.planning/'
+# Root-relative path of the repository's planning-path exemption list.
+PLANNING_EXEMPT_FILE='.dsmr-workproduct-planning-exempt'
 
 # High-precision only: hyphenated planning identifiers, constellation
 # requirement indices, and coordination phrases that have no legitimate use in
@@ -237,6 +249,53 @@ lint_copy_excludes() {
   return 0
 }
 
+# planning_exempt_list: print the staged (stage 0) planning-path exemption list,
+# or nothing when the index holds none.
+planning_exempt_list() {
+  git show ":0:$PLANNING_EXEMPT_FILE" 2>/dev/null || true
+  return 0
+}
+
+# exempt_entry_covers_all ENTRY: succeed when ENTRY holds only . / * ? and so
+# matches every path.
+exempt_entry_covers_all() {
+  case "$1" in
+    ''|*[!./*?]*) return 1 ;;
+  esac
+  return 0
+}
+
+# exempt_entry_git_ok ENTRY: succeed when git accepts ENTRY as an exclude
+# pathspec. git aborts the whole diff on a pathspec outside the repository and
+# text_plan discards git's status, so one such entry would empty the planning
+# scan for every file.
+exempt_entry_git_ok() {
+  GIT_LITERAL_PATHSPECS=0 git diff --cached --name-only -- . ":(exclude,glob)$1" >/dev/null 2>&1
+}
+
+# planning_exempt_excludes: set the array plan_ex to one exclude pathspec per
+# accepted entry of the staged list. A refused entry prints a notice.
+planning_exempt_excludes() {
+  local line reason
+  plan_ex=()
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%$'\r'}
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line%"${line##*[![:space:]]}"}"
+    case "$line" in ''|'#'*) continue ;; esac
+    if exempt_entry_covers_all "$line"; then
+      reason='it would exempt every path'
+    elif ! exempt_entry_git_ok "$line"; then
+      reason='git does not accept it as a path in this repository'
+    else
+      plan_ex+=(":(exclude,glob)$line")
+      continue
+    fi
+    echo "refused exemption '$line' in $PLANNING_EXEMPT_FILE: $reason; the planning-path check still runs on those paths."
+  done < <(planning_exempt_list)
+  return 0
+}
+
 style_class() {
   local f="$1" g
   while IFS= read -r g; do
@@ -353,15 +412,22 @@ run_workproduct_lint() {
       # names the planning files its agent reads and writes; text_plan is the
       # same scan without those files.
       #
+      # The same scan also leaves out the paths the repository lists in its
+      # planning-path exemption list (see the header). Only text_plan changes:
+      # text, which feeds the attribution and strict checks, and the style tier
+      # still see listed files. The list file itself is always in text_plan.
+      #
       # The diff is read as bytes. Under a UTF-8 locale grep treats a non-UTF-8
       # byte as binary, reports it on stderr, and drops the line, so a banned
       # phrase on a line with a stray byte would pass unchecked. NUL is
       # removed because a shell variable cannot hold one.
       lint_copy_excludes
+      planning_exempt_excludes
       text=$(GIT_LITERAL_PATHSPECS=0 git diff --cached --no-color -U0 -- . ':(exclude)scripts/githooks/*' ${lint_ex[@]+"${lint_ex[@]}"} 2>/dev/null \
              | tr -d '\000' | LC_ALL=C grep -aE '^\+' | LC_ALL=C grep -aEv '^\+\+\+' | LC_ALL=C sed 's/^+//')
-      text_plan=$({ GIT_LITERAL_PATHSPECS=0 git diff --cached --no-color -U0 -- . ':(exclude)scripts/githooks/*' ${lint_ex[@]+"${lint_ex[@]}"} ':(exclude,glob)agents/*.md' 2>/dev/null
-                    git diff --cached --no-color -U0 -- agents/README.md 2>/dev/null; } \
+      text_plan=$({ GIT_LITERAL_PATHSPECS=0 git diff --cached --no-color -U0 -- . ':(exclude)scripts/githooks/*' ${lint_ex[@]+"${lint_ex[@]}"} ':(exclude,glob)agents/*.md' ":(exclude,literal)$PLANNING_EXEMPT_FILE" ${plan_ex[@]+"${plan_ex[@]}"} 2>/dev/null
+                    GIT_LITERAL_PATHSPECS=0 git diff --cached --no-color -U0 -- agents/README.md ${plan_ex[@]+"${plan_ex[@]}"} 2>/dev/null
+                    GIT_LITERAL_PATHSPECS=0 git diff --cached --no-color -U0 -- ":(literal)$PLANNING_EXEMPT_FILE" 2>/dev/null; } \
                   | tr -d '\000' | LC_ALL=C grep -aE '^\+' | LC_ALL=C grep -aEv '^\+\+\+' | LC_ALL=C sed 's/^+//')
       ;;
     msg)
@@ -378,14 +444,18 @@ run_workproduct_lint() {
   [ -z "$text" ] && return 0
   [ "$mode" = staged ] || text_plan=$text
 
-  local blocked=0 vocab_blocked=0 style_blocked=0 uni str
+  local blocked=0 vocab_blocked=0 style_blocked=0 plan_blocked=0 uni str plan_hits
   if style_on; then
     STYLE_BLOCKED=0
     if [ "$mode" = "staged" ]; then run_style_staged; else run_style_msg "$text"; fi
     if [ "$STYLE_BLOCKED" = 1 ]; then blocked=1; style_blocked=1; fi
   fi
   uni=$(printf '%s\n' "$text" | LC_ALL=C grep -anEi "$UNIVERSAL" 2>/dev/null) || true
-  [ -n "$text_plan" ] && uni="$uni$(printf '%s\n' "$text_plan" | LC_ALL=C grep -anEi "$PLANNING_REF" 2>/dev/null | sed '1s/^/\n/')"
+  if [ -n "$text_plan" ]; then
+    plan_hits=$(printf '%s\n' "$text_plan" | LC_ALL=C grep -anEi "$PLANNING_REF" 2>/dev/null | sed '1s/^/\n/')
+    [ -n "$plan_hits" ] && [ "$mode" = staged ] && plan_blocked=1
+    uni="$uni$plan_hits"
+  fi
   if [ -n "$uni" ]; then
     echo "✗ work-product lint: AI-attribution or .planning/ reference (never allowed):"
     printf '%s\n' "$uni" | sed 's/^/    /'
@@ -476,6 +546,9 @@ EOF
   Bypass (rare, deliberate):   git commit --no-verify
   Disable strict tier here:    git config --bool dsmr.workproductlint.strict false
 EOF
+    if [ "$plan_blocked" = 1 ]; then
+      echo "  Path held as data:           list the file in .dsmr-workproduct-planning-exempt"
+    fi
     return 1
   fi
   return 0
