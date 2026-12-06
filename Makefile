@@ -580,18 +580,24 @@ check-hooks:
 	else echo "run 'make install-hooks REPO=<path>' to deploy this tree, or port the other way first"; fi; \
 	exit $$status
 
-## install-sisters: publish the fleet bring-up wrapper onto PATH.
+## install-sisters: publish the fleet bring-up wrapper and its config library onto PATH.
 ##
 ##   The operator starts a fleet by name from his own shell, so the copy under
 ##   $(BINDIR) is the one that actually runs; this tree is where it is
-##   maintained. The fleet-level settings (directory, scanning, stagger, exclusions) are
-##   reviewed and versioned here. Each fleet's members live in the operator's
+##   maintained. The wrapper finds its config grammar, fleet-config.sh, beside
+##   itself in a checkout and under ../lib/dsmr-mcp once installed, so the
+##   library is deployed first, to $(LIBDIR). That lookup assumes BINDIR is
+##   $$(PREFIX)/bin. Each fleet's members and settings live in the operator's
 ##   file under $(FLEET_CONFIG_DIR), created from the shipped example only when
-##   absent so his edits are never replaced.
+##   absent so the operator's edits are never replaced.
 ##   Install atomically for the same reason as the watcher: a half-written
 ##   wrapper or member list brings up a partial fleet that looks like a whole one.
 install-sisters:
-	@mkdir -p "$(BINDIR)"
+	@mkdir -p "$(BINDIR)" "$(LIBDIR)"
+	@cp scripts/fleet-config.sh "$(LIBDIR)/.fleet-config.sh.tmp"
+	@chmod 644 "$(LIBDIR)/.fleet-config.sh.tmp"
+	@mv -f "$(LIBDIR)/.fleet-config.sh.tmp" "$(LIBDIR)/fleet-config.sh"
+	@echo "installed $(LIBDIR)/fleet-config.sh"
 	@cp scripts/sisters.sh "$(BINDIR)/.sisters.sh.tmp"
 	@chmod 755 "$(BINDIR)/.sisters.sh.tmp"
 	@mv -f "$(BINDIR)/.sisters.sh.tmp" "$(BINDIR)/sisters.sh"
@@ -612,22 +618,33 @@ install-sisters:
 	  fi; \
 	done
 
-## check-sisters: report whether the deployed wrapper matches this tree.
+## check-sisters: report whether the deployed wrapper and its library match this tree.
 ##
 ##   Never edits. The deployed copy is what a bring-up runs, so a tree edited
 ##   without a deploy is a fix nobody is getting; a deployed copy edited in
 ##   place is a fix this tree will overwrite. It also reports whether each
-##   fleet's member list exists.
+##   fleet's config exists, and prints a MIGRATE line for each setting the
+##   shipped example carries that the deployed config lacks: a config without
+##   its settings starts a different fleet. Adding them is the operator's edit.
 check-sisters:
-	@if [ ! -f "$(BINDIR)/sisters.sh" ]; then echo "NOT DEPLOYED: $(BINDIR)/sisters.sh"; \
-	elif cmp -s scripts/sisters.sh "$(BINDIR)/sisters.sh"; then echo "match: $(BINDIR)/sisters.sh"; \
-	else echo "DIFFERS: $(BINDIR)/sisters.sh"; diff -u "$(BINDIR)/sisters.sh" scripts/sisters.sh | head -40; \
-	     echo "run 'make install-sisters' to deploy this tree, or port the other way first"; fi
+	@for pair in "scripts/sisters.sh:$(BINDIR)/sisters.sh" \
+	             "scripts/fleet-config.sh:$(LIBDIR)/fleet-config.sh"; do \
+	  src=$${pair%%:*}; dst=$${pair#*:}; \
+	  if [ ! -f "$$dst" ]; then echo "NOT DEPLOYED: $$dst"; \
+	  elif cmp -s "$$src" "$$dst"; then echo "match: $$dst"; \
+	  else echo "DIFFERS: $$dst"; diff -u "$$dst" "$$src" | head -40; \
+	       echo "run 'make install-sisters' to deploy this tree, or port the other way first"; fi; \
+	done
 	@for ex in config/fleet/*.conf.example; do \
 	  [ -f "$$ex" ] || continue; \
 	  fleet=$$(basename "$$ex" .conf.example); \
 	  dest="$(FLEET_CONFIG_DIR)/$$fleet.conf"; \
-	  if [ -f "$$dest" ]; then echo "config: $$dest"; \
+	  if [ -f "$$dest" ]; then \
+	    echo "config: $$dest"; \
+	    for key in $$(sed -e 's/#.*//' "$$ex" | awk 'NF == 2 && !seen[$$1]++ {print $$1}'); do \
+	      sed -e 's/#.*//' "$$dest" | awk -v k="$$key" 'NF == 2 && $$1 == k {found = 1} END {exit !found}' \
+	        || echo "MIGRATE $$dest: lacks the $$key directive config/fleet/$$fleet.conf.example carries"; \
+	    done; \
 	  else echo "NO CONFIG: $$dest (sisters.sh $$fleet stops until it exists; make install-sisters creates it from config/fleet/$$fleet.conf.example)"; fi; \
 	done
 

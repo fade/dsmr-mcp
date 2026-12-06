@@ -7,8 +7,9 @@
 #
 # Runs show mode against a scratch workspace and config directory. The launcher
 # and host check are stubs that record their arguments. The test reads the
-# script and the shipped examples; it never reads or writes the operator's
-# configuration.
+# script and the shipped examples, and runs make install-sisters and
+# check-sisters with every destination under its scratch directory; it never
+# reads or writes the operator's configuration.
 #
 # Usage: bash tests/scripts/sisters-fleet-members-test.sh [SCRIPT]
 set -u
@@ -452,5 +453,37 @@ parsed=$(bash -c 'source "$1"; fc_read "$2" "$3" || exit 1; printf "%s\n" "${FC_
     _ "$REPO_ROOT/scripts/fleet-config.sh" "$conf" "$T/ws3")
 [[ $parsed = "lone|2|$T/ws3/hive/orbweaver|0" ]] || fail "disabled member" "library parse: $parsed"
 pass "a disabled member is not started"
+
+# Case 28: install and check, every destination under the scratch directory.
+# The installed wrapper finds the library under ../lib/dsmr-mcp; a lone copy
+# names both places it looked.
+S=$T/install
+mk_vars=(PREFIX="$S" BINDIR="$S/bin" LIBDIR="$S/lib/dsmr-mcp" FLEET_CONFIG_DIR="$S/cfg")
+make -s -C "$REPO_ROOT" install-sisters "${mk_vars[@]}" > "$T/out" 2>&1 || fail "install" "install-sisters failed: $(cat "$T/out")"
+cmp -s "$REPO_ROOT/scripts/fleet-config.sh" "$S/lib/dsmr-mcp/fleet-config.sh" || fail "install" "library not installed under LIBDIR"
+if [[ ! -x $S/bin/sisters.sh ]] || ! cmp -s "$REPO_ROOT/scripts/sisters.sh" "$S/bin/sisters.sh"; then
+    fail "install" "wrapper not installed under BINDIR"
+fi
+make -s -C "$REPO_ROOT" check-sisters "${mk_vars[@]}" > "$T/out" 2>&1 || fail "check" "check-sisters failed: $(cat "$T/out")"
+grep -qxF "match: $S/lib/dsmr-mcp/fleet-config.sh" "$T/out" || fail "check" "library not compared: $(cat "$T/out")"
+grep -q MIGRATE "$T/out" && fail "check" "a config seeded from its example needs migrating: $(cat "$T/out")"
+printf '%s\n' 'dsmr-mcp' 'alpha' > "$S/cfg/dsmr-mcp.conf"
+make -s -C "$REPO_ROOT" check-sisters "${mk_vars[@]}" > "$T/out" 2>&1 || fail "check" "check-sisters failed: $(cat "$T/out")"
+for k in scan stagger bus map; do
+    grep -qxF "MIGRATE $S/cfg/dsmr-mcp.conf: lacks the $k directive config/fleet/dsmr-mcp.conf.example carries" "$T/out" \
+        || fail "check" "no MIGRATE line for $k: $(cat "$T/out")"
+done
+grep -q "MIGRATE $S/cfg/valis.conf" "$T/out" && fail "check" "seeded valis config reported: $(cat "$T/out")"
+SCRIPT=$S/bin/sisters.sh run orbweaver show
+[[ $rc = 0 ]] || fail "installed wrapper" "exit $rc: $(cat "$T/err")"
+mkdir -p "$T/lone-bin"
+cp "$S/bin/sisters.sh" "$T/lone-bin/sisters.sh"
+SCRIPT=$T/lone-bin/sisters.sh run orbweaver show
+[[ $rc != 0 ]] || fail "lone wrapper" "exit 0"
+invoked && fail "lone wrapper" "a stub ran"
+for w in "$T/lone-bin/fleet-config.sh" "$T/lone-bin/../lib/dsmr-mcp/fleet-config.sh"; do
+    grep -qF -- "$w" "$T/err" || fail "lone wrapper" "stderr lacks $w: $(cat "$T/err")"
+done
+pass "install-sisters places the library with the wrapper, and check-sisters names missing settings"
 
 printf 'ok: %d cases passed\n' "$pass_count"
