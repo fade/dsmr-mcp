@@ -1,0 +1,51 @@
+Notification hook input recorded from a real Claude Code 2.1.335 process on 2026-12-06:
+  claude --model haiku --permission-mode manual --settings <capture dir>/settings.json \
+    --setting-sources "" --mcp-config <capture dir>/mcp.json --strict-mcp-config \
+    "Use the Bash tool to run exactly this command and nothing else: touch probe-made"
+run from <capture dir>/notify-probe-repo (a --depth 1 clone of this repository, which holds
+dsmr-mcp.asd and no .envrc) under a pseudo-terminal of 160 columns by 50 rows, with the
+environment stripped of DSMR_*, CLAUDE_CODE_*, CLAUDECODE, CLAUDE_PID, CLAUDE_EFFORT,
+CLAUDE_CONFIG_DIR, SUBAGENT_ROUTING_CAPTURE, and KITTY_*. mcp.json held only the dsmr-mcp
+server entry. settings.json, verbatim:
+  {
+    "preferredNotifChannel": "notifications_disabled",
+    "permissions": {"allow": ["mcp__dsmr-mcp__fs-set-project-root"]},
+    "hooks": {"Notification": [{"hooks": [{"type": "command",
+      "command": "cat > <capture dir>/out/$(date +%s%N).json"}]}]}
+  }
+The operator's own settings file was not read by the session and hashed the same before
+and after the run.
+
+Keystrokes, each sent after the dialog it answers was on screen:
+  1. Down, Return on the folder-trust question (Yes is its second option).
+  2. A focus-out report (ESC [ O) when the Bash permission dialog appeared. Return
+     (allow once) once the permission_prompt record had arrived.
+  3. Nothing for 60 seconds, until the idle_prompt record arrived.
+  4. The second prompt: "Call the mcp__dsmr-mcp__fs-set-project-root tool with path set to
+     <capture dir>/notify-probe-repo, and nothing else.", then Return, then a focus-out
+     report. Escape once the elicitation_dialog record had arrived, which dismissed the
+     .envrc form unanswered.
+  5. "/exit", Return, 10 seconds after the Escape.
+An earlier launch chose the trust dialog's default No option and exited before any hook
+ran, and one more ran in auto mode, which shows no permission dialog, so a Return opened an
+unrelated setup flow and the run was stopped. Neither produced a record.
+
+Each file is the hook's stdin, key-sorted with jq -S. session_id is SESSION-ID,
+transcript_path is /TRANSCRIPT-PATH.jsonl, and prompt_id is PROMPT-ID; every other field
+is as recorded, except two substitutions that remove the capturing session's scratch paths:
+cwd, recorded as <capture dir>/notify-probe-repo, is /home/x/notify-probe-repo, and
+scratchpad_dir is /SCRATCHPAD-DIR. Message text is as Claude Code wrote it.
+
+Captured:  permission_prompt, idle_prompt, elicitation_dialog (the dsmr-mcp "No .envrc
+           found" form), elicitation_response (sent when that form was dismissed).
+Not captured: auth_success, auth_storage_failure, elicitation_url_dialog,
+           elicitation_complete, agent_needs_input, agent_completed,
+           quota_auto_resume_fired, quota_auto_resume_stale,
+           quota_auto_resume_disabled, plugin_notification (no way to raise them in a
+           throwaway session). The tests derive each from a captured file by changing
+           notification_type, and name it derived.
+Not captured: a payload with a title field. The title case is derived.
+
+The capture ran with preferredNotifChannel set to notifications_disabled, and the hook
+still received permission_prompt, idle_prompt, elicitation_dialog, and
+elicitation_response.
