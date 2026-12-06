@@ -60,6 +60,7 @@
                 #:report-remote-added
                 #:report-envrc
                 #:report-gitignore-leak
+                #:report-not-in-record
                 #:report-dry-run
                 #:head-moved-error
                 #:write-outside-root-error
@@ -140,7 +141,13 @@ ours is, with our agent and lint files tracked, except that it keeps the \
 licence it came with and no licence text is written. Under every disposition \
 the gate appends every finding it shows to \
 lisp-gate/findings.tsv under the git common directory, classed functional or style \
-from the linter's rule category.")
+from the linter's rule category. A repair also gives the recorded .envrc every \
+managed declaration it lacks (bus identity, bus selector, direct addressing, the \
+Slynk pair) without changing a line already there, and names them in envrc. \
+Every run reports a tracked .gitignore that lists local tooling patterns, with \
+the lines to strip, in gitignore_leak, and never edits it; and reports in \
+not_in_record each pattern the local exclude carries that the pattern source of \
+record lacks.")
    (dsmr-mcp/src/tools/base::input-schema
     :allocation :class
     :initform '(:object
@@ -307,6 +314,15 @@ Carries path, lines (objects with line and text), and whole_file."
                                   (getf leak :lines))
                 "whole_file" (and (getf leak :whole-file) t))))
 
+(defun %not-in-record-hash (finding)
+  "Return the wire hash for the pattern-source comparison FINDING, or NIL.
+Carries source, source_kind (record or template), and patterns."
+  (and finding
+       (make-ht "source"      (or (%path-string (getf finding :source)) 'null)
+                "source_kind" (or (%name-string (getf finding :source-kind))
+                                  'null)
+                "patterns"    (coerce (getf finding :patterns) 'simple-vector))))
+
 (defun %source-string (source)
   "Return the wire form of a disposition SOURCE: \"argument\" or the file's path."
   (if (eq source :argument) "argument" (%path-string source)))
@@ -372,6 +388,9 @@ carries the outcomes it admits. Call again with policy set to act on them.")))
                                          'null)
                    "gitignore_leak"  (or (%gitignore-leak-hash
                                           (report-gitignore-leak report))
+                                         'null)
+                   "not_in_record"   (or (%not-in-record-hash
+                                          (report-not-in-record report))
                                          'null)
                    "dry_run"         (and (report-dry-run report) t)
                    "server_release"  (guard-report)

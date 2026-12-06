@@ -537,6 +537,27 @@ with line and text, and whole_file; it is null when nothing leaks."
               (is = 2 (gethash "line" (aref lines 0)))
               (is equal ".claude/" (gethash "text" (aref lines 0))))))))))
 
+(define-test the-reply-names-the-paths-the-pattern-source-lacks
+  "The not_in_record field carries the pattern source, its kind, and the
+excluded patterns the source lacks."
+  (with-fixture-template
+    (with-temp-git-repo (root :origin-url +third-party-origin-url+
+                              :initial-file "seed" :initial-content "seed")
+      (%prepare root)
+      (let* ((reply (%call root (%args "disposition" "contributing"
+                                       "policy" "repair")))
+             (finding (gethash "not_in_record" reply)))
+        (true (hash-table-p finding) "the reply carries a not_in_record object")
+        (when (hash-table-p finding)
+          (is equal "template" (gethash "source_kind" finding))
+          (true (stringp (gethash "source" finding)) "it names the source")
+          (true (vectorp (gethash "patterns" finding)) "patterns is an array")
+          (true (find ".dsmr-slynk.port" (gethash "patterns" finding)
+                      :test #'equal)
+                "the Slynk port file is among them")
+          (false (find "CLAUDE.md" (gethash "patterns" finding) :test #'equal)
+                 "a pattern the template holds is not"))))))
+
 (define-test the-result-carries-the-server-release-report
   "A run reports server_release, the release guard's report, with release_root,
 sealed, launcher, ties, residuals and status.

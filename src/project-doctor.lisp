@@ -68,7 +68,9 @@
   ;; evidence that the runtime order holds.
   (:import-from #:dsmr-mcp/src/project-exclude
                 #:repair-repo-exclude
-                #:template-exclude-patterns)
+                #:template-exclude-patterns
+                #:exclude-record-configuration
+                #:exclude-template-path)
   ;; The disposition is recorded after the exclude step, for the same reason.
   (:import-from #:dsmr-mcp/src/repo-classify
                 #:record-disposition
@@ -97,7 +99,8 @@
                 #:*shape-catalog*)
   (:import-from #:dsmr-mcp/src/project-shape-catalog
                 #:catalog-item
-                #:apparatus-paths-for-profile)
+                #:apparatus-paths-for-profile
+                #:runtime-local-paths)
   (:import-from #:dsmr-mcp/src/project-debt
                 #:adopted-repo-gate-severity
                 #:render-gate-config
@@ -143,6 +146,7 @@
            #:report-remote-added
            #:report-envrc
            #:report-gitignore-leak
+           #:report-not-in-record
            #:report-head-sha-before
            #:report-head-sha-after
            #:report-dry-run
@@ -246,7 +250,8 @@ DISPOSITION-RECORDED is the plist RECORD-DISPOSITION returned, or one with
 :ALREADY-PRESENT naming the file the disposition was read from. WARNINGS are
 the strings DISPOSITION-WARNINGS returned. ENVRC is the plist
 %ENSURE-ENVRC-DECLARATIONS returned, or NIL when the .envrc lacked no managed
-declaration. GITIGNORE-LEAK is the plist %GITIGNORE-LEAK returned, or NIL.
+declaration. GITIGNORE-LEAK is the plist %GITIGNORE-LEAK returned, or NIL. NOT-IN-RECORD
+is the plist %NOT-IN-RECORD returned.
 
 HEAD-SHA-BEFORE and HEAD-SHA-AFTER are both carried even though they are
 required to match, because a reader checking that nothing was committed should
@@ -267,6 +272,7 @@ be able to see the two values rather than take the claim on trust."
   (remote-added    nil :read-only t)
   (envrc           nil :read-only t)
   (gitignore-leak  nil :read-only t)
+  (not-in-record   nil :read-only t)
   (head-sha-before nil :read-only t)
   (head-sha-after  nil :read-only t)
   (dry-run         nil :read-only t))
@@ -434,16 +440,58 @@ carry a repair out of the repository it was aimed at."
 ;;; ---------------------------------------------------------------------------
 
 (defun %exclude-patterns (profile catalog)
-  "Return the pattern set of record joined with PROFILE's apparatus paths.
+  "Return the pattern set of record joined with PROFILE's apparatus paths and the
+runtime-local paths, without duplicates.
 
 Two sets answering two questions. The template says what git already seeds into
 every repository; the catalogue says what our apparatus consists of. A repository
 we do not own needs both, because an apparatus file the template has never heard
-of is exactly the one that would appear in a maintainer's git status."
-  (let* ((template (template-exclude-patterns))
-         (extra (remove-if (lambda (path) (member path template :test #'string=))
-                           (apparatus-paths-for-profile profile catalog))))
-    (append template extra)))
+of is exactly the one that would appear in a maintainer's git status. The
+runtime-local paths are written by our tooling at run time under every profile."
+  (let ((template (template-exclude-patterns)))
+    (append template
+            (remove-if (lambda (path) (member path template :test #'string=))
+                       (remove-duplicates
+                        (append (apparatus-paths-for-profile profile catalog)
+                                (runtime-local-paths))
+                        :test #'string= :from-end t)))))
+
+(defun %pattern-source ()
+  "Return the file the pattern set of record is read from, and its kind, as two
+values: the record and :RECORD when DSMR_EXCLUDE_RECORD is set, else the
+template and :TEMPLATE."
+  (let ((record (exclude-record-configuration)))
+    (if record
+        (values record :record)
+        (values (exclude-template-path) :template))))
+
+(defun %pattern-covers-p (pattern path)
+  "Return true when the exclude PATTERN covers the worktree-relative PATH: PATH
+is the pattern without its leading or trailing slash, or lies under it. A glob
+pattern covers only the PATH it spells."
+  (let ((base (string-trim "/" pattern)))
+    (and (plusp (length base))
+         (or (string= base path)
+             (and (> (length path) (length base))
+                  (string= base path :end2 (length base))
+                  (char= #\/ (char path (length base)))))
+         t)))
+
+(defun %not-in-record (exclude-set)
+  "Return a plist (:SOURCE P :SOURCE-KIND K :PATTERNS L) for EXCLUDE-SET.
+
+P and K are as %PATTERN-SOURCE returns them. L lists, in EXCLUDE-SET order, each
+pattern no pattern of the source covers: what the source's owner would have to
+add for the source alone to keep our tooling out of an index."
+  (multiple-value-bind (source kind) (%pattern-source)
+    (let ((recorded (template-exclude-patterns)))
+      (list :source source
+            :source-kind kind
+            :patterns (remove-if (lambda (path)
+                                   (some (lambda (pattern)
+                                           (%pattern-covers-p pattern path))
+                                         recorded))
+                                 exclude-set)))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; A tracked .gitignore that lists our patterns
@@ -451,10 +499,12 @@ of is exactly the one that would appear in a maintainer's git status."
 
 (defun %leak-patterns (catalog)
   "Return every pattern that belongs in a local exclude and never in a tracked
-file: the pattern set of record and the apparatus paths of every profile."
+file: the pattern set of record, the apparatus paths of every profile, and the
+runtime-local paths."
   (remove-duplicates (append (template-exclude-patterns)
                              (apparatus-paths-for-profile :ours catalog)
-                             (apparatus-paths-for-profile :foreign catalog))
+                             (apparatus-paths-for-profile :foreign catalog)
+                             (runtime-local-paths))
                      :test #'string= :from-end t))
 
 (defun %leak-line-p (trimmed patterns)
@@ -802,7 +852,9 @@ SLYNK_PORT to the port derived from ROOT.
 
 Every run, dry or not and under every disposition, reports a tracked top-level
 .gitignore that lists a pattern belonging in the local exclude, with the lines to
-strip. The file itself is never edited.
+strip. The file itself is never edited. It also reports each pattern the local
+exclude is brought up to that the pattern source of record lacks, naming the
+source, so the source's owner can add it.
 
 UPSTREAM-URL, when supplied for a repository that records no upstream, adds that
 remote. It decides nothing about the disposition.
@@ -862,10 +914,10 @@ Returns a DOCTOR-REPORT."
     ;; not yet excluded shows up in that maintainer's git status the moment it
     ;; lands, and the next thing staged sweeps it into their commit. Excluding
     ;; first means the interval in which that can happen does not exist.
-    (let ((exclude (repair-repo-exclude
-                    root
-                    :template-patterns (%exclude-patterns profile catalog)
-                    :dry-run silent)))
+    (let* ((exclude-set (%exclude-patterns profile catalog))
+           (exclude (repair-repo-exclude root
+                                         :template-patterns exclude-set
+                                         :dry-run silent)))
 
       (dolist (deviation (assessment-deviations assessment))
         (if (null policy)
@@ -956,6 +1008,7 @@ Returns a DOCTOR-REPORT."
          :remote-added remote-added
          :envrc envrc
          :gitignore-leak (%gitignore-leak root catalog)
+         :not-in-record (%not-in-record exclude-set)
          :head-sha-before head-before
          :head-sha-after head-after
          :dry-run (and dry-run t))))))

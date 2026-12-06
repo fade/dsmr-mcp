@@ -76,6 +76,7 @@
            #:*apparatus-assessed-profiles*
            #:item-assessed-p
            #:apparatus-paths-for-profile
+           #:runtime-local-paths
            #:unknown-profile-error
            #:unknown-profile-error-profile))
 
@@ -412,3 +413,9 @@ nothing, or worse, matching an unrelated file that happens to share the name."
                  (eq :excluded (item-disposition item profile))
                  (shape-item-path item))
         (push (shape-item-path item) excluded)))))
+
+(defun runtime-local-paths ()
+  "Return the worktree paths dsmr tooling writes at run time, which no profile
+tracks: the Slynk port file scripts/dev-boot.sh writes.
+Returns a fresh list."
+  (list ".dsmr-slynk.port"))

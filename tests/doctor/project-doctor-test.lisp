@@ -51,6 +51,7 @@
                 #:report-remote-added
                 #:report-envrc
                 #:report-gitignore-leak
+                #:report-not-in-record
                 #:report-head-sha-before
                 #:report-head-sha-after
                 #:verify-no-tracked-apparatus
@@ -76,6 +77,7 @@
   (:import-from #:dsmr-mcp/src/project-shape-catalog
                 #:catalog-item
                 #:apparatus-paths-for-profile
+                #:runtime-local-paths
                 #:*assessed-tiers*
                 #:*apparatus-assessed-profiles*)
   (:import-from #:dsmr-mcp/src/project-exclude
@@ -1317,6 +1319,96 @@ reported."
             (is equal '((2 ".claude/") (3 "CLAUDE.md")) (%leak-lines report)
                 "~(~A~) dry-run ~A: the finding is reported"
                 disposition dry-run)))))))
+
+;;; ---------------------------------------------------------------------------
+;;; Runtime-local paths, and excluded paths the pattern source lacks
+;;; ---------------------------------------------------------------------------
+
+(defmacro with-exclude-record (() &body body)
+  "Run BODY with the exclude record fixture as the pattern source.
+Restores DSMR_EXCLUDE_RECORD and DSMR_EXCLUDE_RECORD_SECTIONS on exit."
+  (let ((saved (gensym "SAVED-")))
+    `(let ((,saved (list (uiop:getenv "DSMR_EXCLUDE_RECORD")
+                         (uiop:getenv "DSMR_EXCLUDE_RECORD_SECTIONS"))))
+       (unwind-protect
+            (progn
+              (setf (uiop:getenv "DSMR_EXCLUDE_RECORD")
+                    (namestring (asdf:system-relative-pathname
+                                 "dsmr-mcp"
+                                 "tests/exclude/fixtures/exclude-record/record"))
+                    (uiop:getenv "DSMR_EXCLUDE_RECORD_SECTIONS")
+                    "AI/planning tooling artifacts|AI-tooling (dsmr-mcp / agent prompts)|opencode-ai-artifacts|claude-code-runtime")
+              ,@body)
+         (setf (uiop:getenv "DSMR_EXCLUDE_RECORD") (or (first ,saved) "")
+               (uiop:getenv "DSMR_EXCLUDE_RECORD_SECTIONS")
+               (or (second ,saved) ""))))))
+
+(defun %not-in-record (report)
+  "Return the sorted patterns REPORT names as absent from the pattern source."
+  (sort (copy-list (getf (report-not-in-record report) :patterns)) #'string<))
+
+(define-test the-slynk-port-file-is-excluded-locally
+  "The runtime-local paths hold the Slynk port file, and a writing run under every
+disposition puts it in the local exclude."
+  (true (member ".dsmr-slynk.port" (runtime-local-paths) :test #'string=)
+        "the runtime-local paths hold the Slynk port file")
+  (dolist (disposition '(:ours :contributing :forked))
+    (with-fixture-template ()
+      (with-temp-git-repo (root :origin-url +third-party-origin-url+
+                                :initial-file "README.md" :initial-content "x")
+        (%foreign-fixture root)
+        (false (%has-pattern-p root ".dsmr-slynk.port")
+               "~(~A~): precondition: not yet excluded" disposition)
+        (normalise-repository root :policy :repair :disposition disposition)
+        (true (%has-pattern-p root ".dsmr-slynk.port")
+              "~(~A~): the local exclude lists .dsmr-slynk.port" disposition)))))
+
+(define-test excluded-paths-the-record-lacks-are-reported
+  "With the record as the pattern source, a contributing run reports the gate
+files and the Slynk port file as excluded but absent from the record. A run of
+ours tracks the gate files, so it reports only the port file."
+  (with-exclude-record ()
+    (with-temp-git-repo (root :origin-url +third-party-origin-url+
+                              :initial-file "README.md" :initial-content "x")
+      (%foreign-fixture root)
+      (let ((report (normalise-repository root :policy :repair
+                                               :disposition :contributing)))
+        (is equal '(".dsmr-slynk.port" ".gate-baseline.md" ".mallet.lisp"
+                    "scripts/lint-lisp.sh")
+            (%not-in-record report))
+        (is eq :record (getf (report-not-in-record report) :source-kind))
+        (true (search "exclude-record/record"
+                      (namestring (getf (report-not-in-record report) :source)))
+              "the entry names the record compared against")))
+    (with-temp-git-repo (root :origin-url +ours-origin-url+
+                              :initial-file "README.md" :initial-content "x")
+      (%foreign-fixture root)
+      (let ((report (normalise-repository root :policy :repair
+                                               :disposition :ours)))
+        (is equal '(".dsmr-slynk.port") (%not-in-record report)
+            "ours tracks the gate files, so they are not reported")
+        (false (member ".mallet.lisp" (%not-in-record report) :test #'string=)
+               "the gate files are absent")))))
+
+(define-test with-no-record-the-template-is-what-is-compared
+  "With no record configured, the comparison is against the template, and the
+finding says so."
+  (with-fixture-template ()
+    (with-temp-git-repo (root :origin-url +third-party-origin-url+
+                              :initial-file "README.md" :initial-content "x")
+      (%foreign-fixture root)
+      (let* ((report (normalise-repository root :policy :repair
+                                                :disposition :contributing))
+             (finding (report-not-in-record report)))
+        (is eq :template (getf finding :source-kind))
+        (is equal (namestring *exclude-template-path*)
+            (namestring (getf finding :source))
+            "the finding names the template")
+        (true (member ".envrc" (%not-in-record report) :test #'string=)
+              ".envrc is excluded and absent from the fixture template")
+        (true (member ".dsmr-slynk.port" (%not-in-record report) :test #'string=))
+        (false (member "CLAUDE.md" (%not-in-record report) :test #'string=)
+               "a pattern the template holds is not reported")))))
 
 (define-test a-file-at-the-gate-path-that-is-not-the-gate-is-left-alone
   "FOREIGN-FILE CONTROL. An executable script of somebody else's at the gate path
