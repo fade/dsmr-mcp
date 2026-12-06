@@ -46,7 +46,7 @@ WORKER_CORE_IMAGE ?= $(WORKER_CORE)
 
 .PHONY: bridge bus-watch bus-host bus-sources bus-binaries install-bus-watch install-bus-host install-host-unit check-host-unit test test-integration core core-server core-verify core-worker core-verify-worker core-sources test-core test-warm \
         install-skills check-skills install-agents check-agents install-harness check-harness install-sisters check-sisters \
-        preflight check-preflight self-test-preflight check-release install-hooks check-hooks test-hooks test-restart-session install-restart-session check-restart-session test-sister-stall-check test-routing-probe test-memory-store-path \
+        preflight check-preflight self-test-preflight check-release install-hooks check-hooks test-hooks test-restart-session install-restart-session check-restart-session test-sister-stall-check test-sisters-fleet-members test-routing-probe test-memory-store-path \
         deploy rollback register test-leaf qlot-lock test-build \
         test-worktree-sister install-worktree-sister check-worktree-sister test-lisp-edit-guard \
         install-worktree-permissions check-worktree-permissions
@@ -501,6 +501,13 @@ test-restart-session:
 ##   recorded shell screen, which is neither idle nor running, stands in for one.
 test-sister-stall-check:
 	@bash tests/scripts/sister-stall-check-test.sh
+
+## test-sisters-fleet-members: check the dsmr-mcp fleet's --extra and MEMBERS lists match.
+##
+##   Reads the live scripts/sisters.sh, and fails on a planted mismatch or a file
+##   with no dsmr-mcp case.
+test-sisters-fleet-members:
+	@bash tests/scripts/sisters-fleet-members-test.sh
 
 ## test-routing-probe: check the routing probe readers against recorded sessions.
 ##
