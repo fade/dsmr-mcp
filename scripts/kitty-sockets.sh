@@ -1,7 +1,8 @@
 # shellcheck shell=bash
 #
-# Kitty remote-control socket discovery, sourced by start-sisters.sh and
-# restart-session-in-place.sh. Sets no options and prints nothing when sourced.
+# Kitty remote-control socket discovery, sourced by start-sisters.sh,
+# restart-session-in-place.sh and sister-stall-check.sh. Sets no options and
+# prints nothing when sourced.
 
 # Fill the array named by $1 with every socket under ${DSMR_KITTY_SOCKET_DIR:-/tmp}
 # named kitty-* that the current user owns. A socket another user placed there is
