@@ -22,12 +22,22 @@
                 #:*exclude-template-path*
                 #:exclude-record-configuration
                 #:record-exclude-patterns
+                #:exclude-record-error
+                #:exclude-record-path
+                #:exclude-record-prefix
+                #:exclude-record-section-missing
+                #:exclude-record-section-ambiguous
+                #:exclude-record-line-numbers
+                #:exclude-record-empty
+                #:exclude-record-unconfigured
+                #:exclude-record-unreadable
                 #:template-exclude-patterns
                 #:parse-exclude-patterns
                 #:repo-exclude-path
                 #:repair-repo-exclude)
   (:import-from #:dsmr-mcp/tests/support/git-fixture
-                #:with-temp-git-repo)
+                #:with-temp-git-repo
+                #:seed-exclude-patterns)
   (:import-from #:dsmr-mcp/tests/support/fs-fixture
                 #:%make-temp-directory))
 
@@ -216,3 +226,195 @@ CONTROL: before the repair the repository ignores neither .planning nor .envrc."
         (let ((second (repair-repo-exclude root)))
           (is eq :already-present (getf second :action-taken))
           (is eq nil (getf second :added-patterns)))))))
+
+;;; ---------------------------------------------------------------------------
+;;; A record that drifts from its configuration
+;;; ---------------------------------------------------------------------------
+
+;;; Each failing record is the fixture text with one edit, written to a temp
+;;; directory, so every planted defect is visibly one edit away from the real
+;;; grammar.
+
+(defun %fixture-text ()
+  "Return the text of the fixture record."
+  (uiop:read-file-string (%fixture "record") :external-format :utf-8))
+
+(defun %replace-once (text old new)
+  "Return TEXT with its one occurrence of OLD replaced by NEW.
+Signals an error when OLD does not occur in TEXT exactly once."
+  (let ((start (search old text)))
+    (assert (and start (null (search old text :start2 (1+ start)))) ()
+            "~S does not occur exactly once in the record text" old)
+    (concatenate 'string (subseq text 0 start) new
+                 (subseq text (+ start (length old))))))
+
+(defun %without-configured-patterns (text)
+  "Return TEXT without the pattern lines that come before the project-local
+header; comment lines, blank lines and the project-local section stay."
+  (let ((local nil))
+    (format nil "~{~A~%~}"
+            (loop for line in (uiop:split-string text :separator '(#\Newline))
+                  for trimmed = (string-trim '(#\Space #\Tab) line)
+                  when (eql 0 (search "# project-local" trimmed))
+                    do (setf local t)
+                  when (or local
+                           (string= trimmed "")
+                           (char= (char trimmed 0) #\#))
+                    collect line))))
+
+(defmacro with-planted-record ((path-var text) &body body)
+  "Bind PATH-VAR to a temporary record file holding TEXT for BODY's extent."
+  (let ((dir (gensym "RECORD-DIR-")))
+    `(let* ((,dir (%make-temp-directory))
+            (,path-var (merge-pathnames "record" ,dir)))
+       (unwind-protect
+            (progn
+              (with-open-file (out ,path-var :direction :output
+                                             :if-exists :supersede
+                                             :if-does-not-exist :create
+                                             :external-format :utf-8)
+                (write-string ,text out))
+              ,@body)
+         (uiop:delete-directory-tree ,dir :validate t
+                                          :if-does-not-exist :ignore)))))
+
+(defmacro %signalled (form)
+  "Return the EXCLUDE-RECORD-ERROR FORM signals, or NIL when it returns."
+  `(handler-case (progn ,form nil)
+     (exclude-record-error (condition) condition)))
+
+(defun %missing-from-report (condition &rest strings)
+  "Return the members of STRINGS that CONDITION's report does not contain."
+  (let ((report (princ-to-string condition)))
+    (remove-if (lambda (string) (search string report)) strings)))
+
+(define-test a-renamed-header-stops-the-read
+  "A configured header that no longer matches any line signals, naming the
+prefix and the record.
+
+CONTROL: the unedited record reads with the same configuration."
+  (true (record-exclude-patterns (%fixture "record") +record-sections+))
+  (with-planted-record (path (%replace-once (%fixture-text)
+                                            "# AI-tooling (dsmr-mcp"
+                                            "# AI tooling (dsmr-mcp"))
+    (fail (record-exclude-patterns path +record-sections+)
+        'exclude-record-section-missing)
+    (let ((condition (%signalled (record-exclude-patterns path +record-sections+))))
+      (is equal "AI-tooling (dsmr-mcp / agent prompts)"
+          (exclude-record-prefix condition))
+      (is equal nil (%missing-from-report condition
+                                          "AI-tooling (dsmr-mcp / agent prompts)"
+                                          (namestring path))))))
+
+(define-test a-duplicated-header-is-ambiguous
+  "A configured header present twice signals, naming the prefix and both line
+numbers."
+  (with-planted-record (path (concatenate 'string (%fixture-text)
+                                          (format nil "# claude-code-runtime~%extra-state/~%")))
+    (fail (record-exclude-patterns path +record-sections+)
+        'exclude-record-section-ambiguous)
+    (let ((condition (%signalled (record-exclude-patterns path +record-sections+))))
+      (is equal "claude-code-runtime" (exclude-record-prefix condition))
+      (is equal '(24 39) (exclude-record-line-numbers condition))
+      (is equal nil (%missing-from-report condition "claude-code-runtime"
+                                          "24" "39" (namestring path))))))
+
+(define-test a-record-with-no-pattern-is-empty
+  "Configured sections that hold no pattern at all signal, naming the record.
+The bare marker section is not an error beside a section that holds patterns.
+
+CONTROL: the emptied record still carries its project-local entries, so the
+signal concerns the configured sections, not the whole file."
+  (true (equal (last +record-patterns+ 10)
+               (record-exclude-patterns (%fixture "record")
+                                        '("opencode-ai-artifacts"
+                                          "claude-code-runtime")))
+        "the empty marker section beside a full one reads cleanly")
+  (fail (record-exclude-patterns (%fixture "record") '("opencode-ai-artifacts"))
+      'exclude-record-empty)
+  (let ((text (%without-configured-patterns (%fixture-text))))
+    (true (search "/neutral-build/" text) "control: project-local entries remain")
+    (with-planted-record (path text)
+      (fail (record-exclude-patterns path +record-sections+) 'exclude-record-empty)
+      (is equal nil (%missing-from-report
+                     (%signalled (record-exclude-patterns path +record-sections+))
+                     (namestring path))))))
+
+(define-test a-record-without-sections-is-unconfigured
+  "A record path set with no section prefixes signals, naming both variables."
+  (with-fixture-template (template)
+    (with-configured-record (:sections nil)
+      (fail (template-exclude-patterns) 'exclude-record-unconfigured)
+      (is equal nil (%missing-from-report (%signalled (template-exclude-patterns))
+                                          "DSMR_EXCLUDE_RECORD is set"
+                                          "DSMR_EXCLUDE_RECORD_SECTIONS"))))
+  (fail (record-exclude-patterns (%fixture "record") '())
+      'exclude-record-unconfigured))
+
+(define-test a-missing-record-file-is-unreadable
+  "A record path that does not exist signals, naming the path, and the template
+is not read in its place."
+  (let* ((dir (%make-temp-directory))
+         (path (merge-pathnames "no-such-record" dir)))
+    (unwind-protect
+         (progn
+           (fail (record-exclude-patterns path +record-sections+)
+               'exclude-record-unreadable)
+           (is equal nil (%missing-from-report
+                          (%signalled (record-exclude-patterns path +record-sections+))
+                          (namestring path)))
+           (with-fixture-template (template)
+             (with-configured-record (:path (namestring path))
+               (fail (template-exclude-patterns) 'exclude-record-unreadable))))
+      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+
+(define-test a-new-entry-under-a-configured-header-flows-through
+  "A pattern added under a configured header is read; one added under the
+project-local header is not."
+  (with-planted-record (path (%replace-once
+                              (%replace-once (%fixture-text)
+                                             (format nil "prompts/~%")
+                                             (format nil "prompts/~%new-tool-state/~%"))
+                              (format nil "/neutral-build/~%")
+                              (format nil "/neutral-build/~%leaked-local/~%")))
+    (let ((patterns (record-exclude-patterns path +record-sections+)))
+      (true (member "new-tool-state/" patterns :test #'string=))
+      (false (member "leaked-local/" patterns :test #'string=)))))
+
+(define-test a-plain-comment-ends-a-section
+  "A section ends at the next comment line of any kind, so a pattern after a
+plain comment inside a configured section is not read."
+  (with-planted-record (path (%replace-once (%fixture-text)
+                                            (format nil ".envrc~%")
+                                            (format nil ".envrc~%# a note~%")))
+    (let ((patterns (record-exclude-patterns path +record-sections+)))
+      (true (member ".envrc" patterns :test #'string=))
+      (false (member "prompts/" patterns :test #'string=)))))
+
+(define-test a-misconfigured-record-writes-nothing
+  "A repair under a record that drifted, or under no sections, leaves the
+repository's exclude file byte-identical and makes no backup.
+
+CONTROL: the same repair under the intact record changes the file."
+  (with-fixture-template (template)
+    (with-planted-record (path (%replace-once (%fixture-text)
+                                              "# claude-code-runtime"
+                                              "# claude-runtime"))
+      (with-temp-git-repo (root)
+        (seed-exclude-patterns root '("# kept by this repository" "local-scratch/"))
+        (let* ((exclude (repo-exclude-path root))
+               (before (uiop:read-file-string exclude)))
+          (with-configured-record (:path (namestring path))
+            (fail (repair-repo-exclude root) 'exclude-record-section-missing))
+          (with-configured-record (:sections nil)
+            (fail (repair-repo-exclude root) 'exclude-record-unconfigured))
+          (is string= before (uiop:read-file-string exclude)
+              "the exclude file is byte-identical")
+          (is eq nil (remove-if-not
+                      (lambda (file) (search ".bak-" (namestring file)))
+                      (uiop:directory-files (uiop:pathname-directory-pathname exclude)))
+              "no backup was made")
+          (with-configured-record ()
+            (repair-repo-exclude root))
+          (isnt string= before (uiop:read-file-string exclude)
+                "control: the intact record changes the file"))))))

@@ -45,6 +45,15 @@
            #:template-exclude-patterns
            #:exclude-record-configuration
            #:record-exclude-patterns
+           #:exclude-record-error
+           #:exclude-record-path
+           #:exclude-record-prefix
+           #:exclude-record-section-missing
+           #:exclude-record-section-ambiguous
+           #:exclude-record-line-numbers
+           #:exclude-record-empty
+           #:exclude-record-unconfigured
+           #:exclude-record-unreadable
            #:parse-exclude-patterns
            #:repo-exclude-path
            #:missing-exclude-patterns
@@ -118,6 +127,65 @@ patterns are different measurements and only this one answers the question."
                     (char= (char trimmed 0) #\#))
           (push trimmed patterns))))))
 
+;;; ---------------------------------------------------------------------------
+;;; The record, read by section header
+;;; ---------------------------------------------------------------------------
+
+(define-condition exclude-record-error (error)
+  ((path :initarg :path :initform nil :reader exclude-record-path)
+   (prefix :initarg :prefix :initform nil :reader exclude-record-prefix))
+  (:documentation
+   "Signalled when the configured exclude record cannot supply a pattern set.
+The record is read before any exclude file is opened, so nothing is written.")
+  (:report
+   (lambda (condition stream)
+     (format stream "exclude record ~A: no pattern set; check DSMR_EXCLUDE_RECORD."
+             (exclude-record-path condition)))))
+
+(define-condition exclude-record-section-missing (exclude-record-error)
+  ()
+  (:documentation "Signalled when no header of the record starts with a configured prefix.")
+  (:report
+   (lambda (condition stream)
+     (format stream "exclude record ~A: no header starts with ~S; check that the header was not renamed, or update DSMR_EXCLUDE_RECORD_SECTIONS."
+             (exclude-record-path condition) (exclude-record-prefix condition)))))
+
+(define-condition exclude-record-section-ambiguous (exclude-record-error)
+  ((line-numbers :initarg :line-numbers :initform nil
+                 :reader exclude-record-line-numbers))
+  (:documentation "Signalled when more than one header of the record starts with a configured
+prefix. EXCLUDE-RECORD-LINE-NUMBERS returns their 1-based line numbers.")
+  (:report
+   (lambda (condition stream)
+     (format stream "exclude record ~A: the headers on lines ~{~D~^, ~} all start with ~S; check for a duplicated header, or lengthen the prefix in DSMR_EXCLUDE_RECORD_SECTIONS."
+             (exclude-record-path condition)
+             (exclude-record-line-numbers condition)
+             (exclude-record-prefix condition)))))
+
+(define-condition exclude-record-empty (exclude-record-error)
+  ()
+  (:documentation "Signalled when the configured sections of the record hold no pattern.")
+  (:report
+   (lambda (condition stream)
+     (format stream "exclude record ~A: the configured sections hold no pattern; check that their entries are still under those headers."
+             (exclude-record-path condition)))))
+
+(define-condition exclude-record-unconfigured (exclude-record-error)
+  ()
+  (:documentation "Signalled when a record is named and no section prefix is configured.")
+  (:report
+   (lambda (condition stream)
+     (format stream "exclude record ~A: DSMR_EXCLUDE_RECORD is set and DSMR_EXCLUDE_RECORD_SECTIONS names no section; set DSMR_EXCLUDE_RECORD_SECTIONS to the header prefixes, joined by |."
+             (exclude-record-path condition)))))
+
+(define-condition exclude-record-unreadable (exclude-record-error)
+  ()
+  (:documentation "Signalled when the record file is absent or cannot be read.")
+  (:report
+   (lambda (condition stream)
+     (format stream "exclude record ~A: the file cannot be read; check the path in DSMR_EXCLUDE_RECORD."
+             (exclude-record-path condition)))))
+
 (defun exclude-record-configuration ()
   "Return the exclude record path and its section header prefixes, as two values.
 
@@ -153,6 +221,36 @@ blanks following it, starts with PREFIX."
                  until (%comment-line-p (%trim line))
                  collect line))))
 
+(defun %read-record-lines (path)
+  "Return the lines of the record file at PATH.
+Signals EXCLUDE-RECORD-UNREADABLE when it is absent or cannot be read."
+  (handler-case
+      (uiop:split-string (uiop:read-file-string path :external-format :utf-8)
+                         :separator '(#\Newline))
+    ((or file-error stream-error) ()
+      (error 'exclude-record-unreadable :path path))))
+
+(defun %section-starts (lines sections path)
+  "Return the indices in LINES of the headers SECTIONS names, ascending.
+
+Signals EXCLUDE-RECORD-SECTION-MISSING for a prefix no header starts with, and
+EXCLUDE-RECORD-SECTION-AMBIGUOUS for one more than one header starts with."
+  (sort (remove-duplicates
+         (loop for prefix in sections
+               for hits = (loop for line in lines
+                                for index from 0
+                                when (%header-matches-p prefix (%trim line))
+                                  collect index)
+               do (cond ((null hits)
+                         (error 'exclude-record-section-missing
+                                :path path :prefix prefix))
+                        ((rest hits)
+                         (error 'exclude-record-section-ambiguous
+                                :path path :prefix prefix
+                                :line-numbers (mapcar #'1+ hits))))
+               append hits))
+        #'<))
+
 (defun record-exclude-patterns (path sections)
   "Return the patterns under the SECTIONS headers of the record file at PATH, in
 file order.
@@ -160,18 +258,19 @@ file order.
 SECTIONS is a list of header prefixes. A header is a comment line whose text,
 after the #\\# and any blanks, starts with a prefix. A section holds the pattern
 lines after its header up to the next comment line of any kind, so an entry
-under any other header is never returned."
-  (let* ((lines (uiop:split-string (uiop:read-file-string path :external-format :utf-8)
-                                   :separator '(#\Newline)))
-         (starts (sort (remove-duplicates
-                        (loop for prefix in sections
-                              nconc (loop for line in lines
-                                          for index from 0
-                                          when (%header-matches-p prefix (%trim line))
-                                            collect index)))
-                       #'<)))
-    (loop for start in starts
-          nconc (%section-patterns lines start))))
+under any other header is never returned.
+
+Each prefix must match exactly one header and the sections together must hold a
+pattern. Signals a subtype of EXCLUDE-RECORD-ERROR otherwise, or when SECTIONS
+is empty or the file cannot be read."
+  (unless sections
+    (error 'exclude-record-unconfigured :path path))
+  (let* ((lines (%read-record-lines path))
+         (patterns (loop for start in (%section-starts lines sections path)
+                         append (%section-patterns lines start))))
+    (unless patterns
+      (error 'exclude-record-empty :path path))
+    patterns))
 
 (defun template-exclude-patterns ()
   "Return the pattern set every exclude write uses, in source order.
@@ -181,7 +280,9 @@ the prefixes in DSMR_EXCLUDE_RECORD_SECTIONS. Otherwise return the patterns of
 the template EXCLUDE-TEMPLATE-PATH names.
 
 Signals EXCLUDE-TEMPLATE-MISSING-ERROR when the template is the source and is
-absent: an empty set would report every repository compliant."
+absent, and EXCLUDE-RECORD-ERROR when the record is the source and cannot supply
+a pattern set. Neither falls back to the other: an empty or substituted set
+would report every repository compliant."
   (multiple-value-bind (record sections) (exclude-record-configuration)
     (if record
         (record-exclude-patterns record sections)
