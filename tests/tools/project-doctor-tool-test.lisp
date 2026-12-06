@@ -486,6 +486,31 @@ exclude is the one thing a run writes that git status cannot see."
         (false (%apparatus-present-p root)
                "a dry run writes no apparatus")))))
 
+(define-test the-reply-names-the-envrc-variables-added
+  "The envrc field carries the .envrc path, the names of the variables added, and
+the action taken. A repeat run adds nothing and the field is null."
+  (with-fixture-template
+    (with-temp-git-repo (root :origin-url +ours-origin-url+
+                              :initial-file "seed" :initial-content "seed")
+      (%prepare root)
+      (write-fixture-file root ".envrc" (format nil "export FOO=1~%"))
+      (let* ((reply (%call root (%args "disposition" "ours" "policy" "repair")))
+             (entry (gethash "envrc" reply)))
+        (false (gethash "isError" reply) "the run completes")
+        (true (hash-table-p entry) "the reply carries an envrc object")
+        (when (hash-table-p entry)
+          (true (search ".envrc" (or (gethash "path" entry) ""))
+                "it names the file")
+          (is equal "updated" (gethash "action_taken" entry))
+          (true (vectorp (gethash "added" entry)) "added is an array")
+          (true (find "SLYNK_PORT" (gethash "added" entry) :test #'equal)
+                "SLYNK_PORT is among the names added")
+          (false (find "FOO" (gethash "added" entry) :test #'equal)
+                 "the operator's own variable is not")))
+      (let ((again (%call root (%args "policy" "repair"))))
+        (is eq 'null (gethash "envrc" again)
+            "a run that adds nothing reports null")))))
+
 (define-test the-result-carries-the-server-release-report
   "A run reports server_release, the release guard's report, with release_root,
 sealed, launcher, ties, residuals and status.

@@ -58,6 +58,7 @@
                 #:report-exclude
                 #:report-debt-baseline
                 #:report-remote-added
+                #:report-envrc
                 #:report-dry-run
                 #:head-moved-error
                 #:write-outside-root-error
@@ -277,6 +278,22 @@ without reading the repository."
                 "action_taken" (or (%name-string (getf remote :action-taken))
                                    'null))))
 
+(defun %envrc-hash (envrc)
+  "Return the wire hash for the managed .envrc step ENVRC, or NIL.
+Carries path, added (variable names), action_taken, and reason when the file
+was not written."
+  (and envrc
+       (let ((hash (make-ht "path"         (or (%path-string (getf envrc :path))
+                                               'null)
+                            "added"        (coerce (getf envrc :added)
+                                                   'simple-vector)
+                            "action_taken" (or (%name-string
+                                                (getf envrc :action-taken))
+                                               'null))))
+         (when (getf envrc :reason)
+           (setf (gethash "reason" hash) (getf envrc :reason)))
+         hash)))
+
 (defun %source-string (source)
   "Return the wire form of a disposition SOURCE: \"argument\" or the file's path."
   (if (eq source :argument) "argument" (%path-string source)))
@@ -337,6 +354,8 @@ carries the outcomes it admits. Call again with policy set to act on them.")))
                                          'null)
                    "remote_added"    (or (%remote-hash
                                           (report-remote-added report))
+                                         'null)
+                   "envrc"           (or (%envrc-hash (report-envrc report))
                                          'null)
                    "dry_run"         (and (report-dry-run report) t)
                    "server_release"  (guard-report)

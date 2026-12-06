@@ -49,6 +49,7 @@
                 #:report-exclude
                 #:report-debt-baseline
                 #:report-remote-added
+                #:report-envrc
                 #:report-head-sha-before
                 #:report-head-sha-after
                 #:verify-no-tracked-apparatus
@@ -57,6 +58,15 @@
                 #:gate-file-state)
   (:import-from #:dsmr-mcp/src/repo-classify
                 #:record-disposition)
+  (:import-from #:dsmr-mcp/src/envrc-vars
+                #:managed-variables
+                #:variable-name
+                #:declared-p
+                #:declared-values)
+  (:import-from #:dsmr-mcp/src/slynk-port
+                #:derive-slynk-port)
+  (:import-from #:dsmr-mcp/src/fs
+                #:write-file-string-atomically)
   (:import-from #:dsmr-mcp/src/project-deviation
                 #:deviation-item
                 #:foreign-apparatus-tracked)
@@ -390,7 +400,29 @@ here, and this is the only test in the file that would go red."
       (true (%has-pattern-p root ".gate-baseline.md")
             "the frozen baseline's path among them, before anything could write it")
       (false (probe-file (merge-pathnames ".mallet.lisp" root))
-             "and no apparatus file exists, which is what makes the order visible"))))
+             "and no apparatus file exists, which is what makes the order visible"))
+    ;; The managed .envrc declarations: git ignores .envrc at every write of it.
+    (with-temp-git-repo (root :origin-url +ours-origin-url+
+                              :initial-file "README.md" :initial-content "x")
+      (%foreign-fixture root)
+      (write-fixture-file root ".envrc" (format nil "export FOO=1~%"))
+      (flet ((ignored-p ()
+               (zerop (nth-value 2 (run-git (list "check-ignore" "-q" ".envrc")
+                                            :directory root
+                                            :error-on-failure nil)))))
+        (false (ignored-p) "precondition: git does not ignore .envrc")
+        (let* ((seen '())
+               (head (git-head-sha root))
+               (*repair-writer*
+                 (lambda (path content)
+                   (when (string= ".envrc" (file-namestring path))
+                     (push (ignored-p) seen))
+                   (write-file-string-atomically path content))))
+          (normalise-repository root :policy :repair :disposition :ours)
+          (true seen "the managed declarations went through the repair writer")
+          (true (every #'identity seen)
+                "git ignored .envrc at every write of it: ~S" seen)
+          (is equal head (git-head-sha root) "HEAD did not move"))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; CONTROL 3: idempotence, with the first run observed changing something
@@ -1121,6 +1153,86 @@ same repository writes neither."
       (false (find-if (lambda (line) (search ".envrc" line))
                       (git-status-porcelain root))
              "and not in git status"))))
+
+(defun %envrc-file (root)
+  "Return the pathname of ROOT's .envrc."
+  (merge-pathnames ".envrc" (uiop:ensure-directory-pathname root)))
+
+(defun %managed-names ()
+  "Return the name of every managed .envrc variable, in table order."
+  (mapcar #'variable-name (managed-variables)))
+
+(define-test an-existing-envrc-gains-only-the-managed-lines-it-lacks
+  "A writing run keeps every existing line and adds each managed declaration the
+file lacks, once."
+  (with-fixture-template ()
+    (with-temp-git-repo (root :origin-url +ours-origin-url+
+                              :initial-file "README.md" :initial-content "x")
+      (%foreign-fixture root)
+      (let ((original (format nil "export FOO=1~%export DSMR_BUS_AGENT=custom~%")))
+        (write-fixture-file root ".envrc" original)
+        (let* ((report (normalise-repository root :policy :repair
+                                                  :disposition :ours))
+               (text (uiop:read-file-string (%envrc-file root)))
+               (entry (report-envrc report)))
+          (is string= original (subseq text 0 (min (length text)
+                                                    (length original)))
+              "the two existing lines are byte-identical and still first")
+          (is equal '("custom") (declared-values text "DSMR_BUS_AGENT")
+              "DSMR_BUS_AGENT is declared once, with the operator's value")
+          (dolist (name (%managed-names))
+            (true (declared-p text name) "~A is declared" name))
+          (true entry "the report names the step")
+          (is eq :updated (getf entry :action-taken))
+          (is equal (remove "DSMR_BUS_AGENT" (%managed-names) :test #'string=)
+              (getf entry :added)
+              "the names added are every managed variable but the one present")
+          (is equal (report-head-sha-before report) (report-head-sha-after report)
+              "HEAD did not move"))
+        (let ((again (normalise-repository root :policy :repair)))
+          (false (report-envrc again)
+                 "a second run finds nothing missing and reports no step"))))))
+
+(define-test a-dry-run-names-the-envrc-lines-it-would-add
+  "A dry run leaves .envrc byte-identical and names every declaration a writing
+run would add."
+  (with-fixture-template ()
+    (with-temp-git-repo (root :origin-url +ours-origin-url+
+                              :initial-file "README.md" :initial-content "x")
+      (%foreign-fixture root)
+      (let ((original (format nil "export FOO=1~%")))
+        (write-fixture-file root ".envrc" original)
+        (let* ((report (normalise-repository root :policy :repair
+                                                  :disposition :ours
+                                                  :dry-run t))
+               (entry (report-envrc report)))
+          (is string= original (uiop:read-file-string (%envrc-file root))
+              "the dry run wrote nothing to .envrc")
+          (is eq :would-update (getf entry :action-taken))
+          (is equal (%managed-names) (getf entry :added)
+              "every managed variable would be added"))))))
+
+(define-test a-created-envrc-carries-the-derived-port
+  "A .envrc the run creates declares SLYNK_PORT once, defaulting to the port
+derived from the repository root, under either profile."
+  (dolist (disposition '(:contributing :ours))
+    (with-fixture-template ()
+      (with-temp-git-repo (root :origin-url +third-party-origin-url+
+                                :initial-file "README.md" :initial-content "x")
+        (%foreign-fixture root)
+        (false (probe-file (%envrc-file root)) "precondition: no .envrc")
+        (normalise-repository root :policy :repair :disposition disposition)
+        (let* ((text (uiop:read-file-string (%envrc-file root)))
+               (port (derive-slynk-port root))
+               (declared (declared-values text "SLYNK_PORT")))
+          (is = 1 (length declared)
+              "~(~A~): SLYNK_PORT is declared once" disposition)
+          (true (search (format nil ":-~D}" port) (or (first declared) ""))
+                "~(~A~): the default is the derived port ~D, found ~S"
+                disposition port (first declared))
+          (dolist (name (%managed-names))
+            (true (declared-p text name) "~(~A~): ~A is declared"
+                  disposition name)))))))
 
 (define-test a-file-at-the-gate-path-that-is-not-the-gate-is-left-alone
   "FOREIGN-FILE CONTROL. An executable script of somebody else's at the gate path

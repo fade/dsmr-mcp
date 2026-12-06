@@ -74,7 +74,17 @@
                 #:record-disposition
                 #:check-disposition-recordable
                 #:disposition-gate-profile
-                #:disposition-warnings)
+                #:disposition-warnings
+                #:project-disposition-not-recordable
+                #:disposition-not-recordable-path
+                #:disposition-not-recordable-reason)
+  (:import-from #:dsmr-mcp/src/envrc-vars
+                #:undeclared-variables
+                #:variable-name
+                #:ensure-managed-declarations)
+  (:import-from #:dsmr-mcp/src/envrc-init
+                #:envrc-content-with-derived-port)
+  (:import-from #:sb-posix)
   (:import-from #:dsmr-mcp/src/project-shape
                 #:shape-item-key
                 #:shape-item-path
@@ -131,6 +141,7 @@
            #:report-exclude
            #:report-debt-baseline
            #:report-remote-added
+           #:report-envrc
            #:report-head-sha-before
            #:report-head-sha-after
            #:report-dry-run
@@ -232,7 +243,9 @@ it is a description of one.
 DISPOSITION and DISPOSITION-SOURCE are as the assessment resolved them.
 DISPOSITION-RECORDED is the plist RECORD-DISPOSITION returned, or one with
 :ALREADY-PRESENT naming the file the disposition was read from. WARNINGS are
-the strings DISPOSITION-WARNINGS returned.
+the strings DISPOSITION-WARNINGS returned. ENVRC is the plist
+%ENSURE-ENVRC-DECLARATIONS returned, or NIL when the .envrc lacked no managed
+declaration.
 
 HEAD-SHA-BEFORE and HEAD-SHA-AFTER are both carried even though they are
 required to match, because a reader checking that nothing was committed should
@@ -251,6 +264,7 @@ be able to see the two values rather than take the claim on trust."
   (exclude         nil :read-only t)
   (debt-baseline   nil :read-only t)
   (remote-added    nil :read-only t)
+  (envrc           nil :read-only t)
   (head-sha-before nil :read-only t)
   (head-sha-after  nil :read-only t)
   (dry-run         nil :read-only t))
@@ -355,7 +369,8 @@ rather than a malformed one."
                                (string= trimmed ":license \"\""))))
                        lines))))
 
-(defun %item-content (item bindings severity project-name profile)
+(defun %item-content (item bindings severity project-name profile
+                     &optional root)
   "Return the text ITEM's file should carry.
 
 The three gate files come from the debt module's renderers, so the severity a
@@ -365,7 +380,8 @@ being decided again here. The gate script is rendered for PROFILE, :FOREIGN or
 Everything else comes from the item's own generator, which is the same one the
 scaffold writes a new project from, with the licence lines the empty licence
 bindings leave behind removed. Under :FOREIGN every line of licence text is
-removed, by the rule the scaffold applies in a repository declared contributing."
+removed, by the rule the scaffold applies in a repository declared contributing.
+With ROOT, the .envrc item's SLYNK_PORT default is the port derived from ROOT."
   (if (%gate-item-p item)
       (ecase (shape-item-key item)
         (:mallet-config (render-gate-config :severity severity
@@ -375,10 +391,13 @@ removed, by the rule the scaffold applies in a repository declared contributing.
         (:pre-commit (render-pre-commit-hook :severity severity
                                              :project-name project-name
                                              :profile profile)))
-      (let ((content (funcall (shape-item-generator item) bindings)))
-        (if (eq profile :foreign)
-            (without-licence-text content)
-            (%without-empty-licence-lines content)))))
+      (let* ((generated (funcall (shape-item-generator item) bindings))
+             (content (if (eq profile :foreign)
+                          (without-licence-text generated)
+                          (%without-empty-licence-lines generated))))
+        (if (and root (eq :envrc (shape-item-key item)))
+            (envrc-content-with-derived-port content root)
+            content))))
 
 (defun %executable-item-p (item)
   "Return true when ITEM is a script that has to be executable to do anything."
@@ -521,7 +540,8 @@ Its entry here reports that repair rather than repeating it."
               (flet ((write-member (action)
                        (%write-repair destination
                                       (%item-content member bindings severity
-                                                     (%repo-name root) profile)
+                                                     (%repo-name root) profile
+                                                     root)
                                       (%item-jail member root jail))
                        (when (%executable-item-p member)
                          (%make-executable destination))
@@ -634,6 +654,69 @@ written, and the written one is believed."
                                   "the gate was installed but the debt was not enumerated: no scanner at ~A"
                                   (gate-scanner-unavailable-path condition))))))))))
 
+(defun %file-mode (path)
+  "Return PATH's permission bits, or NIL when they cannot be read."
+  (handler-case
+      (logand (sb-posix:stat-mode (sb-posix:stat (uiop:native-namestring path)))
+              #o7777)
+    (sb-posix:syscall-error () nil)))
+
+(defun %set-file-mode (path mode)
+  "Give PATH the permission bits MODE. Returns NIL.
+A failure is ignored: the write it follows has already completed."
+  (handler-case (sb-posix:chmod (uiop:native-namestring path) mode)
+    (sb-posix:syscall-error () nil))
+  nil)
+
+(defun %ensure-envrc-declarations (root jail silent &optional pending)
+  "Give the .envrc that records ROOT's disposition every managed declaration it
+lacks. Return NIL when it lacks none, else a plist (:PATH P :ADDED NAMES
+:ACTION-TAKEN A).
+
+NAMES are the variables added, in table order. A is :UPDATED or :CREATED, or
+under SILENT :WOULD-UPDATE or :WOULD-CREATE, and nothing is written. Every line
+already present stays byte-identical, and an existing file keeps its permission
+bits. PENDING is the text a SILENT run would have created the file with; it
+stands in for a file that does not exist yet.
+
+A .envrc that is tracked, lies outside JAIL, or does not decode is not written:
+A is :NOT-WRITTEN and the plist carries :REASON."
+  (flet ((names (text)
+           (mapcar #'variable-name (undeclared-variables text))))
+    (handler-case
+        (let* ((target (check-disposition-recordable root :jail jail))
+               (existed (and (probe-file target) t))
+               (text (cond (existed
+                            (handler-case (uiop:read-file-string target)
+                              (stream-error ()
+                                (return-from %ensure-envrc-declarations
+                                  (list :path target
+                                        :added '()
+                                        :action-taken :not-written
+                                        :reason "the .envrc does not decode as UTF-8, so it is left as it is")))))
+                           (silent (or pending ""))
+                           (t "")))
+               (added (names text)))
+          (when added
+            (list :path target
+                  :added added
+                  :action-taken
+                  (cond (silent (if existed :would-update :would-create))
+                        (t (let ((mode (and existed (%file-mode target))))
+                             (%write-repair target
+                                            (ensure-managed-declarations text root)
+                                            jail)
+                             (when mode (%set-file-mode target mode))
+                             (if existed :updated :created)))))))
+      (project-disposition-not-recordable (condition)
+        (let* ((path (disposition-not-recordable-path condition))
+               (added (ignore-errors (names (uiop:read-file-string path)))))
+          (when added
+            (list :path path
+                  :added added
+                  :action-taken :not-written
+                  :reason (disposition-not-recordable-reason condition))))))))
+
 ;;; ---------------------------------------------------------------------------
 ;;; The run
 ;;; ---------------------------------------------------------------------------
@@ -655,6 +738,12 @@ would be recorded, a tracked .envrc or one outside the write jail. A supplied
 answer is recorded in the main worktree's .envrc after the exclude step and the
 repairs; a run with no policy
 or a dry run reports :WOULD-RECORD instead. A recorded value is never rewritten.
+
+After the record, a repair gives that same .envrc every managed declaration it
+lacks (bus identity, bus selector, direct addressing, the Slynk pair, and the
+rest of the managed table); a line already present is never changed. Any other
+run reports the names it would add. A .envrc the run creates defaults
+SLYNK_PORT to the port derived from ROOT.
 
 UPSTREAM-URL, when supplied for a repository that records no upstream, adds that
 remote. It decides nothing about the disposition.
@@ -688,7 +777,8 @@ Returns a DOCTOR-REPORT."
          (kept '())
          (baseline nil)
          (remote-added nil)
-         (recorded nil))
+         (recorded nil)
+         (envrc nil))
 
     ;; A disposition that will have to be recorded is checked for being
     ;; recordable, tracked file and write jail both, before any write, so the
@@ -767,6 +857,16 @@ Returns a DOCTOR-REPORT."
                 (list :path source :disposition declared
                       :action-taken :already-present)))
 
+      ;; The managed declarations join the file the disposition was recorded
+      ;; in, after the record, so the path is already excluded. Only a repair
+      ;; writes them; the other policies act on no file of the repository.
+      (setf envrc
+            (%ensure-envrc-declarations
+             root jail (or silent (not (eq policy :repair)))
+             (when (find :envrc changed :key (lambda (entry) (getf entry :item)))
+               (%item-content (catalog-item :envrc catalog) bindings severity
+                              (%repo-name root) profile root))))
+
       ;; A post-condition on our own writes, not a finding about the repository.
       (verify-no-tracked-apparatus root profile catalog
                                    :already-tracked already-tracked)
@@ -795,6 +895,7 @@ Returns a DOCTOR-REPORT."
          :exclude exclude
          :debt-baseline baseline
          :remote-added remote-added
+         :envrc envrc
          :head-sha-before head-before
          :head-sha-after head-after
          :dry-run (and dry-run t))))))
