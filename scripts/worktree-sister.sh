@@ -82,7 +82,9 @@ create:
 
 teardown:
   Removes a sister's worktree once she has parked at its HEAD, left the bus, and
-  stopped her watcher, and the worktree is clean with every commit on a remote.
+  stopped her watcher, and the worktree holds no modified or untracked files
+  and every commit is on a remote. Ignored files do not refuse; removal deletes
+  them, and a note lists them.
   Her records move to sisters-retired/ in the bucket, and the branch is kept.
   The worktree's member line leaves the fleet config recorded at create.
 
@@ -504,13 +506,16 @@ cmd_teardown() {
     [[ -s $sdir/BLOCKED.md ]] && soft+=("$sdir/BLOCKED.md is open; resolve it first")
 
     # Work that exists only in this worktree.
+    local ignored=""
     if ((listed)) && [[ -d $wt ]]; then
-        # git worktree remove deletes ignored files too, so they count.
+        # Modified and untracked files refuse. Ignored files are regenerable
+        # caches: git worktree remove deletes them, so they are listed in a note.
         local dirty
-        dirty=$(git -C "$wt" status --porcelain --untracked-files=all --ignored 2>/dev/null |
-                grep -vxE '!! (\.planning|\.envrc)' || true)
+        dirty=$(git -C "$wt" status --porcelain --untracked-files=all 2>/dev/null || true)
         [[ -z $dirty ]] ||
-            soft+=("$wt holds uncommitted, untracked or ignored files: $(head -3 <<<"$dirty" | tr '\n' ' ')")
+            soft+=("$wt holds uncommitted or untracked files: $(head -3 <<<"$dirty" | tr '\n' ' ')")
+        ignored=$(git -C "$wt" ls-files --others --ignored --exclude-standard 2>/dev/null |
+                  grep -vxE '\.planning|\.envrc' || true)
         local unpushed
         unpushed=$(git -C "$wt" rev-list --count HEAD --not --remotes 2>/dev/null || echo unknown)
         [[ $unpushed == 0 ]] ||
@@ -531,6 +536,17 @@ cmd_teardown() {
     for m in ${soft[@]+"${soft[@]}"}; do
         printf '%s: forced past: %s\n' "$PROGNAME" "$m" >&2
     done
+
+    if [[ -n $ignored ]]; then
+        local n_ignored shown
+        n_ignored=$(grep -c '' <<<"$ignored")
+        shown=$(head -5 <<<"$ignored" | paste -sd' ')
+        if ((n_ignored > 5)); then
+            printf 'note: git worktree remove deletes these ignored files: %s (and %d more)\n' "$shown" "$((n_ignored - 5))"
+        else
+            printf 'note: git worktree remove deletes these ignored files: %s\n' "$shown"
+        fi
+    fi
 
     local stamp archive
     stamp=$(date -u +%Y%m%dT%H%M%SZ)

@@ -572,12 +572,35 @@ printf 'new\n' >"$WT/scratch-note"
 refused_td "an untracked file" repo-integration
 
 sister ignoredfile
-printf '*.log\n' >>"$(git -C "$WT" rev-parse --path-format=absolute --git-path info/exclude)"
-printf 'output\n' >"$WT/build.log"
-refused_td "an ignored file" repo-integration
-try "the refusal names the ignored file" "$OUT" has "$OUT" "!! build.log"
-td --force repo-integration
-try "an ignored file under --force is removed" "rc=$RC out=$OUT" same "$RC" 0
+printf '.ci-cache/\n' >>"$(git -C "$WT" rev-parse --path-format=absolute --git-path info/exclude)"
+mkdir -p "$WT/.ci-cache"
+printf 'fasl\n' >"$WT/.ci-cache/x.fasl"
+td -n repo-integration
+try "a dry run with an ignored cache exits 0" "rc=$RC out=$OUT" same "$RC" 0
+try "a dry run prints the ignored-files note" "$OUT" has "$OUT" "note: git worktree remove deletes these ignored files: .ci-cache/x.fasl"
+try "a dry run with an ignored cache removes nothing" "$OUT" kept
+td repo-integration
+try "a worktree holding only an ignored cache is removed without --force" "rc=$RC out=$OUT" same "$RC" 0
+try "the removal prints the ignored-files note naming the cache file" "$OUT" \
+    has "$OUT" "note: git worktree remove deletes these ignored files: .ci-cache/x.fasl"
+try "the worktree is gone" "$OUT" gone
+
+sister manyignored
+printf 'cache-*\n' >>"$(git -C "$WT" rev-parse --path-format=absolute --git-path info/exclude)"
+for i in 1 2 3 4 5 6 7; do printf 'x\n' >"$WT/cache-$i"; done
+td repo-integration
+try "seven ignored files are removed without --force" "rc=$RC out=$OUT" same "$RC" 0
+try "the note lists five and counts the rest" "$OUT" has "$OUT" "(and 2 more)"
+
+# Control: an ignored cache beside an untracked file still refuses.
+sister ignoredanduntracked
+printf '.ci-cache/\n' >>"$(git -C "$WT" rev-parse --path-format=absolute --git-path info/exclude)"
+mkdir -p "$WT/.ci-cache"
+printf 'fasl\n' >"$WT/.ci-cache/x.fasl"
+printf 'new\n' >"$WT/scratch-note"
+refused_td "an ignored cache beside an untracked file" repo-integration
+try "the untracked file is named in the refusal" "$OUT" has "$OUT" "scratch-note"
+try "the untracked file is still there" "" test -s "$WT/scratch-note"
 
 sister hiddenuntracked
 git -C "$WT" config status.showUntrackedFiles no
@@ -620,7 +643,7 @@ rm "$SD/LEFT"
 printf 'changed\n' >>"$WT/README"
 refused_td "no LEFT and a dirty tree together" repo-integration
 try "one run reports the missing LEFT" "$OUT" has "$OUT" "has not left"
-try "one run reports the dirty tree" "$OUT" has "$OUT" "uncommitted, untracked or ignored files"
+try "one run reports the dirty tree" "$OUT" has "$OUT" "uncommitted or untracked files"
 
 sister inside
 OUT=$(cd "$WT" && DSMR_BUS_WATCH=$STUBS/dsmr-bus-watch bash "$SCRIPT" teardown --repo "$G/repo" repo-integration 2>&1)
