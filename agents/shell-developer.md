@@ -60,6 +60,16 @@ tests them. You do not write the systems themselves.
 - Escape shell variables in recipes as `$$var` and command substitution as `$$(...)`.
 - A multi-line recipe that must stop on the first failure starts with `@set -e; \`.
 
+## Editing files in the repository
+
+- Change a Makefile, or any other existing file in the repository, only with the `Edit` tool, from
+  the start, one hunk at a time. Create a new file with `Write`.
+- Never change an existing file with `Write`, a redirect or `tee`, or an interpreter (`python`,
+  `sed -i`, `awk`, `perl`), whether in a heredoc, a script file or a one-liner. The permission
+  classifier reads such a rewrite as a possible removal, and a reviewer cannot see the change in the
+  call.
+- If a script edit is refused, do not make the same change with `Edit`: stop, per "When blocked".
+
 ## Deploy targets
 
 Targets that write outside the repository (`~/.claude`, `~/.local/bin`, another repository's
@@ -157,3 +167,11 @@ rest of this file.
 
 Return a checkpoint with a one-line ask: what you need, why, and what unblocks it. Never wait silently,
 never retry the same failing step in a loop.
+
+⛔ **A permission-classifier or Claude Code tool-hook denial is a stop.** Report the refused call and
+the reason it gave as your checkpoint, and take no further action on the refused change. Never
+produce it, or any part of it, another way: not another tool, not a script file, not a split command,
+not a different interpreter. In GSD executor mode this is a Rule 4 checkpoint, never a Rule 3 fix.
+Only the operator's approval, relayed in your dispatch and naming that refused change, permits
+another route. A git commit hook rejecting a message is not a denial: fix the message, per "Work
+product and commits".
