@@ -84,7 +84,9 @@
                 #:policy-not-applicable-error
                 #:policy-not-applicable-deviation)
   (:import-from #:dsmr-mcp/src/project-shape
-                #:shape-item-key)
+                #:shape-item-key
+                #:shape-item-path
+                #:shape-item-match)
   (:import-from #:dsmr-mcp/src/git
                 #:not-a-repository-error
                 #:not-a-repository-path
@@ -336,11 +338,40 @@ Carries source, source_kind (record or template), and patterns."
                 "action_taken" (or (%name-string (getf recorded :action-taken))
                                    'null))))
 
+(defun %entry-location (entry hash)
+  "Return the path a text line names for ENTRY: the path its wire HASH carries,
+else the catalogue path of the item its deviation is about, else NIL."
+  (or (gethash "path" hash)
+      (let* ((deviation (getf entry :deviation))
+             (item (and deviation (deviation-item deviation))))
+        (and item (or (shape-item-path item) (shape-item-match item))))))
+
+(defun %entry-line (label entry)
+  "Return the text line for ENTRY under LABEL: the item, its path, the action
+taken, the reason, and the outcomes it admits, each when present.
+
+Read from the hash %ENTRY-HASH returns, so the text and the JSON name the same
+item. An entry naming no item is the local exclude."
+  (let* ((hash (%entry-hash entry))
+         (item (gethash "item" hash))
+         (outcomes (gethash "available_outcomes" hash)))
+    (format nil "~A: ~A~@[ ~A~]~@[ (~A)~]~@[: ~A~]~@[; outcomes: ~{~A~^, ~}~]"
+            label
+            (if (stringp item) item "local-exclude")
+            (%entry-location entry hash)
+            (gethash "action_taken" hash)
+            (gethash "reason" hash)
+            (and outcomes (coerce outcomes 'list)))))
+
 (defun %summary-text (report policy)
-  "Return the prose summary of REPORT under POLICY."
+  "Return the prose summary of REPORT under POLICY.
+
+The counts line comes first, then one line per changed, recorded-as-debt,
+accepted and unresolved entry, in that order. Already-correct items are counted
+only."
   (format nil "project-doctor over ~A: disposition ~A (~A), assessed as ~A.~%~
 ~D changed, ~D already correct, ~D recorded as debt, ~D accepted, ~D unresolved.~
-~{~%Warning: ~A~}~@[~%~A~]~@[~%~A~]"
+~{~%~A~}~{~%Warning: ~A~}~@[~%~A~]~@[~%~A~]"
           (%path-string (report-root report))
           (%name-string (report-disposition report))
           (%source-string (report-disposition-source report))
@@ -350,11 +381,18 @@ Carries source, source_kind (record or template), and patterns."
           (length (report-recorded-debt report))
           (length (report-accepted report))
           (length (report-unresolved report))
+          (loop for (label entries)
+                  in (list (list "changed" (report-changed report))
+                           (list "recorded as debt" (report-recorded-debt report))
+                           (list "accepted" (report-accepted report))
+                           (list "unresolved" (report-unresolved report)))
+                nconc (mapcar (lambda (entry) (%entry-line label entry))
+                              entries))
           (report-warnings report)
           (when (report-dry-run report)
             "This was a dry run. Nothing was written.")
           (unless policy
-            "No policy was supplied, so nothing was written and every finding \
+            "No policy was supplied, so nothing was written and every finding
 carries the outcomes it admits. Call again with policy set to act on them.")))
 
 (defun %success-result (id report policy)
