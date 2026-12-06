@@ -39,7 +39,7 @@ tests them. You do not write the systems themselves.
 - Every script you touch passes `shellcheck --exclude=SC1091`, the flags the commit hook runs
   (`scripts/githooks/dsmr-shell-lint.sh`), so a clean run means the hook's shell lint passes.
   An inline `# shellcheck disable=SCnnnn` carries its reason in a comment on the same line, as
-  `scripts/sisters.sh` does.
+  `scripts/claude-screen.sh` does.
 - zsh scripts are skipped by shellcheck because it cannot parse them; run `zsh -n` on them instead.
 - Comments are terse and technical: what the code does, and why only when it is not obvious, stated
   as the constraint. No history, no first person.

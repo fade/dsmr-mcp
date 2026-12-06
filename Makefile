@@ -60,6 +60,10 @@ LIBDIR ?= $(PREFIX)/lib/dsmr-mcp
 # needs no edit here.
 WORKSPACE ?= $(or $(LISP_WORKSPACE),$(HOME)/SourceCode/lisp)
 
+# Where each fleet's member list lives: one LEADER.conf per fleet, edited by the
+# operator and never overwritten by an install. Matches scripts/sisters.sh.
+FLEET_CONFIG_DIR ?= $(or $(DSMR_FLEET_CONFIG_DIR),$(or $(XDG_CONFIG_HOME),$(HOME)/.config)/dsmr-mcp/fleet)
+
 ## DSMR_HOME: the deploy home `make deploy` builds releases in and flips.
 ##
 ##   Empty means the deploy script's default,
@@ -502,10 +506,12 @@ test-restart-session:
 test-sister-stall-check:
 	@bash tests/scripts/sister-stall-check-test.sh
 
-## test-sisters-fleet-members: check the dsmr-mcp fleet's --extra and MEMBERS lists match.
+## test-sisters-fleet-members: check sisters.sh reads each fleet's members from its config file.
 ##
-##   Reads the live scripts/sisters.sh, and fails on a planted mismatch or a file
-##   with no dsmr-mcp case.
+##   Checks that scripts/sisters.sh takes each fleet's members from its config
+##   file and passes the same set to the launcher and the host check. Runs show
+##   mode in a scratch workspace with stubs that record their arguments, and
+##   never reads the operator's configuration.
 test-sisters-fleet-members:
 	@bash tests/scripts/sisters-fleet-members-test.sh
 
@@ -562,11 +568,12 @@ check-hooks:
 ##
 ##   The operator starts a fleet by name from his own shell, so the copy under
 ##   $(BINDIR) is the one that actually runs; this tree is where it is
-##   maintained. Keeping it here rather than loose in $$HOME means a fleet's
-##   invocation is reviewed and versioned like anything else, and a wrong
-##   --extra is caught in a diff instead of by a sister's silence.
+##   maintained. The fleet-level settings (directory, scanning, stagger, exclusions) are
+##   reviewed and versioned here. Each fleet's members live in the operator's
+##   file under $(FLEET_CONFIG_DIR), created from the shipped example only when
+##   absent so his edits are never replaced.
 ##   Install atomically for the same reason as the watcher: a half-written
-##   wrapper brings up a partial fleet that looks like a whole one.
+##   wrapper or member list brings up a partial fleet that looks like a whole one.
 install-sisters:
 	@mkdir -p "$(BINDIR)"
 	@cp scripts/sisters.sh "$(BINDIR)/.sisters.sh.tmp"
@@ -575,17 +582,38 @@ install-sisters:
 	@echo "installed $(BINDIR)/sisters.sh"
 	@command -v sisters.sh >/dev/null 2>&1 \
 	  || echo "NOTE: $(BINDIR) is not on this shell's PATH, so 'sisters.sh' will not resolve by name"
+	@set -e; \
+	for ex in config/fleet/*.conf.example; do \
+	  [ -f "$$ex" ] || continue; \
+	  fleet=$$(basename "$$ex" .conf.example); \
+	  dest="$(FLEET_CONFIG_DIR)/$$fleet.conf"; \
+	  if [ -e "$$dest" ] || [ -L "$$dest" ]; then echo "kept $$dest (exists, not overwritten)"; \
+	  else \
+	    mkdir -p "$(FLEET_CONFIG_DIR)"; \
+	    cp "$$ex" "$(FLEET_CONFIG_DIR)/.$$fleet.conf.tmp"; \
+	    mv -f "$(FLEET_CONFIG_DIR)/.$$fleet.conf.tmp" "$$dest"; \
+	    echo "seeded $$dest from config/fleet/$$fleet.conf.example"; \
+	  fi; \
+	done
 
 ## check-sisters: report whether the deployed wrapper matches this tree.
 ##
 ##   Never edits. The deployed copy is what a bring-up runs, so a tree edited
 ##   without a deploy is a fix nobody is getting; a deployed copy edited in
-##   place is a fix this tree will overwrite.
+##   place is a fix this tree will overwrite. It also reports whether each
+##   fleet's member list exists.
 check-sisters:
 	@if [ ! -f "$(BINDIR)/sisters.sh" ]; then echo "NOT DEPLOYED: $(BINDIR)/sisters.sh"; \
 	elif cmp -s scripts/sisters.sh "$(BINDIR)/sisters.sh"; then echo "match: $(BINDIR)/sisters.sh"; \
 	else echo "DIFFERS: $(BINDIR)/sisters.sh"; diff -u "$(BINDIR)/sisters.sh" scripts/sisters.sh | head -40; \
 	     echo "run 'make install-sisters' to deploy this tree, or port the other way first"; fi
+	@for ex in config/fleet/*.conf.example; do \
+	  [ -f "$$ex" ] || continue; \
+	  fleet=$$(basename "$$ex" .conf.example); \
+	  dest="$(FLEET_CONFIG_DIR)/$$fleet.conf"; \
+	  if [ -f "$$dest" ]; then echo "config: $$dest"; \
+	  else echo "NO CONFIG: $$dest (sisters.sh $$fleet stops until it exists; make install-sisters creates it from config/fleet/$$fleet.conf.example)"; fi; \
+	done
 
 ## install-worktree-sister: publish the worktree sister helper onto PATH.
 ##
