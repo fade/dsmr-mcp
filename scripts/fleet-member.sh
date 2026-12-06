@@ -4,6 +4,8 @@
 # Membership acts on a running fleet, run from the leader's terminal.
 #
 #   fleet-member.sh add LEADER REPO [--no-launch] [--dry-run]
+#   fleet-member.sh remove LEADER REPO [--dry-run]
+#   fleet-member.sh retire LEADER REPO [--dry-run]
 #   fleet-member.sh -h | --help
 #
 # add puts one repository in the fleet: her config line, her row in the fleet's
@@ -11,8 +13,13 @@
 # "started, not announced": she is in the fleet when she announces herself on
 # the bus, not when her tab opens.
 #
+# remove parks her watch and comments her config line; the watcher is kept.
+# retire, run after her LEAVE, deletes her config line and map row and reaps
+# what watcher remains. Disenrolling her on the bus roster is an MCP act the
+# leader's skill performs.
+#
 # The config file LEADER.conf is the record of who starts. The sister's
-# repository is written only by the bus tag step, through assign-bus.sh.
+# repository is written only by add's bus tag step, through assign-bus.sh.
 #
 # Exit status: 0 done, 1 an act failed or was refused, 2 usage or config error.
 
@@ -32,9 +39,11 @@ SELF_DIR=${SELF%/*}
 
 usage() {
     cat <<USAGE_EOF
-fleet-member.sh: add one repository to a running fleet.
+fleet-member.sh: add, remove, or retire one repository in a running fleet.
 
   fleet-member.sh add LEADER REPO [--no-launch] [--dry-run]
+  fleet-member.sh remove LEADER REPO [--dry-run]
+  fleet-member.sh retire LEADER REPO [--dry-run]
   fleet-member.sh -h | --help
 
 LEADER names the fleet; its config is LEADER.conf in $FLEET_CONFIG_DIR.
@@ -43,6 +52,17 @@ REPO is a name under $WORKSPACE, an absolute path, or a ~/ path.
   add   put REPO in the config and the fleet's map, set its bus tag, run the
         host check, and start its tab alone. Ends "started, not announced":
         she is up when RESUMED arrives from her.
+
+  remove  comment her config line and mark her watch parked on every bus; the
+          watcher stays. The map row stays, since a disabled member is still a
+          member of record. Succeeds when the fleet's bus reads parked=1, or
+          when no watcher was running. Never reaps and never disenrolls.
+
+  retire  run after her LEAVE: delete her config line and map row and reap
+          whatever watcher remains. Prints the disenroll the leader's skill
+          must do on the bus roster.
+
+  Neither touches her repository or her planning directory.
 
   --no-launch   record her and tag her, but open no tab
   --dry-run     print every step as "would ..." and change nothing
@@ -399,10 +419,170 @@ cmd_add() {
     printf 'started, not announced: %s on bus %s; she is up when RESUMED %s arrives\n' "$name" "$bus" "$name"
 }
 
+# map_remove FILE NAME: delete NAME's row from the Members table. Sets
+# MAP_RESULT to removed or absent.
+map_remove() {
+    local rc=0
+    fc_lock "$1" || return 1
+    _map_remove_locked "$@" || rc=$?
+    fc_unlock
+    return "$rc"
+}
+
+_map_remove_locked() {
+    local file=$1 name=$2 i n drop=' '
+    local -a lines
+    map_scan "$file" || {
+        printf '%s: %s: no table under a "* Members" heading\n' "$PROG" "$file" >&2
+        return 1
+    }
+    for i in "${!MAP_NAMES[@]}"; do
+        [[ ${MAP_NAMES[i]} == "$name" ]] && drop+="${MAP_NAME_LINES[i]} "
+    done
+    if [[ $drop == ' ' ]]; then
+        MAP_RESULT=absent
+        return 0
+    fi
+    mapfile -t lines <"$file"
+    fc_mktmp "$file" || return 1
+    for i in "${!lines[@]}"; do
+        n=$((i + 1))
+        [[ $drop == *" $n "* ]] && continue
+        printf '%s\n' "${lines[i]}"
+    done >"$FC_TMP"
+    fc_replace "$file" "$FC_TMP" _map_validate || return 1
+    MAP_RESULT=removed
+}
+
+# The bus watcher. Its answers, recorded from the real binary, are one line
+# per bus for park and reap ("parked bus=B", "reaped pid=N bus=B signal=S",
+# "none bus=*", "survived ...", "foreign ...") and one line for check-live
+# ("live ... parked=1", "dead ...").
+WATCH=${DSMR_BUS_WATCH:-dsmr-bus-watch}
+
+# resolve_identity: set AGENT and NAMESPACE to the identity her watcher runs
+# under: the DSMR_BUS_AGENT her repository's environment gives (her directory
+# name when it gives none) and her absolute directory.
+AGENT='' NAMESPACE=''
+resolve_identity() {
+    local a=''
+    a=$(direnv exec "$REPO_DIR" printenv DSMR_BUS_AGENT 2>/dev/null) || a=''
+    a=${a%%$'\n'*}
+    [[ -n $a ]] || a=$REPO_NAME
+    AGENT=$a
+    NAMESPACE=$REPO_DIR/
+}
+
+# by_hand VERB: the command that does VERB for her identity by hand.
+by_hand() {
+    printf '%s %s --all-buses --agent %s --namespace %s' "$WATCH" "$1" "$AGENT" "$NAMESPACE"
+}
+
+cmd_remove() {
+    parse_args remove "$@"
+    load_fleet "$M_LEADER"
+    resolve_repo "$M_REPO"
+    local name=$REPO_NAME entry park_out live_out live line rc=0 buses='' none=0
+    entry=$(config_entry)
+    fc_member_state "$FLEET_CONFIG" "$WORKSPACE" "$entry"
+    [[ $FC_STATE == active ]] || fail "$name is not an active member of $M_LEADER (the config says $FC_STATE)"
+    resolve_identity
+
+    if ((M_DRY)); then
+        printf 'would config %s disabled in %s\n' "$name" "$FLEET_CONFIG"
+        printf 'would park %s: %s --all-buses --agent %s --namespace %s\n' "$name" "$WATCH --park" "$AGENT" "$NAMESPACE"
+        printf 'would check %s: %s --check-live --bus %s\n' "$name" "$WATCH" "$FC_BUS"
+        return 0
+    fi
+
+    fc_set_member_state "$FLEET_CONFIG" "$WORKSPACE" "$entry" disabled || exit 1
+    printf 'config %s %s\n' "$name" "$FC_RESULT"
+
+    park_out=$("$WATCH" --park --all-buses --agent "$AGENT" --namespace "$NAMESPACE" 2>&1) || rc=$?
+    while IFS= read -r line; do
+        case $line in
+            "parked bus="*) buses+=${buses:+,}${line#parked bus=} ;;
+            "none bus=*") none=1 ;;
+        esac
+        [[ -z $line ]] || printf 'park %s %s\n' "$name" "$line"
+    done <<<"$park_out"
+    live_out=$("$WATCH" --check-live --bus "$FC_BUS" --agent "$AGENT" --namespace "$NAMESPACE" 2>&1) || true
+    live=${live_out%%$'\n'*}
+    printf 'check %s %s\n' "$name" "$live"
+
+    if [[ $live == "live "* && $live == *" parked=1" ]]; then
+        printf 'removed: %s (config line commented, watch parked on %s)\n' "$name" "${buses:-$FC_BUS}"
+    elif ((none)) && [[ $live == "dead "* && $live != *" parked=1"* ]]; then
+        printf 'removed: %s (config line commented, no watcher was running)\n' "$name"
+    else
+        printf '%s: %s: her config line stays commented, but her watch is not parked: %s\n' "$PROG" "$name" "${live:-no answer from $WATCH}" >&2
+        printf 'Park it by hand, then check for parked=1: %s\n' "$(by_hand --park)" >&2
+        exit 1
+    fi
+}
+
+cmd_retire() {
+    parse_args retire "$@"
+    load_fleet "$M_LEADER"
+    resolve_repo "$M_REPO"
+    local name=$REPO_NAME entry reap_out line bad='' good=0 rc=0 in_map=0 i
+    entry=$(config_entry)
+    fc_member_state "$FLEET_CONFIG" "$WORKSPACE" "$entry"
+    if [[ -n $FC_MAP ]]; then
+        [[ -f $FC_MAP ]] || fail "map file missing: $FC_MAP"
+        map_scan "$FC_MAP" || fail "$FC_MAP: no table under a \"* Members\" heading"
+        for i in "${MAP_NAMES[@]}"; do
+            [[ $i != "$name" ]] || in_map=1
+        done
+    fi
+    if [[ $FC_STATE == absent ]] && ((!in_map)); then
+        fail "$name is not a member of $M_LEADER (in neither $FLEET_CONFIG nor its map); nothing retired"
+    fi
+    resolve_identity
+
+    if ((M_DRY)); then
+        printf 'would config %s absent (now %s) in %s\n' "$name" "$FC_STATE" "$FLEET_CONFIG"
+        printf 'would map %s row removed from %s\n' "$name" "${FC_MAP:-no map}"
+        printf 'would reap %s: %s --all-buses --agent %s --namespace %s\n' "$name" "$WATCH --reap" "$AGENT" "$NAMESPACE"
+        return 0
+    fi
+
+    fc_set_member_state "$FLEET_CONFIG" "$WORKSPACE" "$entry" absent || exit 1
+    printf 'config %s %s\n' "$name" "$FC_RESULT"
+    if [[ -n $FC_MAP ]]; then
+        map_remove "$FC_MAP" "$name" || exit 1
+        if [[ $MAP_RESULT == removed ]]; then
+            printf 'map %s row removed from %s\n' "$name" "$FC_MAP"
+        else
+            printf 'map %s not in %s\n' "$name" "$FC_MAP"
+        fi
+    else
+        printf 'map %s none (the config has no map line)\n' "$name"
+    fi
+
+    reap_out=$("$WATCH" --reap --all-buses --agent "$AGENT" --namespace "$NAMESPACE" 2>&1) || rc=$?
+    while IFS= read -r line; do
+        [[ -n $line ]] || continue
+        printf 'reap %s %s\n' "$name" "$line"
+        case $line in
+            "reaped "*|"none "*) good=1 ;;
+            *) bad=$line ;;
+        esac
+    done <<<"$reap_out"
+    if [[ -n $bad ]] || ((!good || rc != 0)); then
+        printf '%s: %s: her config line and map row are gone, but her watch was not reaped (%s)\n' "$PROG" "$name" "${bad:-${reap_out:-no answer from $WATCH}}" >&2
+        printf 'Find what still runs for her and reap it by hand: %s\n' "$(by_hand --reap)" >&2
+        exit 1
+    fi
+    printf 'retired: %s; disenroll her on bus %s (bus-roster, MCP) and close her tab\n' "$name" "$FC_BUS"
+}
+
 sub=${1-}
 case $sub in
     '') usage_error "name a subcommand" ;;
     -h|--help) usage; exit 0 ;;
     add) shift; cmd_add "$@" ;;
+    remove) shift; cmd_remove "$@" ;;
+    retire) shift; cmd_retire "$@" ;;
     *) usage_error "unknown subcommand: $sub" ;;
 esac

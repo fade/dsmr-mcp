@@ -85,6 +85,60 @@ cat >"$STUBS/preflight" <<'EOF'
 printf '%s\n' "$*" >>"$FMT_LOGS/preflight.argv"
 [[ ! -f $FMT_LOGS/preflight-fails ]]
 EOF
+# The bus watcher stub replays answers recorded from the real binary, in
+# tests/scripts/fixtures/bus-watch-park (see its SOURCE), byte for byte except
+# that the probe's bus name, capture-probe, is replaced by the bus the call
+# names (--bus), else the fleet's bus in $FMT_LOGS/bus. The mode in
+# $FMT_LOGS/watch-mode picks the recorded answers:
+#   running       park.out; check-live-live.out until a park, then
+#                 check-live-parked.out; reap.out
+#   no-watcher    park-no-watcher.out; check-live-dead-parked.out; reap-none.out
+#   reaped-none   as running, but reap-none.out (she reaped her own on LEAVE)
+#   unparkable    park.out, then check-live-live.out whatever came before
+#   unrecognised  as running, but reap prints check-live-live.out, a recorded
+#                 line that no reap answers with
+#   silent        as running, but reap prints nothing and exits 1
+# No capture exists of a reap answering survived or foreign, so none is tested.
+export FMT_FIXTURES=$REPO_ROOT/tests/scripts/fixtures
+cat >"$STUBS/dsmr-bus-watch" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$FMT_LOGS/watch.argv"
+mode=$(cat "$FMT_LOGS/watch-mode" 2>/dev/null || echo running)
+reqbus=$(cat "$FMT_LOGS/bus" 2>/dev/null || echo alpha)
+verb=
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+    case ${args[i]} in
+        --park|--check-live|--reap|--host-status) verb=${args[i]} ;;
+        --bus) reqbus=${args[i + 1]} ;;
+    esac
+done
+emit() { sed "s/capture-probe/$reqbus/g" "$FMT_FIXTURES/bus-watch-park/$1.out"; }
+case $verb in
+    --park)
+        case $mode in
+            no-watcher) emit park-no-watcher ;;
+            *) emit park; : >"$FMT_LOGS/parked" ;;
+        esac
+        ;;
+    --check-live)
+        case $mode in
+            no-watcher) emit check-live-dead-parked; exit 1 ;;
+            unparkable) emit check-live-live ;;
+            *) if [[ -f $FMT_LOGS/parked ]]; then emit check-live-parked; else emit check-live-live; fi ;;
+        esac
+        ;;
+    --reap)
+        case $mode in
+            running) emit reap ;;
+            no-watcher|reaped-none) emit reap-none ;;
+            unrecognised) emit check-live-live ;;
+            silent) exit 1 ;;
+        esac
+        ;;
+    *) exit 2 ;;
+esac
+EOF
 chmod 755 "$STUBS"/*
 export PATH=$STUBS:$PATH
 
@@ -112,12 +166,32 @@ fixture() {
     mkdir -p "$WS" "$CFG" "$FMT_LOGS" "$XDG_STATE_HOME"
     local r
     for r in alpha gamma lambda kappa mu; do mk_sister "$WS/$r"; done
-    cat >"$CFG/alpha.conf" <<'EOF'
-# fleet alpha
-bus alpha
-alpha
-gamma
-#lambda
+    MAP=$G/map.org
+    {
+        printf '# fleet alpha\nbus alpha\nmap %s\nalpha\ngamma\n#lambda\n' "$MAP"
+    } >"$CFG/alpha.conf"
+    # A map shaped like the real one: a Members table, then a table of
+    # repositories that are not members, which also carries =name= cells.
+    cat >"$MAP" <<EOF
+#+title: Constellation
+
+* Members
+
+The fleet's repositories.
+
+| repo     | root         | role   | bus   |
+|----------+--------------+--------+-------|
+| =alpha=  | $WS/alpha  | leader | alpha |
+| =gamma=  | $WS/gamma  | sister | alpha |
+| =lambda= | $WS/lambda | sister | alpha |
+
+* Not members
+
+Repositories with agents that are not in the fleet.
+
+| repo | root | reason |
+|------+------+--------|
+| =mu= | $WS/mu | a dependency fork |
 EOF
 }
 
@@ -126,7 +200,7 @@ EOF
 fm() {
     OUT=$(LISP_WORKSPACE=$WS DSMR_FLEET_CONFIG_DIR=$CFG DSMR_ASSIGN_BUS=$ASSIGN_BUS \
           DSMR_START_SISTERS=$STUBS/launcher DSMR_PREFLIGHT=$STUBS/preflight \
-          DSMR_BRINGUP_LOG_ROOT=$G/bringup bash "$SCRIPT" "$@" 2>&1)
+          DSMR_BUS_WATCH=$STUBS/dsmr-bus-watch DSMR_BRINGUP_LOG_ROOT=$G/bringup bash "$SCRIPT" "$@" 2>&1)
     RC=$?
 }
 
@@ -154,7 +228,7 @@ try "the host check named the fleet directory and her" "$(cat "$FMT_LOGS/preflig
 try "a backup of the config exists" "backups=$(backups alpha.conf)" test "$(backups alpha.conf)" -ge 1
 try "the final line is started, not announced" "$OUT" \
     last_line_is "started, not announced: kappa on bus alpha; she is up when RESUMED kappa arrives"
-try "the report names each step" "$OUT" has "map kappa none"
+try "the report names the map step" "$OUT" has "map kappa added to $MAP"
 try "the report names the bus step" "$OUT" has "bus kappa "
 try "the report names the host check" "$OUT" has "hostcheck kappa ok"
 try "the report names the launch" "$OUT" has "launch kappa ok"
@@ -233,6 +307,141 @@ try "no launcher ran" "$(cat "$FMT_LOGS/launcher.argv" 2>/dev/null)" absent "$FM
 try "no host check ran" "$(cat "$FMT_LOGS/preflight.argv" 2>/dev/null)" absent "$FMT_LOGS/preflight.argv"
 try "every step is a would line" "$OUT" has "would config kappa active"
 try "a dry run writes no backup" "backups=$(backups alpha.conf)" same "$(backups alpha.conf)" 0
+
+# snapshot DIR: everything remove and retire must leave alone in her
+# repository: the tree, the status, the planning listing and sentinel, and the
+# .envrc.
+snapshot() {
+    {
+        git -C "$1" rev-parse 'HEAD^{tree}'
+        git -C "$1" status --porcelain --ignored
+        find "$1/$PLAN" -print | LC_ALL=C sort
+        cat "$1/$PLAN/STATE.md"
+        sha256sum <"$1/.envrc"
+    }
+}
+watch_log() { cat "$FMT_LOGS/watch.argv" 2>/dev/null; }
+
+# ---------------------------------------------------------------------------
+note "remove: park the watch, comment the line, touch nothing else"
+fixture rm-run
+before=$(snapshot "$WS/gamma")
+fm remove alpha gamma
+try "remove exits 0" "rc=$RC out=$OUT" rc_is 0
+try "her config line is commented" "$(cat "$CFG/alpha.conf")" file_has "$CFG/alpha.conf" "#gamma"
+try "no active line remains" "$(cat "$CFG/alpha.conf")" same "$(grep -c -x gamma "$CFG/alpha.conf")" 0
+try "the report shows the recorded park answer" "$OUT" has "park gamma parked bus=alpha"
+try "the park call names her agent and namespace" "$(watch_log)" \
+    file_has "$FMT_LOGS/watch.argv" "--park --all-buses --agent gamma --namespace $WS/gamma/"
+try "the park was checked on the fleet's bus" "$(watch_log)" \
+    file_has "$FMT_LOGS/watch.argv" "--check-live --bus alpha --agent gamma --namespace $WS/gamma/"
+try "remove never reaped" "$(watch_log)" file_lacks "$FMT_LOGS/watch.argv" "--reap"
+try "the report ends removed" "$OUT" \
+    last_line_is "removed: gamma (config line commented, watch parked on alpha)"
+try "her map row stays" "$(cat "$MAP")" file_has "$MAP" "=gamma="
+try "her repository is untouched" "$(snapshot "$WS/gamma")" same "$(snapshot "$WS/gamma")" "$before"
+try "direnv was only asked for her agent" "$(cat "$FMT_LOGS/direnv.log")" \
+    same "$(sort -u "$FMT_LOGS/direnv.log")" "exec $WS/gamma printenv DSMR_BUS_AGENT"
+try "a backup of the config exists" "backups=$(backups alpha.conf)" test "$(backups alpha.conf)" -ge 1
+
+fixture rm-agent
+printf 'gamma-agent\n' >"$FMT_LOGS/agent"
+fm remove alpha gamma
+try "her agent is the one her environment gives" "$(watch_log)" \
+    file_has "$FMT_LOGS/watch.argv" "--park --all-buses --agent gamma-agent --namespace $WS/gamma/"
+
+fixture rm-nowatcher
+printf 'no-watcher\n' >"$FMT_LOGS/watch-mode"
+fm remove alpha gamma
+try "a sister with no watcher is removed" "rc=$RC out=$OUT" rc_is 0
+try "the report says no watcher was running" "$OUT" \
+    last_line_is "removed: gamma (config line commented, no watcher was running)"
+try "her line is commented" "$(cat "$CFG/alpha.conf")" file_has "$CFG/alpha.conf" "#gamma"
+try "the no-watcher case never reaped" "$(watch_log)" file_lacks "$FMT_LOGS/watch.argv" "--reap"
+
+fixture rm-unparked
+printf 'unparkable\n' >"$FMT_LOGS/watch-mode"
+fm remove alpha gamma
+try "a live watcher that is not parked fails" "rc=$RC out=$OUT" rc_nonzero
+try "the failure names the line it read" "$OUT" has "live pid=304738 age_s=0 bus=alpha readers=0"
+try "the failure says how to park by hand" "$OUT" has "--park --all-buses --agent gamma --namespace $WS/gamma/"
+try "her config line stays commented" "$(cat "$CFG/alpha.conf")" file_has "$CFG/alpha.conf" "#gamma"
+try "the failure is not reported as removed" "$OUT" lacks "removed:"
+
+fixture rm-refused
+fm remove alpha lambda
+try "a disabled member is not an active member" "rc=$RC out=$OUT" rc_nonzero
+try "the refusal says so" "$OUT" has "not an active member of alpha"
+try "the watcher was never called" "$(watch_log)" absent "$FMT_LOGS/watch.argv"
+fm remove alpha kappa
+try "a repository outside the fleet is refused" "rc=$RC out=$OUT" rc_nonzero
+
+fixture rm-dry
+config_sha=$(sha "$CFG/alpha.conf")
+fm remove alpha gamma --dry-run
+try "a dry run exits 0" "rc=$RC out=$OUT" rc_is 0
+try "the config is byte-identical" "$(cat "$CFG/alpha.conf")" same "$(sha "$CFG/alpha.conf")" "$config_sha"
+try "the watcher was never called" "$(watch_log)" absent "$FMT_LOGS/watch.argv"
+try "the plan is stated as would lines" "$OUT" has "would park gamma"
+
+# ---------------------------------------------------------------------------
+note "retire: reap, delete the line and the row, touch nothing else"
+fixture rt-run
+before=$(snapshot "$WS/gamma")
+map_before_not_members=$(sed -n '/^\* Not members/,$p' "$MAP")
+fm retire alpha gamma
+try "retire exits 0" "rc=$RC out=$OUT" rc_is 0
+try "her config line is gone" "$(cat "$CFG/alpha.conf")" same "$(grep -c 'gamma' "$CFG/alpha.conf")" 0
+try "her map row is gone" "$(cat "$MAP")" file_lacks "$MAP" "=gamma="
+try "the other members' rows stay" "$(cat "$MAP")" file_has "$MAP" "=lambda="
+try "the table of non-members is untouched" "" \
+    same "$(sed -n '/^\* Not members/,$p' "$MAP")" "$map_before_not_members"
+try "the reap call names her agent and namespace" "$(watch_log)" \
+    file_has "$FMT_LOGS/watch.argv" "--reap --all-buses --agent gamma --namespace $WS/gamma/"
+try "retire never parked" "$(watch_log)" file_lacks "$FMT_LOGS/watch.argv" "--park"
+try "the report names the disenroll" "$OUT" \
+    last_line_is "retired: gamma; disenroll her on bus alpha (bus-roster, MCP) and close her tab"
+try "her repository is untouched" "$(snapshot "$WS/gamma")" same "$(snapshot "$WS/gamma")" "$before"
+try "a backup of the map exists" "backups=$(backups map.org)" test "$(backups map.org)" -ge 1
+
+fixture rt-self-reaped
+printf 'reaped-none\n' >"$FMT_LOGS/watch-mode"
+fm retire alpha gamma
+try "retire succeeds when she reaped her own watcher" "rc=$RC out=$OUT" rc_is 0
+try "the report shows the none answer" "$OUT" has "reap gamma none bus=*"
+
+fixture rt-disabled
+fm retire alpha lambda
+try "a disabled member can be retired" "rc=$RC out=$OUT" rc_is 0
+try "her line is gone" "$(cat "$CFG/alpha.conf")" same "$(grep -c 'lambda' "$CFG/alpha.conf")" 0
+try "her row is gone" "$(cat "$MAP")" file_lacks "$MAP" "=lambda="
+
+fixture rt-unrecognised
+printf 'unrecognised\n' >"$FMT_LOGS/watch-mode"
+fm retire alpha gamma
+try "a reap answer it does not know fails" "rc=$RC out=$OUT" rc_nonzero
+try "the failure says her watch was not reaped" "$OUT" has "her watch was not reaped"
+try "the failure says how to reap by hand" "$OUT" has "--reap --all-buses --agent gamma --namespace $WS/gamma/"
+try "the failure is not reported as retired" "$OUT" lacks "retired:"
+
+fixture rt-silent
+printf 'silent\n' >"$FMT_LOGS/watch-mode"
+fm retire alpha gamma
+try "a watcher that answers nothing fails" "rc=$RC out=$OUT" rc_nonzero
+
+fixture rt-refused
+fm retire alpha kappa
+try "a repository in neither config nor map is refused" "rc=$RC out=$OUT" rc_nonzero
+try "the watcher was never called" "$(watch_log)" absent "$FMT_LOGS/watch.argv"
+
+fixture rt-dry
+config_sha=$(sha "$CFG/alpha.conf")
+map_sha=$(sha "$MAP")
+fm retire alpha gamma --dry-run
+try "a dry run exits 0" "rc=$RC out=$OUT" rc_is 0
+try "the config is byte-identical" "" same "$(sha "$CFG/alpha.conf")" "$config_sha"
+try "the map is byte-identical" "" same "$(sha "$MAP")" "$map_sha"
+try "the watcher was never called" "$(watch_log)" absent "$FMT_LOGS/watch.argv"
 
 printf '\n%d passed, %d failed\n' "$PASSED" "$FAILED"
 [[ $FAILED -eq 0 ]]
