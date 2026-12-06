@@ -207,3 +207,220 @@ fc_read() {
     fi
     return 0
 }
+
+# Writers. Every edit of a config or map file takes the file's lock, keeps a
+# backup under the state directory, validates the new text, and replaces the
+# file with one rename. Nothing edits a file in place.
+
+# Temporary files not yet installed or removed; a caller's EXIT trap removes
+# them.
+FC_TMPS=()
+
+# fc_state_dir: print the directory holding backups and locks.
+fc_state_dir() {
+    printf '%s\n' "${XDG_STATE_HOME:-$HOME/.local/state}/dsmr-mcp/fleet-backups"
+}
+
+# fc_lock FILE: take an exclusive lock for FILE, waiting up to 10 seconds. The
+# lock file sits in the state directory so no file appears beside FILE. Hold
+# one lock at a time; fc_unlock releases it.
+fc_lock() {
+    local dir
+    dir=$(fc_state_dir)
+    mkdir -p -- "$dir" || return 1
+    exec {FC_LOCK_FD}>"$dir/.${1##*/}.lock" || return 1
+    if ! flock -w 10 "$FC_LOCK_FD"; then
+        printf '%s: %s: another edit holds the lock; wait and retry\n' "${FC_PROG:-fleet-config.sh}" "$1" >&2
+        exec {FC_LOCK_FD}>&-
+        return 1
+    fi
+}
+
+# fc_unlock: release the lock fc_lock took.
+fc_unlock() {
+    exec {FC_LOCK_FD}>&-
+}
+
+# fc_backup FILE: copy FILE into the state directory as BASENAME.UTC-STAMP and
+# print the copy's path. A second backup in the same second takes a suffix.
+fc_backup() {
+    local file=$1 dir dest stamp n=0
+    dir=$(fc_state_dir)
+    mkdir -p -- "$dir" || return 1
+    stamp=$(date -u +%Y%m%dT%H%M%SZ)
+    dest=$dir/${file##*/}.$stamp
+    while [[ -e $dest ]]; do
+        n=$((n + 1))
+        dest=$dir/${file##*/}.$stamp.$n
+    done
+    cp -p -- "$file" "$dest" || return 1
+    printf '%s\n' "$dest"
+}
+
+# fc_replace FILE TMP VALIDATOR: with FILE's lock held, check TMP by running
+# VALIDATOR TMP, back FILE up, and rename TMP over FILE. TMP is removed when
+# the check fails. FC_BACKUP names the backup.
+fc_replace() {
+    local file=$1 tmp=$2 validator=$3
+    if ! "$validator" "$tmp"; then
+        printf '%s: %s: the edited text does not parse; the file is unchanged\n' "${FC_PROG:-fleet-config.sh}" "$file" >&2
+        rm -f -- "$tmp"
+        return 1
+    fi
+    if ! FC_BACKUP=$(fc_backup "$file"); then
+        printf '%s: %s: cannot write a backup under %s; the file is unchanged\n' "${FC_PROG:-fleet-config.sh}" "$file" "$(fc_state_dir)" >&2
+        rm -f -- "$tmp"
+        return 1
+    fi
+    chmod --reference="$file" -- "$tmp" 2>/dev/null || chmod 644 -- "$tmp"
+    mv -f -- "$tmp" "$file"
+}
+
+# fc_mktmp FILE: create a temporary file beside FILE and set FC_TMP to its
+# path. Called directly, never in a command substitution, so FC_TMPS records it.
+fc_mktmp() {
+    FC_TMP=$(mktemp "${1%/*}/.${1##*/}.XXXXXX") || return 1
+    FC_TMPS+=("$FC_TMP")
+}
+
+# Workspace the config validator resolves against.
+FC_VALIDATE_WS=
+
+# _fc_validate_config FILE: succeed when fc_read accepts FILE.
+_fc_validate_config() {
+    (fc_read "$1" "$FC_VALIDATE_WS") >/dev/null
+}
+
+# _fc_classify LINE WORKSPACE TARGET: set _FC_KIND to active or disabled and
+# _FC_TOKEN to the member token when LINE names the directory TARGET, else
+# leave _FC_KIND empty.
+_fc_classify() {
+    local raw=${1%$'\r'} ws=$2 target=$3 text line tok kind r
+    local -a fields
+    _FC_KIND=
+    _FC_TOKEN=
+    text=${raw#"${raw%%[![:space:]]*}"}
+    text=${text%"${text##*[![:space:]]}"}
+    if [[ $text =~ ^#([^[:space:]#]+)$ ]]; then
+        tok=${BASH_REMATCH[1]}
+        kind=disabled
+    else
+        line=${raw%%#*}
+        read -ra fields <<<"$line"
+        ((${#fields[@]} == 1)) || return 0
+        tok=${fields[0]}
+        kind=active
+    fi
+    while [[ $tok == */ && $tok != / ]]; do tok=${tok%/}; done
+    r=$(fc_resolve_entry "$tok" "$ws") || return 0
+    [[ $(readlink -m -- "$r") == "$target" ]] || return 0
+    _FC_KIND=$kind
+    _FC_TOKEN=$tok
+}
+
+# fc_member_state FILE WORKSPACE ENTRY: set FC_STATE to active, disabled, or
+# absent, by whether FILE holds a member line, a #NAME line, or neither that
+# resolves to the directory ENTRY names. Reads without the lock.
+fc_member_state() {
+    local file=$1 ws=$2 entry=$3 target line found_disabled=0
+    target=$(fc_resolve_entry "$entry" "$ws") || {
+        printf '%s: %s\n' "${FC_PROG:-fleet-config.sh}" "$target" >&2
+        return 1
+    }
+    target=$(readlink -m -- "$target")
+    FC_STATE=absent
+    while IFS= read -r line || [[ -n $line ]]; do
+        _fc_classify "$line" "$ws" "$target"
+        if [[ $_FC_KIND == active ]]; then
+            FC_STATE=active
+            return 0
+        fi
+        [[ $_FC_KIND == disabled ]] && found_disabled=1
+    done <"$file"
+    if ((found_disabled)); then FC_STATE=disabled; fi
+    return 0
+}
+
+# fc_set_member_state FILE WORKSPACE ENTRY STATE: make FILE say STATE (active,
+# disabled, or absent) about the member ENTRY names. A disabled line becomes
+# an active one and back with its own token; an absent member is appended as
+# ENTRY. Sets FC_RESULT to STATE, or to "already STATE" when the file needed
+# no change and was not touched. Disabling a directory the file does not name
+# fails.
+fc_set_member_state() {
+    local file=$1 ws=$2 entry=$3 state=$4 target tmp rc=0
+    case $state in
+        active|disabled|absent) ;;
+        *) printf '%s: not a member state: %s\n' "${FC_PROG:-fleet-config.sh}" "$state" >&2; return 2 ;;
+    esac
+    target=$(fc_resolve_entry "$entry" "$ws") || {
+        printf '%s: %s\n' "${FC_PROG:-fleet-config.sh}" "$target" >&2
+        return 1
+    }
+    target=$(readlink -m -- "$target")
+    FC_VALIDATE_WS=$ws
+    fc_lock "$file" || return 1
+    _fc_set_member_locked "$file" "$ws" "$entry" "$state" "$target" || rc=$?
+    fc_unlock
+    return "$rc"
+}
+
+# _fc_set_member_locked FILE WORKSPACE ENTRY STATE TARGET: the edit, with the
+# lock held.
+_fc_set_member_locked() {
+    local file=$1 ws=$2 entry=$3 state=$4 target=$5
+    local line tmp seen_active=0 seen_disabled=0 changed=0
+    local -a lines out
+    mapfile -t lines <"$file"
+    out=()
+    for line in "${lines[@]}"; do
+        _fc_classify "$line" "$ws" "$target"
+        case $_FC_KIND in
+            active)
+                seen_active=1
+                case $state in
+                    disabled) out+=("#$_FC_TOKEN"); changed=1 ;;
+                    absent) changed=1 ;;
+                    *) out+=("$line") ;;
+                esac
+                ;;
+            disabled)
+                seen_disabled=1
+                case $state in
+                    active) out+=("$_FC_TOKEN"); changed=1 ;;
+                    absent) changed=1 ;;
+                    *) out+=("$line") ;;
+                esac
+                ;;
+            *) out+=("$line") ;;
+        esac
+    done
+    case $state in
+        active)
+            if ((seen_active)); then
+                changed=0
+            elif ((!seen_disabled)); then
+                out+=("$entry")
+                changed=1
+            fi
+            ;;
+        disabled)
+            if ((!seen_active)); then
+                if ((!seen_disabled)); then
+                    printf '%s: %s: no line names %s\n' "${FC_PROG:-fleet-config.sh}" "$file" "$entry" >&2
+                    return 1
+                fi
+                changed=0
+            fi
+            ;;
+    esac
+    if ((!changed)); then
+        FC_RESULT="already $state"
+        return 0
+    fi
+    fc_mktmp "$file" || return 1
+    tmp=$FC_TMP
+    if ((${#out[@]} > 0)); then printf '%s\n' "${out[@]}" >"$tmp"; else : >"$tmp"; fi
+    fc_replace "$file" "$tmp" _fc_validate_config || return 1
+    FC_RESULT=$state
+}

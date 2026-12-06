@@ -46,7 +46,7 @@ WORKER_CORE_IMAGE ?= $(WORKER_CORE)
 
 .PHONY: bridge bus-watch bus-host bus-sources bus-binaries install-bus-watch install-bus-host install-host-unit check-host-unit test test-integration core core-server core-verify core-worker core-verify-worker core-sources test-core test-warm \
         install-skills check-skills install-agents check-agents install-harness check-harness install-sisters check-sisters \
-        preflight check-preflight self-test-preflight check-release install-hooks check-hooks test-hooks test-restart-session install-restart-session check-restart-session test-sister-stall-check test-sisters-fleet-members test-routing-probe test-memory-store-path \
+        preflight check-preflight self-test-preflight check-release install-hooks check-hooks test-hooks test-restart-session install-restart-session check-restart-session test-sister-stall-check test-sisters-fleet-members test-fleet-member test-routing-probe test-memory-store-path \
         deploy rollback register test-leaf qlot-lock test-build \
         test-worktree-sister install-worktree-sister check-worktree-sister test-lisp-edit-guard test-notification-filter \
         install-worktree-permissions check-worktree-permissions
@@ -530,6 +530,15 @@ test-sister-stall-check:
 ##   never reads the operator's configuration.
 test-sisters-fleet-members:
 	@bash tests/scripts/sisters-fleet-members-test.sh
+
+## test-fleet-member: check fleet-member.sh adds, removes, retires, lists and checks members in scratch fleets.
+##
+##   Runs the real bus tag script against scratch repositories with a scratch
+##   config and map. direnv, the launcher, the host check, and the bus watcher
+##   are stubs; the watcher stub replays the recorded park cycle. Nothing
+##   reaches kitty, a session, a bus, or the operator's configuration.
+test-fleet-member:
+	@$(TEST_UNSET_DSMR) bash tests/scripts/fleet-member-test.sh
 
 ## test-routing-probe: check the routing probe readers against recorded sessions.
 ##
