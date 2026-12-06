@@ -8,11 +8,16 @@
 ;;;; upstream, so writing it is safe even in a repository somebody else owns,
 ;;;; and it is the reason nothing here ever writes a tracked file.
 ;;;;
-;;;; The pattern set of record is the git template's own exclude file, read at
-;;;; run time. Copying that list into Lisp would create a second definition that
-;;;; drifts the moment a pattern is added to the template, which is precisely
-;;;; the failure this module exists to find: git seeds the template into a
-;;;; repository once, at creation, and nothing re-syncs an existing one.
+;;;; The pattern set of record is read at run time, never copied into Lisp: a
+;;;; copy here would be a second definition that drifts the moment a pattern is
+;;;; added at the source, which is precisely the failure this module exists to
+;;;; find. git seeds a repository's exclude once, at creation, and nothing
+;;;; re-syncs an existing one.
+;;;;
+;;;; The source is a record file when DSMR_EXCLUDE_RECORD names one: only the
+;;;; sections under the header prefixes in DSMR_EXCLUDE_RECORD_SECTIONS are
+;;;; read, so the record's own project-local entries are never copied.
+;;;; Otherwise the source is the git template's exclude file.
 ;;;;
 ;;;; The shape mirrors src/install/hooks.lisp function for function: an
 ;;;; idempotency predicate checked before acting, a pure transform that never
@@ -38,6 +43,8 @@
            #:exclude-template-missing-error
            #:exclude-template-missing-path
            #:template-exclude-patterns
+           #:exclude-record-configuration
+           #:record-exclude-patterns
            #:parse-exclude-patterns
            #:repo-exclude-path
            #:missing-exclude-patterns
@@ -111,16 +118,77 @@ patterns are different measurements and only this one answers the question."
                     (char= (char trimmed 0) #\#))
           (push trimmed patterns))))))
 
-(defun template-exclude-patterns ()
-  "Return the patterns the template declares, in template order.
+(defun exclude-record-configuration ()
+  "Return the exclude record path and its section header prefixes, as two values.
 
-Signals EXCLUDE-TEMPLATE-MISSING-ERROR when the template is absent, rather than
-answering with an empty set. An empty set read as an answer would make every
-repository look compliant."
-  (let ((path (exclude-template-path)))
-    (unless (probe-file path)
-      (error 'exclude-template-missing-error :path path))
-    (parse-exclude-patterns (uiop:read-file-string path))))
+The path is DSMR_EXCLUDE_RECORD as a pathname, or NIL when that is unset or
+empty. The prefixes are DSMR_EXCLUDE_RECORD_SECTIONS split on #\\|, each
+trimmed, with empty ones dropped. Both are read on every call."
+  (let ((path (uiop:getenv "DSMR_EXCLUDE_RECORD"))
+        (sections (uiop:getenv "DSMR_EXCLUDE_RECORD_SECTIONS")))
+    (values (when (and (stringp path) (string/= path ""))
+              (pathname path))
+            (remove "" (mapcar #'%trim (uiop:split-string (or sections "")
+                                                          :separator '(#\|)))
+                    :test #'string=))))
+
+(defun %comment-line-p (trimmed)
+  "Return true when the trimmed line TRIMMED is a comment line."
+  (and (plusp (length trimmed))
+       (char= (char trimmed 0) #\#)))
+
+(defun %header-matches-p (prefix trimmed)
+  "Return true when TRIMMED is a comment line whose text, after the #\\# and any
+blanks following it, starts with PREFIX."
+  (and (%comment-line-p trimmed)
+       (let ((text (string-left-trim '(#\Space #\Tab) (subseq trimmed 1))))
+         (and (>= (length text) (length prefix))
+              (string= prefix text :end2 (length prefix))))))
+
+(defun %section-patterns (lines start)
+  "Return the patterns on LINES after index START, up to the next comment line."
+  (parse-exclude-patterns
+   (format nil "~{~A~%~}"
+           (loop for line in (nthcdr (1+ start) lines)
+                 until (%comment-line-p (%trim line))
+                 collect line))))
+
+(defun record-exclude-patterns (path sections)
+  "Return the patterns under the SECTIONS headers of the record file at PATH, in
+file order.
+
+SECTIONS is a list of header prefixes. A header is a comment line whose text,
+after the #\\# and any blanks, starts with a prefix. A section holds the pattern
+lines after its header up to the next comment line of any kind, so an entry
+under any other header is never returned."
+  (let* ((lines (uiop:split-string (uiop:read-file-string path :external-format :utf-8)
+                                   :separator '(#\Newline)))
+         (starts (sort (remove-duplicates
+                        (loop for prefix in sections
+                              nconc (loop for line in lines
+                                          for index from 0
+                                          when (%header-matches-p prefix (%trim line))
+                                            collect index)))
+                       #'<)))
+    (loop for start in starts
+          nconc (%section-patterns lines start))))
+
+(defun template-exclude-patterns ()
+  "Return the pattern set every exclude write uses, in source order.
+
+With DSMR_EXCLUDE_RECORD set, return RECORD-EXCLUDE-PATTERNS of that record for
+the prefixes in DSMR_EXCLUDE_RECORD_SECTIONS. Otherwise return the patterns of
+the template EXCLUDE-TEMPLATE-PATH names.
+
+Signals EXCLUDE-TEMPLATE-MISSING-ERROR when the template is the source and is
+absent: an empty set would report every repository compliant."
+  (multiple-value-bind (record sections) (exclude-record-configuration)
+    (if record
+        (record-exclude-patterns record sections)
+        (let ((path (exclude-template-path)))
+          (unless (probe-file path)
+            (error 'exclude-template-missing-error :path path))
+          (parse-exclude-patterns (uiop:read-file-string path))))))
 
 (defun repo-exclude-path (root)
   "Return the local exclude file of the repository at ROOT.
