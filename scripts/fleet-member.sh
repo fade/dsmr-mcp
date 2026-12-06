@@ -6,6 +6,8 @@
 #   fleet-member.sh add LEADER REPO [--no-launch] [--dry-run]
 #   fleet-member.sh remove LEADER REPO [--dry-run]
 #   fleet-member.sh retire LEADER REPO [--dry-run]
+#   fleet-member.sh list LEADER
+#   fleet-member.sh check LEADER
 #   fleet-member.sh -h | --help
 #
 # add puts one repository in the fleet: her config line, her row in the fleet's
@@ -21,7 +23,8 @@
 # The config file LEADER.conf is the record of who starts. The sister's
 # repository is written only by add's bus tag step, through assign-bus.sh.
 #
-# Exit status: 0 done, 1 an act failed or was refused, 2 usage or config error.
+# Exit status: 0 done, 1 an act failed or was refused (check: drift found),
+# 2 usage or config error.
 
 set -euo pipefail
 
@@ -44,6 +47,8 @@ fleet-member.sh: add, remove, or retire one repository in a running fleet.
   fleet-member.sh add LEADER REPO [--no-launch] [--dry-run]
   fleet-member.sh remove LEADER REPO [--dry-run]
   fleet-member.sh retire LEADER REPO [--dry-run]
+  fleet-member.sh list LEADER
+  fleet-member.sh check LEADER
   fleet-member.sh -h | --help
 
 LEADER names the fleet; its config is LEADER.conf in $FLEET_CONFIG_DIR.
@@ -63,6 +68,15 @@ REPO is a name under $WORKSPACE, an absolute path, or a ~/ path.
           must do on the bus roster.
 
   Neither touches her repository or her planning directory.
+
+  list    the fleet's settings, then each member with its state (active,
+          disabled, scanned, excluded) and path.
+
+  check   compare the config, the map's Members table, and the host's
+          registrations on the fleet's bus. Prints only-config, only-map,
+          unlisted-registration, unreadable-map-row (a Members row whose repo
+          cell lacks =name= markup), and the note not-registered. Exits 1 on
+          any line but the note.
 
   --no-launch   record her and tag her, but open no tab
   --dry-run     print every step as "would ..." and change nothing
@@ -109,11 +123,15 @@ source "$fc_lib"
 # parse_args SUBCOMMAND ARGS...: set M_LEADER, M_REPO, M_LAUNCH, M_DRY.
 M_LEADER='' M_REPO='' M_LAUNCH=1 M_DRY=0
 parse_args() {
-    local sub=$1 pos=0
+    local sub=$1 pos=0 need=2
     shift
+    case $sub in list|check) need=1 ;; esac
     while (($#)); do
         case $1 in
-            --dry-run) M_DRY=1 ;;
+            --dry-run)
+                ((need == 2)) || usage_error "--dry-run belongs to add, remove, and retire"
+                M_DRY=1
+                ;;
             --no-launch)
                 [[ $sub == add ]] || usage_error "--no-launch belongs to add"
                 M_LAUNCH=0
@@ -135,7 +153,8 @@ parse_args() {
     if [[ ! $M_LEADER =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
         usage_error "not a fleet name: $M_LEADER"
     fi
-    ((pos >= 2)) || usage_error "$sub needs a repository"
+    ((pos >= need)) || usage_error "$sub needs a repository"
+    ((pos <= need)) || usage_error "$sub takes only a fleet name"
 }
 
 # load_fleet LEADER: read the fleet's config into the FC_ results.
@@ -577,6 +596,148 @@ cmd_retire() {
     printf 'retired: %s; disenroll her on bus %s (bus-roster, MCP) and close her tab\n' "$name" "$FC_BUS"
 }
 
+# collect_members: from the loaded config, set MEM_NAMES (names in the order
+# config entries, disabled entries, scanned repositories), MEM_STATE (active,
+# disabled, or scanned), MEM_PATH, and EXCL_NAMES and EXCL_PATH for the
+# repositories of a scan that are excluded.
+MEM_NAMES=() EXCL_NAMES=()
+declare -A MEM_STATE=() MEM_PATH=() EXCL_PATH=()
+collect_members() {
+    local i r d name x
+    local -A excluded=()
+    MEM_NAMES=()
+    EXCL_NAMES=()
+    MEM_STATE=()
+    MEM_PATH=()
+    EXCL_PATH=()
+    for x in "${FC_EXCLUDES[@]}"; do excluded[$x]=1; done
+    for i in "${!FC_ENTRIES[@]}"; do
+        r=$(fc_resolve_entry "${FC_ENTRIES[i]}" "$WORKSPACE") || {
+            printf '%s: %s:%s: %s\n' "$PROG" "$FLEET_CONFIG" "${FC_ENTRY_LINES[i]}" "$r" >&2
+            exit 2
+        }
+        r=$(readlink -m -- "$r")
+        name=${r##*/}
+        MEM_NAMES+=("$name")
+        MEM_STATE[$name]=active
+        MEM_PATH[$name]=$r
+    done
+    for i in "${!FC_DISABLED[@]}"; do
+        r=$(fc_resolve_entry "${FC_DISABLED[i]}" "$WORKSPACE") || {
+            printf '%s: %s:%s: %s\n' "$PROG" "$FLEET_CONFIG" "${FC_DISABLED_LINES[i]}" "$r" >&2
+            exit 2
+        }
+        r=$(readlink -m -- "$r")
+        name=${r##*/}
+        [[ -z ${MEM_STATE[$name]-} ]] || continue
+        MEM_NAMES+=("$name")
+        MEM_STATE[$name]=disabled
+        MEM_PATH[$name]=$r
+    done
+    if ((FC_SCAN)) && [[ -d $FC_DIR ]]; then
+        for d in "$FC_DIR"/*/; do
+            d=${d%/}
+            is_sister_dir "$d" || continue
+            name=${d##*/}
+            if [[ -n ${excluded[$name]-} ]]; then
+                EXCL_NAMES+=("$name")
+                EXCL_PATH[$name]=$d
+            elif [[ -z ${MEM_STATE[$name]-} ]]; then
+                MEM_NAMES+=("$name")
+                MEM_STATE[$name]=scanned
+                MEM_PATH[$name]=$d
+            fi
+        done
+    fi
+}
+
+cmd_list() {
+    parse_args list "$@"
+    load_fleet "$M_LEADER"
+    collect_members
+    local n
+    printf 'fleet %s from %s\n' "$M_LEADER" "$FLEET_CONFIG"
+    printf 'dir %s\n' "$FC_DIR"
+    printf 'scan %s\n' "$( ((FC_SCAN)) && echo yes || echo no )"
+    for n in "${FC_EXCLUDES[@]}"; do printf 'exclude %s\n' "$n"; done
+    printf 'stagger %s\n' "${FC_STAGGER:-default}"
+    printf 'bus %s\n' "$FC_BUS"
+    printf 'map %s\n' "${FC_MAP:-none}"
+    for n in "${MEM_NAMES[@]}"; do
+        printf '%-9s %-24s %s\n' "${MEM_STATE[$n]}" "$n" "${MEM_PATH[$n]}"
+    done
+    for n in "${EXCL_NAMES[@]}"; do
+        printf '%-9s %-24s %s\n' excluded "$n" "${EXCL_PATH[$n]}"
+    done
+}
+
+# cmd_check: compare the repositories named by the config, by the map's
+# Members table, and by the host's registrations on the fleet's bus. Exit 1
+# when they disagree or a map row cannot be read; not-registered is a note.
+cmd_check() {
+    parse_args check "$@"
+    load_fleet "$M_LEADER"
+    collect_members
+    local n line id bus ns host_out compared=0 drift=0 have_map=0 row
+    local -A in_map=() registered=()
+    local -a lines_out=()
+
+    if [[ -n $FC_MAP ]]; then
+        [[ -f $FC_MAP ]] || { printf '%s: map file missing: %s\n' "$PROG" "$FC_MAP" >&2; exit 2; }
+        map_scan "$FC_MAP" || { printf '%s: %s: no table under a "* Members" heading\n' "$PROG" "$FC_MAP" >&2; exit 2; }
+        have_map=1
+        for n in "${MAP_NAMES[@]}"; do in_map[$n]=1; done
+    else
+        printf 'note: %s has no map line; comparing the config with the host only\n' "$FLEET_CONFIG"
+    fi
+
+    host_out=$("$WATCH" --host-status 2>/dev/null) || true
+    if [[ $host_out != *"service "* ]]; then
+        printf 'note: no host status from %s; registrations not compared\n' "$WATCH"
+    elif [[ $host_out == *"state=not-installed"* ]]; then
+        printf 'note: the host service is not installed; registrations not compared\n'
+    else
+        compared=1
+        while IFS= read -r line; do
+            if [[ $line =~ ^registration[[:space:]]+id=([^[:space:]]+)[[:space:]]+bus=([^[:space:]]+) ]]; then
+                id=${BASH_REMATCH[1]}
+                bus=${BASH_REMATCH[2]}
+                [[ $bus == "$FC_BUS" ]] || continue
+                ns=${id%/*}
+                registered[${ns##*/}]=1
+            fi
+        done <<<"$host_out"
+    fi
+
+    if ((have_map)); then
+        for n in "${MEM_NAMES[@]}"; do
+            [[ -n ${in_map[$n]-} ]] || lines_out+=("only-config $n")
+        done
+        for n in "${MAP_NAMES[@]}"; do
+            [[ -n ${MEM_STATE[$n]-} ]] || lines_out+=("only-map $n")
+        done
+    fi
+    if ((compared)); then
+        for n in "${!registered[@]}"; do
+            [[ -z ${MEM_STATE[$n]-} && -z ${in_map[$n]-} ]] && lines_out+=("unlisted-registration $n")
+        done
+    fi
+    for row in "${MAP_BAD[@]}"; do lines_out+=("unreadable-map-row $row"); done
+    if ((${#lines_out[@]} > 0)); then
+        drift=1
+        printf '%s\n' "${lines_out[@]}" | LC_ALL=C sort -u
+    fi
+    if ((compared)); then
+        for n in "${MEM_NAMES[@]}"; do
+            [[ ${MEM_STATE[$n]} == active && -z ${registered[$n]-} ]] && printf 'not-registered %s\n' "$n"
+        done
+    fi
+    if ((!drift)); then
+        printf 'ok: no drift in fleet %s\n' "$M_LEADER"
+    fi
+    return "$drift"
+}
+
 sub=${1-}
 case $sub in
     '') usage_error "name a subcommand" ;;
@@ -584,5 +745,7 @@ case $sub in
     add) shift; cmd_add "$@" ;;
     remove) shift; cmd_remove "$@" ;;
     retire) shift; cmd_retire "$@" ;;
+    list) shift; cmd_list "$@" ;;
+    check) shift; cmd_check "$@" ;;
     *) usage_error "unknown subcommand: $sub" ;;
 esac

@@ -98,7 +98,8 @@ EOF
 #   unrecognised  as running, but reap prints check-live-live.out, a recorded
 #                 line that no reap answers with
 #   silent        as running, but reap prints nothing and exits 1
-# No capture exists of a reap answering survived or foreign, so none is tested.
+# --host-status prints host-status/live.out, or not-installed.out when
+# $FMT_LOGS/host-not-installed exists. No capture exists of a reap answering survived or foreign, so none is tested.
 export FMT_FIXTURES=$REPO_ROOT/tests/scripts/fixtures
 cat >"$STUBS/dsmr-bus-watch" <<'EOF'
 #!/usr/bin/env bash
@@ -135,6 +136,13 @@ case $verb in
             unrecognised) emit check-live-live ;;
             silent) exit 1 ;;
         esac
+        ;;
+    --host-status)
+        if [[ -f $FMT_LOGS/host-not-installed ]]; then
+            cat "$FMT_FIXTURES/host-status/not-installed.out"
+        else
+            cat "$FMT_FIXTURES/host-status/live.out"
+        fi
         ;;
     *) exit 2 ;;
 esac
@@ -442,6 +450,137 @@ try "a dry run exits 0" "rc=$RC out=$OUT" rc_is 0
 try "the config is byte-identical" "" same "$(sha "$CFG/alpha.conf")" "$config_sha"
 try "the map is byte-identical" "" same "$(sha "$MAP")" "$map_sha"
 try "the watcher was never called" "$(watch_log)" absent "$FMT_LOGS/watch.argv"
+
+# ---------------------------------------------------------------------------
+# check and list run against the recorded host status (host-status/live.out).
+# Its neutral names are the repositories here. On its bus alpha it registers
+# alpha, gamma, delta, epsilon, zeta, eta, theta, and iota; alpha is also
+# registered on the bus beta.
+REGISTERED="alpha gamma delta epsilon zeta eta theta iota"
+
+# check_fixture NAME CONFIG_MEMBERS MAP_MEMBERS [EXTRA_MAP_ROW]: a fleet alpha
+# whose config and map hold the named members (space separated), with a table
+# of non-members after the Members table. Sets G, WS, CFG, MAP, FMT_LOGS.
+check_fixture() {
+    local name=$1 cfg_members=$2 map_members=$3 extra=${4-} m
+    G=$WORK/$name
+    WS=$G/ws
+    CFG=$G/config
+    MAP=$G/map.org
+    export FMT_LOGS=$G/logs XDG_STATE_HOME=$G/state
+    mkdir -p "$WS" "$CFG" "$FMT_LOGS" "$XDG_STATE_HOME"
+    for m in $cfg_members $map_members kappa mu; do
+        [[ -d $WS/$m ]] || mk_sister "$WS/$m"
+    done
+    {
+        printf 'bus alpha\nmap %s\n' "$MAP"
+        for m in $cfg_members; do printf '%s\n' "$m"; done
+    } >"$CFG/alpha.conf"
+    {
+        printf '#+title: Constellation\n\n* Members\n\n'
+        printf '| repo | root | role | bus |\n|------+------+------+-----|\n'
+        for m in $map_members; do printf '| =%s= | %s/%s | sister | alpha |\n' "$m" "$WS" "$m"; done
+        [[ -z $extra ]] || printf '%s\n' "$extra"
+        printf '\n* Not members\n\n| repo | root | reason |\n|------+------+--------|\n'
+        printf '| =mu= | %s/mu | a dependency fork |\n| =nu= | %s/nu | retired |\n' "$WS" "$WS"
+    } >"$MAP"
+}
+
+note "check: a clean fleet"
+check_fixture check-clean "$REGISTERED" "$REGISTERED"
+fm check alpha
+try "a clean fleet exits 0" "rc=$RC out=$OUT" rc_is 0
+try "nothing is reported as drift" "$OUT" lacks "only-"
+try "nothing is reported as unlisted" "$OUT" lacks "unlisted-registration"
+try "a non-member in the other table is not reported" "$OUT" lacks "mu"
+try "the registration on another bus is not read as drift" "$OUT" lacks "beta"
+
+note "check: the round trip after add"
+check_fixture check-roundtrip "$REGISTERED" "$REGISTERED"
+not_members_before=$(sed -n '/^\* Not members/,$p' "$MAP")
+fm add alpha kappa
+try "add exits 0" "rc=$RC out=$OUT" rc_is 0
+try "the row is in the Members table, before the next heading" "$(cat "$MAP")" \
+    same "$(sed -n '/^\* Members/,/^\* Not members/p' "$MAP" | grep -c '^| =kappa= |')" 1
+try "the row is marked =name=" "$(cat "$MAP")" file_has "$MAP" "| =kappa= | $WS/kappa | sister | alpha |"
+try "the table of non-members is byte-identical" "" \
+    same "$(sed -n '/^\* Not members/,$p' "$MAP")" "$not_members_before"
+fm check alpha
+try "check reads the new row as a member and exits 0" "rc=$RC out=$OUT" rc_is 0
+try "a member the host does not watch is a note" "$OUT" has "not-registered kappa"
+try "the note is not drift" "$OUT" lacks "only-"
+
+note "check: the planted unmarked row is a control that fires"
+check_fixture check-unmarked "$REGISTERED" "$REGISTERED"
+fm check alpha
+try "the clean map exits 0 first" "rc=$RC out=$OUT" rc_is 0
+check_fixture check-unmarked2 "$REGISTERED" "$REGISTERED" '| kappa | /somewhere | sister | alpha |'
+fm check alpha
+try "a Members row without =name= exits 1" "rc=$RC out=$OUT" rc_is 1
+try "the row is reported" "$OUT" has "unreadable-map-row | kappa | /somewhere | sister | alpha |"
+
+note "check: each way the three surfaces disagree"
+check_fixture check-only-config "$REGISTERED kappa" "$REGISTERED"
+fm check alpha
+try "a config member with no map row exits 1" "rc=$RC out=$OUT" rc_is 1
+try "it is only-config" "$OUT" has "only-config kappa"
+check_fixture check-only-map "$REGISTERED" "$REGISTERED kappa"
+fm check alpha
+try "a map row with no config line exits 1" "rc=$RC out=$OUT" rc_is 1
+try "it is only-map" "$OUT" has "only-map kappa"
+try "the non-members table is never only-map" "$OUT" lacks "only-map nu"
+check_fixture check-unlisted "alpha gamma" "alpha gamma"
+fm check alpha
+try "a registration in neither config nor map exits 1" "rc=$RC out=$OUT" rc_is 1
+try "it is unlisted-registration" "$OUT" has "unlisted-registration iota"
+try "every unlisted registration on the bus is named" "$OUT" has "unlisted-registration zeta"
+try "a registration on another bus is never unlisted" "$OUT" lacks "unlisted-registration beta"
+
+note "check: a name with an underscore, and another fleet's bus"
+check_fixture check-underscore "$REGISTERED sys_one" "$REGISTERED sys_one"
+fm check alpha
+try "an underscore name is read from the map" "rc=$RC out=$OUT" rc_is 0
+try "it is a member the host does not watch" "$OUT" has "not-registered sys_one"
+check_fixture check-other-bus "alpha" "alpha"
+printf 'bus beta\nmap %s\nalpha\n' "$MAP" >"$CFG/alpha.conf"
+fm check alpha
+try "only registrations on the fleet's own bus count" "rc=$RC out=$OUT" rc_is 0
+try "the registrations on another bus are not unlisted" "$OUT" lacks "unlisted-registration"
+
+note "check: no map, and no host service"
+check_fixture check-nomap "$REGISTERED" "$REGISTERED"
+{
+    printf 'bus alpha\n'
+    for m in $REGISTERED; do printf '%s\n' "$m"; done
+} >"$CFG/alpha.conf"
+fm check alpha
+try "a config with no map line is compared with the host" "rc=$RC out=$OUT" rc_is 0
+try "the missing map line is said" "$OUT" has "has no map line"
+check_fixture check-nohost "$REGISTERED" "$REGISTERED"
+: >"$FMT_LOGS/host-not-installed"
+fm check alpha
+try "no host service is a note, not drift" "rc=$RC out=$OUT" rc_is 0
+try "the note says registrations were not compared" "$OUT" has "registrations not compared"
+
+note "check: a map with no Members table is an error"
+check_fixture check-badmap "$REGISTERED" "$REGISTERED"
+printf '* Elsewhere\n\n| =alpha= |\n' >"$MAP"
+fm check alpha
+try "check exits 2" "rc=$RC out=$OUT" rc_is 2
+try "the map file is named" "$OUT" has "$MAP"
+fm add alpha kappa
+try "add refuses it and names the file" "rc=$RC out=$OUT" rc_nonzero
+try "add wrote nothing to the config first" "$(cat "$CFG/alpha.conf")" file_lacks "$CFG/alpha.conf" "kappa"
+
+note "list: settings and members"
+fixture list-run
+fm list alpha
+try "list exits 0" "rc=$RC out=$OUT" rc_is 0
+try "the settings are shown" "$OUT" has "bus alpha"
+try "an active member is shown with its path" "$OUT" has "gamma                    $WS/gamma"
+try "a disabled member is shown" "$OUT" has "disabled  lambda"
+fm list alpha extra
+try "list takes only a fleet name" "rc=$RC" rc_is 2
 
 printf '\n%d passed, %d failed\n' "$PASSED" "$FAILED"
 [[ $FAILED -eq 0 ]]

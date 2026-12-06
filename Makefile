@@ -49,7 +49,7 @@ WORKER_CORE_IMAGE ?= $(WORKER_CORE)
         preflight check-preflight self-test-preflight check-release install-hooks check-hooks test-hooks test-restart-session install-restart-session check-restart-session test-sister-stall-check test-sisters-fleet-members test-fleet-member test-routing-probe test-memory-store-path \
         deploy rollback register test-leaf qlot-lock test-build \
         test-worktree-sister install-worktree-sister check-worktree-sister test-lisp-edit-guard test-notification-filter \
-        install-worktree-permissions check-worktree-permissions
+        install-worktree-permissions check-worktree-permissions install-fleet-member check-fleet-member
 
 PREFIX ?= $(HOME)/.local
 BINDIR ?= $(PREFIX)/bin
@@ -680,6 +680,41 @@ check-worktree-sister:
 	elif cmp -s scripts/worktree-sister.sh "$(BINDIR)/worktree-sister.sh"; then echo "match: $(BINDIR)/worktree-sister.sh"; \
 	else echo "DIFFERS: $(BINDIR)/worktree-sister.sh"; diff -u "$(BINDIR)/worktree-sister.sh" scripts/worktree-sister.sh | head -40; \
 	     echo "run 'make install-worktree-sister' to deploy this tree, or port the other way first"; fi
+
+## install-fleet-member: publish the fleet membership script and its config library onto PATH.
+##
+##   A leader runs fleet-member.sh by name to add, remove, or retire a sister
+##   on a running fleet, so the copy under $(BINDIR) is the one that runs. The
+##   script finds fleet-config.sh under ../lib/dsmr-mcp once installed, so the
+##   library goes to $(LIBDIR), and that lookup assumes BINDIR is
+##   $$(PREFIX)/bin. The leader deploys after review. Install atomically: a
+##   half-written script can leave a fleet's config and map out of step.
+install-fleet-member:
+	@mkdir -p "$(BINDIR)" "$(LIBDIR)"
+	@cp scripts/fleet-config.sh "$(LIBDIR)/.fleet-config.sh.tmp"
+	@chmod 644 "$(LIBDIR)/.fleet-config.sh.tmp"
+	@mv -f "$(LIBDIR)/.fleet-config.sh.tmp" "$(LIBDIR)/fleet-config.sh"
+	@echo "installed $(LIBDIR)/fleet-config.sh"
+	@cp scripts/fleet-member.sh "$(BINDIR)/.fleet-member.sh.tmp"
+	@chmod 755 "$(BINDIR)/.fleet-member.sh.tmp"
+	@mv -f "$(BINDIR)/.fleet-member.sh.tmp" "$(BINDIR)/fleet-member.sh"
+	@echo "installed $(BINDIR)/fleet-member.sh"
+	@command -v fleet-member.sh >/dev/null 2>&1 \
+	  || echo "NOTE: $(BINDIR) is not on this shell's PATH, so 'fleet-member.sh' will not resolve by name"
+
+## check-fleet-member: report whether the deployed script and library match this tree.
+##
+##   Never edits. A tree edited without a deploy is a fix nobody is getting; a
+##   deployed copy edited in place is a fix this tree will overwrite.
+check-fleet-member:
+	@for pair in "scripts/fleet-member.sh:$(BINDIR)/fleet-member.sh" \
+	             "scripts/fleet-config.sh:$(LIBDIR)/fleet-config.sh"; do \
+	  src=$${pair%%:*}; dst=$${pair#*:}; \
+	  if [ ! -f "$$dst" ]; then echo "NOT DEPLOYED: $$dst"; \
+	  elif cmp -s "$$src" "$$dst"; then echo "match: $$dst"; \
+	  else echo "DIFFERS: $$dst"; diff -u "$$dst" "$$src" | head -40; \
+	       echo "run 'make install-fleet-member' to deploy this tree, or port the other way first"; fi; \
+	done
 
 ## install-restart-session: publish the in-place session restart and the sister stall check onto PATH.
 ##
