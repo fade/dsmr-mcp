@@ -736,6 +736,37 @@ try "a fleet name with a slash is refused" "rc=$RC out=$OUT" same "$RC" 1
 try "the refused fleet name leaves the config alone" "" same "$(conf_sum "$G/fleet/testbus.conf")" "$before"
 
 # ---------------------------------------------------------------------------
+note "planning bucket library and install"
+
+# The expected path is fixed text: sha256 of /srv/Fixture_Dir/Some.Repo begins
+# a9e80b8d (printf %s of the path | sha256sum), the name lowercases and
+# replaces the dot.
+got=$(bash -c 'source "$1"; hook_planning_dir /srv/Fixture_Dir/Some.Repo' _ "$REPO_ROOT/scripts/planning-bucket.sh" 2>&1)
+try "the library computes the bucket path for a fixed root" "got=$got" \
+    same "$got" "$XDG_CACHE_HOME/opencode/projects/some-repo_a9e80b8d/planning"
+try "the helper defines no bucket function of its own" "" \
+    test "$(grep -c '^hook_planning_dir()' "$SCRIPT")" -eq 0
+
+# The install target writes only under a scratch directory, and the installed
+# helper finds both libraries through ../lib/dsmr-mcp.
+INST=$WORK/inst
+make -s -C "$REPO_ROOT" install-worktree-sister PREFIX="$INST" BINDIR="$INST/bin" LIBDIR="$INST/lib/dsmr-mcp" >"$WORK/install.out" 2>&1
+try "install-worktree-sister exits 0" "$(cat "$WORK/install.out")" test -x "$INST/bin/worktree-sister.sh"
+for lib in fleet-config.sh planning-bucket.sh; do
+    try "install places $lib under LIBDIR" "$(cat "$WORK/install.out")" test -f "$INST/lib/dsmr-mcp/$lib"
+done
+try "install leaves no temporary file behind" "$(ls -A "$INST/bin" "$INST/lib/dsmr-mcp")" \
+    test -z "$(find "$INST" -name '.*.tmp')"
+got=$(bash "$INST/bin/worktree-sister.sh" --help 2>&1 | head -1)
+try "the installed helper runs and finds its libraries" "got=$got" has "$got" "worktree-sister.sh - give a branch"
+chk=$(make -s -C "$REPO_ROOT" check-worktree-sister BINDIR="$INST/bin" LIBDIR="$INST/lib/dsmr-mcp" 2>&1)
+try "check-worktree-sister reports three matches" "$chk" same "$(grep -c '^match:' <<<"$chk")" 3
+mkdir -p "$WORK/lonely/bin"
+cp "$REPO_ROOT/scripts/worktree-sister.sh" "$WORK/lonely/bin/"
+got=$(bash "$WORK/lonely/bin/worktree-sister.sh" --help 2>&1; echo "rc=$?")
+try "a helper with no libraries stops naming both places" "$got" has "$got" "fleet-config.sh not found at $WORK/lonely/bin/fleet-config.sh or $WORK/lonely/bin/../lib/dsmr-mcp/fleet-config.sh"
+
+# ---------------------------------------------------------------------------
 note "skills: the worker's state directory line finds the registration"
 
 # shellcheck disable=SC2016  # the literal text of the skill line

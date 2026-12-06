@@ -657,14 +657,23 @@ check-sisters:
 	  else echo "NO CONFIG: $$dest (sisters.sh $$fleet stops until it exists; make install-sisters creates it from config/fleet/$$fleet.conf.example)"; fi; \
 	done
 
-## install-worktree-sister: publish the worktree sister helper onto PATH.
+## install-worktree-sister: publish the worktree sister helper and its libraries onto PATH.
 ##
 ##   A leader runs it by name to give a branch its own worktree and sister, so
-##   the copy under $(BINDIR) is the one that runs. The leader deploys it after
-##   review. Install atomically: a half-written helper can leave a worktree
-##   with no registration, which teardown cannot find.
+##   the copy under $(BINDIR) is the one that runs. The helper finds
+##   fleet-config.sh and planning-bucket.sh under ../lib/dsmr-mcp once
+##   installed, so the libraries go to $(LIBDIR) first, and that lookup assumes
+##   BINDIR is $$(PREFIX)/bin. The leader deploys it after review. Install
+##   atomically: a half-written helper can leave a worktree with no
+##   registration, which teardown cannot find.
 install-worktree-sister:
-	@mkdir -p "$(BINDIR)"
+	@mkdir -p "$(BINDIR)" "$(LIBDIR)"
+	@for lib in fleet-config.sh planning-bucket.sh; do \
+	  cp "scripts/$$lib" "$(LIBDIR)/.$$lib.tmp" && \
+	  chmod 644 "$(LIBDIR)/.$$lib.tmp" && \
+	  mv -f "$(LIBDIR)/.$$lib.tmp" "$(LIBDIR)/$$lib" && \
+	  echo "installed $(LIBDIR)/$$lib" || exit 1; \
+	done
 	@cp scripts/worktree-sister.sh "$(BINDIR)/.worktree-sister.sh.tmp"
 	@chmod 755 "$(BINDIR)/.worktree-sister.sh.tmp"
 	@mv -f "$(BINDIR)/.worktree-sister.sh.tmp" "$(BINDIR)/worktree-sister.sh"
@@ -672,14 +681,19 @@ install-worktree-sister:
 	@command -v worktree-sister.sh >/dev/null 2>&1 \
 	  || echo "NOTE: $(BINDIR) is not on this shell's PATH, so 'worktree-sister.sh' will not resolve by name"
 
-## check-worktree-sister: report whether the deployed helper matches this tree.
+## check-worktree-sister: report whether the deployed helper and its libraries match this tree.
 ##
 ##   Never edits. A tree edited without a deploy is a fix nobody is getting.
 check-worktree-sister:
-	@if [ ! -f "$(BINDIR)/worktree-sister.sh" ]; then echo "NOT DEPLOYED: $(BINDIR)/worktree-sister.sh"; \
-	elif cmp -s scripts/worktree-sister.sh "$(BINDIR)/worktree-sister.sh"; then echo "match: $(BINDIR)/worktree-sister.sh"; \
-	else echo "DIFFERS: $(BINDIR)/worktree-sister.sh"; diff -u "$(BINDIR)/worktree-sister.sh" scripts/worktree-sister.sh | head -40; \
-	     echo "run 'make install-worktree-sister' to deploy this tree, or port the other way first"; fi
+	@for pair in "scripts/worktree-sister.sh:$(BINDIR)/worktree-sister.sh" \
+	             "scripts/fleet-config.sh:$(LIBDIR)/fleet-config.sh" \
+	             "scripts/planning-bucket.sh:$(LIBDIR)/planning-bucket.sh"; do \
+	  src=$${pair%%:*}; dst=$${pair#*:}; \
+	  if [ ! -f "$$dst" ]; then echo "NOT DEPLOYED: $$dst"; \
+	  elif cmp -s "$$src" "$$dst"; then echo "match: $$dst"; \
+	  else echo "DIFFERS: $$dst"; diff -u "$$dst" "$$src" | head -40; \
+	       echo "run 'make install-worktree-sister' to deploy this tree, or port the other way first"; fi; \
+	done
 
 ## install-fleet-member: publish the fleet membership script and its config library onto PATH.
 ##
