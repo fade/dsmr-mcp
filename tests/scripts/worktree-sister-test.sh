@@ -108,6 +108,7 @@ fixture() {
     G=$WORK/$1
     mkdir -p "$G/bucket" "$G/scratch" "$G/logs"
     export WST_LOGS=$G/logs
+    export DSMR_FLEET_CONFIG_DIR=$G/fleet
     git init -q --bare "$G/origin.git"
     git clone -q "$G/origin.git" "$G/repo" 2>/dev/null
     printf 'sentinel\n' >"$G/bucket/STATE.md"
@@ -446,6 +447,10 @@ note "teardown"
 # written, watcher dead. Sets WT and SD.
 sister() {
     fixture "td-$1"
+    if [[ -n ${WST_CONF_TEXT:-} ]]; then
+        mkdir -p "$G/fleet"
+        printf '%s\n' "$WST_CONF_TEXT" >"$G/fleet/testbus.conf"
+    fi
     ws create --no-launch --bus testbus "$G/repo" feature/thing
     WT=$G/scratch/repo-thing
     SD=$G/bucket/sisters/repo-integration
@@ -622,6 +627,90 @@ OUT=$(cd "$WT" && DSMR_BUS_WATCH=$STUBS/dsmr-bus-watch bash "$SCRIPT" teardown -
 RC=$?
 try "teardown from inside the worktree is refused" "rc=$RC out=$OUT" same "$RC" 1
 try "teardown from inside the worktree deletes nothing" "$OUT" kept
+
+# ---------------------------------------------------------------------------
+note "fleet config line"
+
+# Prose comment, a disabled member, a directive and a member line: all must
+# survive the edits byte for byte.
+CONF_TEXT=$'# Fixture fleet.\n# Disabled: none\nstagger 1-2\n/fixture/other-member\n#parked-member'
+conf_sum() { sha256sum "$1" 2>/dev/null | cut -c1-64; }
+
+WST_CONF_TEXT=$CONF_TEXT sister withconf
+CONF=$G/fleet/testbus.conf
+try "create adds the worktree path as the last line" "$(cat "$CONF")" \
+    same "$(cat "$CONF")" "$CONF_TEXT"$'\n'"$WT"
+try "the registration records the fleet" "$(cat "$SD/WORKTREE")" same "$(field "$SD/WORKTREE" fleet)" testbus
+ws create --no-launch --bus testbus "$G/repo" feature/thing
+try "a second create of the same name is refused" "rc=$RC out=$OUT" same "$RC" 1
+try "the refused create leaves the config alone" "$(cat "$CONF")" \
+    same "$(cat "$CONF")" "$CONF_TEXT"$'\n'"$WT"
+before=$(conf_sum "$CONF")
+td -n repo-integration
+try "a teardown dry run exits 0" "rc=$RC out=$OUT" same "$RC" 0
+try "a teardown dry run says it would remove the line" "$OUT" has "$OUT" "would remove the member line for $WT"
+try "a teardown dry run leaves the config alone" "" same "$(conf_sum "$CONF")" "$before"
+td repo-integration
+try "teardown exits 0" "rc=$RC out=$OUT" same "$RC" 0
+try "teardown reports the removed line" "$OUT" has "$OUT" "config    $CONF (member line removed)"
+try "teardown leaves every other line and comment byte-identical" "$(cat "$CONF")" \
+    same "$(cat "$CONF")" "$CONF_TEXT"
+
+WST_CONF_TEXT=$CONF_TEXT sister gonealready
+CONF=$G/fleet/testbus.conf
+printf '%s\n' "$CONF_TEXT" >"$CONF"
+td repo-integration
+try "teardown of a config without her line succeeds" "rc=$RC out=$OUT" same "$RC" 0
+try "teardown says the config held no line" "$OUT" has "$OUT" "held no line for $WT"
+try "that config is unchanged" "$(cat "$CONF")" same "$(cat "$CONF")" "$CONF_TEXT"
+
+sister noconf
+try "create without a config creates no config file" "$(ls -A "$G" 2>&1)" test ! -e "$G/fleet"
+td repo-integration
+try "teardown without a config succeeds" "rc=$RC out=$OUT" same "$RC" 0
+try "teardown without a config says nothing was removed" "$OUT" has "$OUT" "nothing to remove"
+try "teardown without a config creates none" "" test ! -e "$G/fleet"
+
+fixture nonote
+ws create --no-launch --bus testbus "$G/repo" feature/thing
+try "create without a config says she is in no launch list" "rc=$RC out=$OUT" \
+    has "$OUT" "she is not in any launch list"
+try "create without a config exits 0" "rc=$RC" same "$RC" 0
+
+# The fleet is a registration field; one made before the field existed names
+# the bus.
+WST_CONF_TEXT=$CONF_TEXT sister oldreg
+grep -v '^fleet:' "$SD/WORKTREE" >"$SD/WORKTREE.new"
+mv -f "$SD/WORKTREE.new" "$SD/WORKTREE"
+td repo-integration
+try "teardown of a registration without a fleet field uses the bus" "rc=$RC out=$OUT" \
+    same "$(cat "$G/fleet/testbus.conf")" "$CONF_TEXT"
+try "teardown of such a registration exits 0" "rc=$RC out=$OUT" same "$RC" 0
+
+fixture otherfleet
+mkdir -p "$G/fleet"
+printf '%s\n' "$CONF_TEXT" >"$G/fleet/testbus.conf"
+printf '%s\n' "$CONF_TEXT" >"$G/fleet/chief.conf"
+ws create --no-launch --bus testbus --fleet chief "$G/repo" feature/thing
+WT=$G/scratch/repo-thing
+try "--fleet names the config that gains the line" "rc=$RC out=$OUT" \
+    same "$(cat "$G/fleet/chief.conf")" "$CONF_TEXT"$'\n'"$WT"
+try "the bus's own config is not touched under --fleet" "" same "$(cat "$G/fleet/testbus.conf")" "$CONF_TEXT"
+try "the registration records the chosen fleet" "" same "$(field "$G/bucket/sisters/repo-integration/WORKTREE" fleet)" chief
+
+fixture dryconf
+mkdir -p "$G/fleet"
+printf '%s\n' "$CONF_TEXT" >"$G/fleet/testbus.conf"
+before=$(conf_sum "$G/fleet/testbus.conf")
+ws create -n --bus testbus "$G/repo" feature/thing
+try "a create dry run exits 0" "rc=$RC out=$OUT" same "$RC" 0
+try "a create dry run says it would add the line" "$OUT" has "$OUT" "would add: $G/scratch/repo-thing as a member line"
+try "a create dry run leaves the config alone" "" same "$(conf_sum "$G/fleet/testbus.conf")" "$before"
+ws create --no-launch --bus 'bad bus' --fleet testbus "$G/repo" feature/thing
+try "a bad bus is still refused" "rc=$RC out=$OUT" same "$RC" 1
+ws create --no-launch --bus testbus --fleet 'a/b' "$G/repo" feature/thing
+try "a fleet name with a slash is refused" "rc=$RC out=$OUT" same "$RC" 1
+try "the refused fleet name leaves the config alone" "" same "$(conf_sum "$G/fleet/testbus.conf")" "$before"
 
 # ---------------------------------------------------------------------------
 note "skills: the worker's state directory line finds the registration"

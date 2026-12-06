@@ -5,8 +5,10 @@
 # create makes a worktree of a main checkout under the scratch root, gives it a
 # private view of the repository's planning bucket, writes an .envrc that gives
 # the session a stable bus identity and a hermetic worker rooted at the
-# worktree, registers the sister in the bucket as sisters/<name>/WORKTREE, and
-# opens a /worker tab for it through the fleet launcher.
+# worktree, registers the sister in the bucket as sisters/<name>/WORKTREE, adds
+# the worktree's path as a member line of her fleet's config when that file
+# exists, and opens a /worker tab for it through the fleet launcher. teardown
+# removes the line again.
 #
 # The view is the directory sisters/<name>/ in the bucket. It holds a relative
 # symlink to every other top-level bucket entry, and her own real PARK*,
@@ -23,6 +25,33 @@ PROGNAME=${0##*/}
 SELF_DIR=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
 SCRATCH_ROOT=${DSMR_SCRATCH_ROOT:-$HOME/SourceCode/lisp-scratch}
 RESERVED=(default cursors watch roster members bus.wal broker.lock submit.ipc pub.ipc . ..)
+WORKSPACE=${LISP_WORKSPACE:-$HOME/SourceCode/lisp}
+WORKSPACE=${WORKSPACE%/}
+FLEET_CONFIG_DIR=${DSMR_FLEET_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/dsmr-mcp/fleet}
+# shellcheck disable=SC2034  # read by the fleet-config.sh functions
+FC_PROG=$PROGNAME
+
+cleanup() {
+    if ((${#FC_TMPS[@]} > 0)); then rm -f -- "${FC_TMPS[@]}"; fi
+}
+trap cleanup EXIT
+
+# Source LIB from beside this script (a checkout) or from ../lib/dsmr-mcp
+# (installed); stop naming both places when neither holds it.
+source_lib() {
+    local lib=$1 cand
+    for cand in "$SELF_DIR/$lib" "$SELF_DIR/../lib/dsmr-mcp/$lib"; do
+        if [[ -r $cand ]]; then
+            # shellcheck source=/dev/null
+            source "$cand"
+            return 0
+        fi
+    done
+    printf '%s: %s not found at %s or %s\n' "$PROGNAME" "$lib" "$SELF_DIR/$lib" "$SELF_DIR/../lib/dsmr-mcp/$lib" >&2
+    printf 'Run make install-worktree-sister to deploy it with this script.\n' >&2
+    exit 3
+}
+source_lib fleet-config.sh
 
 usage() {
     cat <<EOF
@@ -40,6 +69,9 @@ create:
 
       --name N      Sister name and bus identity (default: <repo>-integration)
       --bus B       Bus to join (default: \$DSMR_BUS_SELECTOR; one is required)
+      --fleet F     Fleet whose config, F.conf in \$FLEET_CONFIG_DIR, gets the
+                    worktree's path as a member line (default: the bus). With
+                    no such file, no line is written and none is created.
       --slug S      Worktree directory suffix (default: BRANCH's last component)
       --base REF    Start point for a new BRANCH (default: REPO's HEAD)
       --no-launch   Create and register, but open no tab
@@ -52,6 +84,7 @@ teardown:
   Removes a sister's worktree once she has parked at its HEAD, left the bus, and
   stopped her watcher, and the worktree is clean with every commit on a remote.
   Her records move to sisters-retired/ in the bucket, and the branch is kept.
+  The worktree's member line leaves the fleet config recorded at create.
 
       --repo R      Main checkout holding the registration (default: the
                     repository containing the working directory)
@@ -127,13 +160,14 @@ find_launcher() {
 }
 
 cmd_create() {
-    local name="" bus=${DSMR_BUS_SELECTOR:-} slug="" base="" launch=1 dry=0
+    local name="" bus=${DSMR_BUS_SELECTOR:-} fleet="" slug="" base="" launch=1 dry=0
     local args=()
     while (($#)); do
         case $1 in
-            --name=*|--bus=*|--slug=*|--base=*) set -- "${1%%=*}" "${1#*=}" "${@:2}"; continue ;;
+            --name=*|--bus=*|--fleet=*|--slug=*|--base=*) set -- "${1%%=*}" "${1#*=}" "${@:2}"; continue ;;
             --name)  (($# >= 2)) || usage_error "$1 needs a value"; name=$2; shift 2 ;;
             --bus)   (($# >= 2)) || usage_error "$1 needs a value"; bus=$2; shift 2 ;;
+            --fleet) (($# >= 2)) || usage_error "$1 needs a value"; fleet=$2; shift 2 ;;
             --slug)  (($# >= 2)) || usage_error "$1 needs a value"; slug=$2; shift 2 ;;
             --base)  (($# >= 2)) || usage_error "$1 needs a value"; base=$2; shift 2 ;;
             --no-launch)    launch=0; shift ;;
@@ -175,9 +209,10 @@ cmd_create() {
         slug=${slug//[^A-Za-z0-9._-]/-}
     fi
     [[ -n $bus ]] || refuse "no bus: pass --bus, or set DSMR_BUS_SELECTOR"
+    [[ -n $fleet ]] || fleet=$bus
     local kind word problem
-    for kind in name bus slug; do
-        case $kind in name) word=$name ;; bus) word=$bus ;; slug) word=$slug ;; esac
+    for kind in name bus fleet slug; do
+        case $kind in name) word=$name ;; bus) word=$bus ;; fleet) word=$fleet ;; slug) word=$slug ;; esac
         problem=$(name_problem "$kind" "$word")
         [[ -z $problem ]] || refuse "$problem; choose another with --$kind"
     done
@@ -241,6 +276,7 @@ cmd_create() {
         refuse "direnv will not load $repo/.envrc; run 'direnv allow $repo' after reading it, then run again"
     fi
 
+    local conf=$FLEET_CONFIG_DIR/$fleet.conf
     local launcher="" logdir=""
     if ((launch)); then
         launcher=$(find_launcher) || unsupported "start-sisters.sh not found; set DSMR_START_SISTERS"
@@ -259,6 +295,11 @@ cmd_create() {
         printf 'would ignore .planning and .envrc in the common info/exclude, where not already ignored\n'
         printf 'would write: %s/.envrc (bus %s, agent %s, hermetic)\n' "$dest" "$bus" "$name"
         printf 'would run: direnv allow %s\n' "$dest"
+        if [[ -f $conf ]]; then
+            printf 'would add: %s as a member line of %s\n' "$dest" "$conf"
+        else
+            printf 'would add no member line: %s does not exist\n' "$conf"
+        fi
         if ((launch)); then
             printf 'would run: %s --no-scan --extra %s --no-stagger --permission-mode auto --session-log %s\n' \
                 "$launcher" "$dest" "$logdir"
@@ -283,8 +324,8 @@ cmd_create() {
     # No -p on the last mkdir: a concurrent create for the same name fails here.
     mkdir -p -- "$bucket/sisters" || failed "creating $bucket/sisters"
     mkdir -- "$bucket/sisters/$name" || failed "creating the registration directory"
-    printf 'name: %s\nrepo: %s\nworktree: %s\nbranch: %s\nbus: %s\ncreated: %s\n' \
-        "$name" "$repo" "$dest" "$branch" "$bus" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    printf 'name: %s\nrepo: %s\nworktree: %s\nbranch: %s\nbus: %s\nfleet: %s\ncreated: %s\n' \
+        "$name" "$repo" "$dest" "$branch" "$bus" "$fleet" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
         >"$reg" || failed "writing $reg"
     local entry
     while IFS= read -r -d '' entry; do
@@ -329,6 +370,14 @@ cmd_create() {
 
     direnv allow "$dest" || failed "direnv allow $dest"
 
+    local config_line
+    if [[ -f $conf ]]; then
+        fc_set_member_state "$conf" "$WORKSPACE" "$dest" active || failed "adding the member line to $conf"
+        config_line="config    $conf (member line added)"
+    else
+        config_line="config    no $conf; she is not in any launch list"
+    fi
+
     if ((launch)); then
         mkdir -p -- "$logdir" || failed "creating $logdir"
         (cd -- "$dest" && "$launcher" --no-scan --extra "$dest" --no-stagger \
@@ -336,6 +385,7 @@ cmd_create() {
     fi
 
     printf '\nworktree  %s\nbranch    %s\nbus       %s\nname      %s\n' "$dest" "$branch" "$bus" "$name"
+    printf '%s\n' "$config_line"
     printf '\nShe enrolls herself on bus %s at bring-up.\n' "$bus"
     if ((launch)); then
         printf 'Her tab is titled %s and may wait at the folder-trust question.\n' "${dest##*/}"
@@ -385,13 +435,17 @@ cmd_teardown() {
         done
         refuse "$name is not registered in $bucket; registered: ${registered[*]:-none}"
     fi
-    local repo wt branch bus
+    local repo wt branch bus fleet
     repo=$(field "$reg" repo)
     wt=$(field "$reg" worktree)
     branch=$(field "$reg" branch)
     bus=$(field "$reg" bus)
     [[ -n $repo && -n $wt && -n $branch && -n $bus ]] ||
         refuse "$reg lacks a repo, worktree, branch or bus field; repair it by hand"
+    # Registrations made before --fleet existed name the bus as the fleet.
+    fleet=$(field "$reg" fleet)
+    [[ -n $fleet ]] || fleet=$bus
+    local conf=$FLEET_CONFIG_DIR/$fleet.conf
 
     local leave="send to $name by name, then run teardown again: LEAVE: commit and push $branch, park, bus-leave, reap your watcher"
     local hard=() soft=() advice=() need_leave=0 left_forced=0
@@ -404,7 +458,7 @@ cmd_teardown() {
 
     # Only a directory git lists as a worktree is ever removed.
     local listed=0
-    if git -C "$repo" worktree list --porcelain 2>/dev/null | grep -qxF "worktree $wt"; then
+    if grep -qxF "worktree $wt" < <(git -C "$repo" worktree list --porcelain 2>/dev/null); then
         listed=1
     else
         hard+=("git does not list $wt as a worktree of $repo; nothing is removed, inspect it by hand")
@@ -484,6 +538,11 @@ cmd_teardown() {
     if ((dry)); then
         printf 'would remove the worktree %s (branch %s is kept)\n' "$wt" "$branch"
         printf 'would archive %s to %s\n' "$sdir" "$archive"
+        if [[ -f $conf ]]; then
+            printf 'would remove the member line for %s from %s\n' "$wt" "$conf"
+        else
+            printf 'would change no config: %s does not exist\n' "$conf"
+        fi
         return 0
     fi
 
@@ -520,6 +579,21 @@ cmd_teardown() {
         printf '  bus-roster {"action": "disenroll", "agent": "%s/%s", "bus": "%s"}\n' "$wt" "$name" "$bus"
     fi
     printf 'close the tab titled %s\n' "${wt##*/}"
+
+    # The worktree is gone, so a failed config edit cannot undo it; report the
+    # file and exit non-zero.
+    if [[ ! -f $conf ]]; then
+        printf 'config    no %s; nothing to remove\n' "$conf"
+    elif fc_set_member_state "$conf" "$WORKSPACE" "$wt" absent; then
+        if [[ $FC_RESULT == absent ]]; then
+            printf 'config    %s (member line removed)\n' "$conf"
+        else
+            printf 'config    %s held no line for %s\n' "$conf" "$wt"
+        fi
+    else
+        printf '%s: could not remove the member line for %s from %s; edit it by hand\n' "$PROGNAME" "$wt" "$conf" >&2
+        return 1
+    fi
 }
 
 (($#)) || { usage >&2; exit 2; }
