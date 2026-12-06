@@ -1,0 +1,17 @@
+# Member list for the valis fleet, read by `sisters.sh valis`.
+#
+# The copy that is read is valis.conf in $DSMR_FLEET_CONFIG_DIR if set, else in
+# $XDG_CONFIG_HOME/dsmr-mcp/fleet, else in ~/.config/dsmr-mcp/fleet. Edit that
+# copy. `make install-sisters` creates it from this file only when it is absent.
+#
+# One repository per line: a name under $LISP_WORKSPACE, an absolute path, or a
+# ~/ path. Names are case-sensitive and match the directory on disk. A # starts
+# a comment, so a leading # leaves that repository out of the next bring-up.
+# Blank lines are ignored.
+#
+# This fleet also starts every repository in $LISP_WORKSPACE/DeepSkyV2
+# (meta-bridge excepted), so this file lists only members outside that directory.
+Whistler
+cl-kademlia
+ekphrasis
+clim-clog

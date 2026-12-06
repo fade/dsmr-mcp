@@ -1,0 +1,25 @@
+# Member list for the dsmr-mcp fleet, read by `sisters.sh dsmr-mcp`.
+#
+# The copy that is read is dsmr-mcp.conf in $DSMR_FLEET_CONFIG_DIR if set, else in
+# $XDG_CONFIG_HOME/dsmr-mcp/fleet, else in ~/.config/dsmr-mcp/fleet. Edit that
+# copy. `make install-sisters` creates it from this file only when it is absent.
+#
+# One repository per line: a name under $LISP_WORKSPACE, an absolute path, or a
+# ~/ path. Names are case-sensitive and match the directory on disk. A # starts
+# a comment, so a leading # leaves that repository out of the next bring-up.
+# Blank lines are ignored.
+#
+# This fleet does not scan its directory: only the repositories listed start.
+dsmr-mcp
+rhizome
+fade-rhizome-init
+fade-stumpwm-init
+~/system_scripts
+clink
+boomer
+
+# Disabled:
+#mallet
+#zebra
+#stumpwm-contrib
+#stumpwm
