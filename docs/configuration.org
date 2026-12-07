@@ -155,6 +155,132 @@ values take the default shown.
 | =TEST_CORE_DIR=     | Directory of the test core the integration suite and =test-warm= boot                                    | =.ci-cache/test-core=           | =test-core=, =core=, =test-integration=, =test-warm= |
 | =BUS_DEPS_SETUP=    | A dependency bundle's =setup.lisp= the bus binaries are built against; =make deploy= sets it to the release's own | empty (build from the host's Quicklisp and workspace) | =bus-watch=, =bus-host= |
 
+* Fleet config files
+
+Each fleet has one config file, =LEADER.conf=, named for the fleet's leader. It
+lists the repositories that start with the fleet and holds the fleet's
+settings. =sisters.sh=, =fleet-member.sh= and =worktree-sister.sh= read it
+through =scripts/fleet-config.sh=, which holds the grammar. The file is read as
+data, one line at a time, and never sourced. The membership commands that edit
+it are in [[file:operations.org::*Fleet membership][Fleet membership]].
+
+** Location
+
+The file is =LEADER.conf= in the first of these directories that is set:
+
+1. =$DSMR_FLEET_CONFIG_DIR=;
+2. =$XDG_CONFIG_HOME/dsmr-mcp/fleet=;
+3. =~/.config/dsmr-mcp/fleet=.
+
+=LEADER= starts with a letter or a digit and holds only letters, digits, dots,
+underscores, and hyphens. =make install-sisters= creates each fleet's config
+from =config/fleet/LEADER.conf.example= only when the config is absent, so edit
+the deployed copy. =sisters.sh= with no argument lists the configured fleets.
+
+** Lines
+
+- A line holding one field is a member: a name under =$LISP_WORKSPACE= (default
+  =~/SourceCode/lisp=), an absolute path, or a =~/= path. Trailing slashes are
+  dropped. A name is case-sensitive and matches the directory on disk.
+- A line holding only =#NAME=, with no space after the =#=, is a disabled
+  member. It stays out of the next bring-up and is still a member of record.
+  =fleet-member.sh remove= writes this form, and =fleet-member.sh add= turns it
+  back into a member line.
+- A line holding two fields whose first is a directive key is a setting.
+- A =#= anywhere else starts a comment that runs to the end of the line. Prose
+  comments put a space after the =#=. Blank lines are ignored.
+- Any other line holding more than one field is an error.
+
+An error stops the command before anything starts or changes, with one line
+naming the file and the line number, such as
+=sisters.sh: /home/user/.config/dsmr-mcp/fleet/my-fleet.conf:3: scan takes yes or no: maybe=.
+
+** Directives
+
+| Directive | Value                                                                            | Default                                         | Constraints                                                          |
+|-----------+----------------------------------------------------------------------------------+-------------------------------------------------+----------------------------------------------------------------------|
+| =dir=     | The fleet directory: a name under =$LISP_WORKSPACE=, an absolute path, or a =~/= path | =$LISP_WORKSPACE=                              | At most once                                                         |
+| =scan=    | =yes= or =no=: also start every repository in =dir= that holds =.git= and =.planning= | =no=                                           | At most once; =yes= needs a =dir= line                               |
+| =exclude= | A repository name to leave out of the scan                                       | none                                            | One line per name; needs =scan yes=; no path, no comma, no repeat    |
+| =stagger= | =MIN-MAX=: seconds between session starts, whole numbers, minimum first, such as =3-10= | the launcher's own default                     | At most once                                                         |
+| =bus=     | The fleet's bus, which the membership scripts tag and probe                     | the leader's name: the file name without =.conf= | At most once; letters, digits, dots, underscores, and hyphens, starting with a letter or digit |
+| =map=     | The fleet's map file, an absolute or =~/= path                                   | none                                            | At most once                                                         |
+
+Settings may sit anywhere in the file. A fleet stops before anything starts
+when:
+
+- the leader is neither named in the file nor found by the scan;
+- a member line names a repository the scan already starts, or one an
+  =exclude= line names;
+- two member lines name repositories with the same directory name;
+- a member line names a directory that does not exist or lacks =.git= or
+  =.planning=.
+
+The map is an org file whose first table under a =* Members= heading lists the
+fleet's members, one row each, with the repository name in =name= markup in the
+first cell. =fleet-member.sh add= appends a row there, =retire= deletes it, and
+=check= compares it with the config.
+
+** Example
+
+=my-fleet=, =alpha=, =beta=, =gamma= and =delta= are example names:
+
+#+begin_src conf
+# Config for the example fleet, read by `sisters.sh my-fleet`.
+scan no
+stagger 3-10
+bus my-fleet
+map ~/notes/my-fleet-map.org
+
+my-fleet
+alpha
+~/src/beta
+/srv/repos/gamma
+
+# Disabled:
+#delta
+#+end_src
+
+A fleet whose members share one directory can scan it instead, leaving some out:
+
+#+begin_src conf
+dir projects
+scan yes
+exclude projects-archive
+stagger 3-10
+#+end_src
+
+=config/fleet/*.conf.example= in the checkout carries the shipped examples,
+each with the reasons for its settings in comments.
+
+** A config with no settings
+
+A config that holds member lines only starts the fleet with every default: the
+workspace as its directory, no scan, the launcher's stagger, and the leader's
+name as its bus. When such a config does not name the leader, as for a fleet
+whose leader sits in a scanned directory, the run stops at the leader check.
+The message says the =dir= directive is missing and names the example to copy
+the settings from. For a fleet with a shipped example, =make check-sisters=
+prints a line for each setting the example carries that the deployed config
+lacks:
+
+#+begin_example
+MIGRATE /home/user/.config/dsmr-mcp/fleet/my-fleet.conf: lacks the stagger directive config/fleet/my-fleet.conf.example carries
+#+end_example
+
+Adding the settings is an edit to the deployed config; nothing rewrites it.
+
+** Edits by the membership scripts
+
+=fleet-member.sh= and =worktree-sister.sh= edit a config, and =fleet-member.sh=
+edits a map, under a lock on that file. Each edit keeps a timestamped backup
+under =${XDG_STATE_HOME:-~/.local/state}/dsmr-mcp/fleet-backups=, checks that the
+new text parses, and replaces the file with one rename; text that does not
+parse leaves the file unchanged. A member line is commented out or uncommented
+with its own spelling. =fleet-member.sh add= appends a new member as its name
+when it sits directly under the workspace, else as its absolute path, and
+=worktree-sister.sh create= appends the worktree's absolute path.
+
 * direnv per-project setup
 
 A single global =~/.claude.json= dsmr-mcp entry can carry only one

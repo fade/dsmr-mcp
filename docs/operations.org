@@ -714,6 +714,324 @@ available.
     (=DSMR_LSP_STARTUP_TIMEOUT= bounds how long a spawn waits for the
     server's startup line, default 30 s.)
 
+* Fleet membership
+
+A fleet is one leader session and the sister sessions it coordinates, one per
+repository, on the fleet's own bus. The fleet's config file, =LEADER.conf=, is
+the record of which repositories start with the fleet; its grammar is in
+[[file:configuration.org::*Fleet config files][Fleet config files]]. The
+commands in this section change membership while the fleet runs, without
+restarting the leader or any other sister.
+
+In the examples, =my-fleet= is the fleet, named for its leader, and =alpha= is
+a sister's repository. Both are example names. Run every command from the
+leader's terminal. The procedures call the installed copies of the scripts
+under =~/.local/bin=; see [[*Install the membership scripts][Install the
+membership scripts]].
+
+** Add a sister
+
+The =/launch-sister= procedure, run in the leader's session, takes a
+repository from unadopted to announced:
+
+#+begin_src text
+/launch-sister LEADER PATH [--disposition D] [--new] [--github]
+#+end_src
+
+It repairs the repository with =project-doctor= under its declared disposition,
+runs the =adopt-repo.sh= steps that disposition allows (see
+[[*Adopt a repository][Adopt a repository]]), runs =fleet-member.sh add=,
+enrolls the sister on the fleet's bus roster, and reports =done= only when the
+sister's =RESUMED= announcement has arrived on the bus *and* its liveness probe
+reads live, heard, not parked, and with its bus verbs present. Anything less is
+reported as =started, not announced=, with the probe line. =--new= scaffolds
+=PATH= first, and =--github= creates a private GitHub repository for a
+repository of ours.
+
+A tab that opened proves nothing. A new session can stop at Claude Code's
+folder-trust question or at the =.envrc= question, or come up with no MCP server
+at all.
+
+The shell part of an add is one command:
+
+#+begin_src sh
+fleet-member.sh add my-fleet alpha
+#+end_src
+
+=REPO= is a name under =$LISP_WORKSPACE=, an absolute path, or a =~/= path. The
+script prints one line per step:
+
+1. =config=: writes the sister's member line in the fleet's config, or
+   uncomments a =#alpha= line.
+2. =map=: adds a row for the sister to the Members table of the fleet's map,
+   when the config has a =map= line.
+3. =bus=: sets the bus tag in the sister's =.envrc= through =assign-bus.sh=.
+   This is the only write into the sister's repository, and it leaves an
+   =.envrc.bak.*= file beside the =.envrc=.
+4. =hostcheck=: runs the host check.
+5. =launch=: opens the sister's tab, alone. The launcher opens the tab in the
+   kitty OS window the command runs from.
+
+A run that launched ends with:
+
+#+begin_example
+started, not announced: alpha on bus my-fleet; she is up when RESUMED alpha arrives
+#+end_example
+
+The sister is in the fleet once its =RESUMED alpha= message arrives on the
+fleet's bus.
+
+=add= refuses a repository that lacks =.git= or =.planning= (adopt it first),
+and one that the fleet's scan already starts or excludes. Two failures stop it
+before the launch, with the config and the map already holding the sister:
+
+- A =bus alpha SKIP ...= line: the bus tag was not set. Fix the cause and run
+  =add= again; its =config= line then reads =already active=.
+- A failed host check. Clear what it lists, or set =DSMR_SKIP_PREFLIGHT=1= to
+  launch past it.
+
+=--no-launch= records and tags the sister without opening a tab. =--dry-run=
+prints each step as =would ...= and changes nothing.
+
+** Remove or retire a sister
+
+Removing and retiring are different acts:
+
+|                                | Remove                                              | Retire                                                     |
+|--------------------------------+-----------------------------------------------------+------------------------------------------------------------|
+| Use it for                     | a sister that stops starting and may come back      | an identity that is going away for good                   |
+| Instruction to a running sister | =PARK=                                             | =LEAVE=                                                    |
+| Config line                    | commented out (=#alpha=)                            | deleted                                                    |
+| Map row                        | kept: a disabled member is still a member of record | deleted                                                    |
+| Watcher                        | kept running, marked parked on every bus            | reaped                                                     |
+| Bus roster                     | still enrolled                                      | disenrolled                                                |
+| Worktree sister                | worktree and records kept                           | teardown removes the worktree and archives its records    |
+| Coming back                    | =/launch-sister= again                              | a new adoption                                             |
+
+Remove never sends =LEAVE=, never reaps, and never disenrolls. Neither act
+writes into the sister's repository or its planning directory.
+
+The =/retire-sister LEADER PATH [--retire]= procedure runs either act from the
+leader's session: with no flag it removes the sister, and with =--retire= it
+retires it. The steps below are what it runs.
+
+*** Remove
+
+1. When the sister is running, send it =PARK= by name on the fleet's bus and
+   wait for its =PARKED= reply. The sister writes its park record and marks its
+   own watch parked; its watcher keeps running.
+2. Run:
+
+   #+begin_src sh
+   fleet-member.sh remove my-fleet alpha
+   #+end_src
+
+   It comments out the sister's config line, marks the sister's watch parked on
+   every bus with =dsmr-bus-watch --park --all-buses=, and probes the fleet's
+   bus. It succeeds with one of two lines:
+
+   - =removed: alpha (config line commented, watch parked on BUSES)=: the probe
+     reads =live= and carries =parked=1= as a field. Other fields, such as
+     =verbs=absent= or =deaf==, may follow it.
+   - =removed: alpha (config line commented, no watcher was running)=: the park
+     printed =none bus=*= and the probe reads =dead=.
+
+   Any other answer exits 1. The config line stays commented out, the watch is
+   not parked, and the message prints the park command to run by hand. =remove=
+   refuses a sister whose config line is not active.
+
+A parked watcher raises no deafness alarm while the sister is down.
+=/launch-sister= brings the sister back, and its =fleet-member.sh add=
+uncomments the config line.
+
+*** Retire
+
+1. When the sister is running, send it =LEAVE= by name on the fleet's bus and
+   wait for its =LEAVING= reply. The sister commits, writes its park record with
+   one =sha:= line, reaps its own watcher on every bus, leaves the bus, and
+   writes its =LEFT= file.
+2. Run:
+
+   #+begin_src sh
+   fleet-member.sh retire my-fleet alpha
+   #+end_src
+
+   It deletes the sister's config line, active or commented out, and its map
+   row, then reaps any watcher that remains with =dsmr-bus-watch --reap
+   --all-buses=. =reap alpha none bus=*= is the usual answer, since the sister
+   reaped its own watcher on =LEAVE=; a =reaped= line means a watcher remained
+   and is now stopped. Success ends with:
+
+   #+begin_example
+   retired: alpha; disenroll her on bus my-fleet (bus-roster, MCP) and close her tab
+   #+end_example
+
+   Any other reap answer exits 1 and prints the reap to run by hand. Do not
+   disenroll a sister whose watcher still runs. =retire= refuses a repository
+   that neither the config nor the map names.
+3. Disenroll the sister with the =bus-roster= verb, action =disenroll=, giving
+   its full id: the repository path, a separator, then its bus agent name.
+4. For a worktree sister only, run teardown from the main checkout:
+
+   #+begin_src sh
+   worktree-sister.sh teardown --repo MAIN NAME
+   #+end_src
+
+   Teardown refuses while the sister's watcher answers live, and =--force=
+   never overrides that. Short of =--force=, it also refuses when the sister has
+   not left, when its park record does not hold exactly one =sha:= line naming
+   the worktree's HEAD, when the worktree holds uncommitted or untracked files,
+   or when a commit is on no remote. Ignored files, such as build caches, do not
+   refuse: a note lists what removal deletes. Teardown keeps the branch and
+   moves the sister's records to =sisters-retired= in the planning bucket. Its
+   =config= line reads =held no line=, because =retire= already deleted it.
+
+** Check membership
+
+=fleet-member.sh list= prints the fleet's settings, then one line per member:
+
+#+begin_src sh
+fleet-member.sh list my-fleet
+#+end_src
+
+#+begin_example
+fleet my-fleet from /home/user/.config/dsmr-mcp/fleet/my-fleet.conf
+dir /home/user/SourceCode/lisp
+scan no
+stagger 3-10
+bus my-fleet
+map /home/user/notes/my-fleet-map.org
+active    my-fleet                 /home/user/SourceCode/lisp/my-fleet
+active    alpha                    /home/user/SourceCode/lisp/alpha
+disabled  beta                     /home/user/SourceCode/lisp/beta
+#+end_example
+
+A member's state is =active=, =disabled= (a =#NAME= line), =scanned= (found by
+the fleet's scan), or =excluded= (in the scanned directory and named by an
+=exclude= line). A fleet with no =stagger= line prints =stagger default=, and
+one with no =map= line prints =map none=.
+
+=fleet-member.sh check= compares three records of membership: the config, the
+Members table of the fleet's map, and the host service's registrations on the
+fleet's bus.
+
+#+begin_src sh
+fleet-member.sh check my-fleet
+#+end_src
+
+| Line                        | Means                                                                                      |
+|-----------------------------+--------------------------------------------------------------------------------------------|
+| =only-config NAME=          | The config names the member and the map has no Members row for it                         |
+| =only-map NAME=             | The map has a Members row the config does not name                                         |
+| =unlisted-registration NAME= | The host holds a registration on the fleet's bus for a repository neither record names    |
+| =unreadable-map-row ROW=    | A Members row whose repository cell lacks the =name= markup                                |
+| =not-registered NAME=       | A note: an active member with no registration on the host. Not drift                       |
+| =ok: no drift in fleet NAME= | The records agree                                                                         |
+| =note: ...=                 | Something was not compared: the config has no =map= line, the host gave no status, or the host service is not installed |
+
+=check= exits 0 when the records agree, 1 on any line other than a note or
+=not-registered=, and 2 on a usage or config error, a missing map file
+included.
+
+The map's Members table is the first table under a =* Members= heading, and
+the first cell of each row holds the repository name in =name= markup. =add=
+appends a row of this form:
+
+#+begin_example
+| =alpha= | /home/user/SourceCode/lisp/alpha | sister | my-fleet |
+#+end_example
+
+A later table, listing repositories that are not members, is never read or
+written.
+
+Every edit the scripts make to a config or a map takes a lock on that file,
+keeps a timestamped backup under
+=${XDG_STATE_HOME:-~/.local/state}/dsmr-mcp/fleet-backups=, checks that the
+new text still parses, and replaces the file with one rename. An edit that
+would leave the file unparseable changes nothing.
+
+** Adopt a repository
+
+=adopt-repo.sh= runs the shell steps of adopting a repository into a fleet, one
+subcommand per step, so each can be run and reported alone:
+
+#+begin_src sh
+adopt-repo.sh SUBCOMMAND [--repo R] [options]
+#+end_src
+
+=--repo= defaults to the repository holding the working directory. Every
+subcommand reads the repository's disposition from the
+=DSMR_PROJECT_DISPOSITION= line of its =.envrc= and refuses a repository that
+records none: run =project-doctor= with a disposition first. The doctor's repair
+also writes the local exclude that =link= and =first-commit= require.
+
+| Subcommand                                | Dispositions        | What it does                                                                                                                                                    |
+|-------------------------------------------+---------------------+-----------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| =check=                                   | all                 | Prints one line per fact and changes nothing: =disposition=, =ignored .planning=, =ignored .envrc=, =planning=, =gsd=, one =hooks= line per hook, =head=, =origin=, and =trust= |
+| =link=                                    | all                 | Links =.planning= to the repository's bucket, once git reports =.planning= and =.envrc= ignored. Never replaces a tracked or real directory, or a link to another target |
+| =gsd=                                     | all                 | Writes the planning state files that are absent (=config.json=, =PROJECT.md= naming the disposition, =REQUIREMENTS.md=, =ROADMAP.md=, =STATE.md=) and ends with =gsd healthy=, or exits 1 when =gsd-tools= reports any other status. Needs =link= first |
+| =hooks=                                   | all                 | Installs the shared commit hooks (=dsmr-workproduct-lint.sh=, =dsmr-shell-lint.sh=, =commit-msg=), and =pre-commit= only where none exists                      |
+| =prove-load [--system NAME]=              | all                 | Loads the repository's system in a fresh SBCL with no user or system init, the repository first on the source registry, and prints =loaded NAME from REPO=. Exits 4 when the system loaded from somewhere else |
+| =lists=                                   | all                 | Reports each ignore pattern list against the pattern source of record; see [[file:project-doctor.org::*The pattern set comes from one record][the pattern source]]. Exits 3 when no record is configured |
+| =trust [--claude-config F]=               | ours, forked        | Sets the repository's folder-trust flag in the Claude Code config (default =~/.claude.json=) after a mode 600 backup. Changes that one value and prints no content |
+| =gitignore --lines-from F [--branch NAME]= | ours, forked       | On a new branch (default =local-ignores=), removes the given lines from the tracked =.gitignore=, or removes the file when only comments remain, as one commit. Each line must already be in the local exclude. Returns to the starting branch and never pushes |
+| =first-commit [--subject S]=              | ours, forked        | Commits the working tree of a repository with no commit, under the subject =chore: initial commit= unless =--subject= names another. Refuses when a staged path matches an ignore rule |
+| =github=                                  | ours                | Creates a private GitHub repository with =gh= and pushes to it. Needs a commit and no =origin= remote. Runs =gh= once and never retries                        |
+
+=check= prints =planning= as =tracked=, =link=, =wrong-target=,
+=real-directory=, or =missing=; =hooks NAME= as =installed=, =missing=, or
+=differs=; and =trust= as =yes=, =no=, or =unknown=. =gitignore= and
+=first-commit= end the commit message with the attribution line the commit
+hook derives for the repository. =trust= rebuilds its change when the config
+file changes underneath it, since a running Claude Code session also writes
+that file, and refuses after three attempts.
+
+A contributing repository gets =link=, =gsd=, =hooks= and =prove-load=, and
+nothing a maintainer can see: no commit, no branch, no =.gitignore= edit, no
+trust write, and no remote.
+
+Exit status: 0 done, 1 refused or failed, 2 usage error, 3 environment
+unsupported, 4 the system loaded from outside the repository.
+
+** A worktree sister's config line
+
+=worktree-sister.sh create= adds the worktree's absolute path as a member line
+to the config of the fleet =--fleet= names, which defaults to the bus:
+
+#+begin_src sh
+worktree-sister.sh create --bus my-fleet --fleet my-fleet REPO BRANCH
+#+end_src
+
+The line reads, for example, =/home/user/SourceCode/lisp-scratch/alpha-topic=.
+With no config for that fleet, =create= writes no line, creates no file, and
+prints =config    no FILE; she is not in any launch list=. Teardown removes the
+line again and prints =config    FILE (member line removed)=, or =held no line
+for PATH= when the line is already gone. A registration that names no fleet is
+torn down against the fleet its bus names.
+
+** Install the membership scripts
+
+The scripts run from =$(BINDIR)= and find their libraries under
+=$(LIBDIR)=, which is =../lib/dsmr-mcp= relative to =$(BINDIR)=, so keep
+=BINDIR= at =$(PREFIX)/bin=. Defaults: =PREFIX= is =~/.local=, =BINDIR= is
+=$(PREFIX)/bin=, and =LIBDIR= is =$(PREFIX)/lib/dsmr-mcp=. Each install writes
+every file under a temporary name and moves it into place.
+
+| Install target            | Installs                                                                                                                   | Check target            |
+|---------------------------+----------------------------------------------------------------------------------------------------------------------------+-------------------------|
+| =install-sisters=         | =fleet-config.sh= to =LIBDIR=, =sisters.sh= to =BINDIR=, and each fleet's config from =config/fleet/NAME.conf.example= when that config is absent | =check-sisters=         |
+| =install-fleet-member=    | =fleet-config.sh= to =LIBDIR=, =fleet-member.sh= to =BINDIR=                                                              | =check-fleet-member=    |
+| =install-worktree-sister= | =fleet-config.sh= and =planning-bucket.sh= to =LIBDIR=, =worktree-sister.sh= to =BINDIR=                                  | =check-worktree-sister= |
+| =install-adopt-repo=      | =planning-bucket.sh= and =release-paths.sh= to =LIBDIR=, the four commit hooks to =LIBDIR/githooks=, =adopt-repo.sh= to =BINDIR= | =check-adopt-repo=      |
+
+Each check target compares the deployed copies with the checkout, prints
+=match:=, =DIFFERS:= with a diff, or =NOT DEPLOYED:= for each file, and edits
+nothing. =check-sisters= also prints =NO CONFIG= for a fleet whose config is
+missing, and a =MIGRATE= line for each setting the shipped example carries
+that the deployed config lacks. =make deploy= copies the =/launch-sister= and
+=/retire-sister= procedures with the other skills; install the four script
+targets before using them.
+
 * Coordination bus
 
 The [[file:coordination-bus.org][agent coordination bus]] is a single-host,
