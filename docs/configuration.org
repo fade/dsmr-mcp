@@ -76,6 +76,19 @@ variable.
 | =DSMR_TEST_RELEASE_HOME=       | Deploy home whose =current= release the release guard leaf checks. Unset skips that test | unset | =tests/integration/release/release-ties-test.lisp= |
 | =DSMR_TEST_RELEASE_WORKER_CORE= | A release's =core/dsmr.core.worker= for the leaves that run workers from a renamed worker image. Unset skips those tests | unset | =tests/integration/support.lisp= |
 | =DSMR_TEST_RELEASE_LAUNCHER=   | Release launcher the launcher leaf drives; point it at an older launcher to see those tests fail | =scripts/release-launch.sh= | =tests/integration/scripts/launcher-release-test.lisp= |
+| =DSMR_EXCLUDE_RECORD=          | The file holding the exclude pattern set of record. When set, the doctor and the scaffold take their exclude patterns from the sections of this file that =DSMR_EXCLUDE_RECORD_SECTIONS= names; see [[file:project-doctor.org::*The pattern set comes from one record][the pattern source]] | unset: the git template's exclude file | =src/project-exclude.lisp= |
+| =DSMR_EXCLUDE_RECORD_SECTIONS= | Header prefixes of the record's sections to read, separated by vertical bars. A header is a comment line whose text after the =#= starts with a prefix, and its section runs to the next comment line. Each prefix must match exactly one header | unset: no section, an error while =DSMR_EXCLUDE_RECORD= is set | =src/project-exclude.lisp= |
+| =DSMR_GIT_EXCLUDE_TEMPLATE=    | The git template exclude file read when no record is set | =~/.config/git/template/info/exclude= | =src/project-exclude.lisp= |
+| =DSMR_EXCLUDE_COMPARE=         | Colon-separated files the record report compares with the record. =adopt-repo.sh lists= sets it to the global excludes file and the session hook's pattern list | unset | =src/project-exclude.lisp= |
+| =DSMR_GSD_TOOLS=               | =gsd-tools.cjs= that =adopt-repo.sh gsd= runs | =~/.claude/gsd-core/bin/gsd-tools.cjs= | =scripts/adopt-repo.sh= |
+| =DSMR_QUICKLISP_SETUP=         | Quicklisp =setup.lisp= that =adopt-repo.sh prove-load= loads | =~/quicklisp/setup.lisp= | =scripts/adopt-repo.sh= |
+| =DSMR_PROVE_LOAD_TIMEOUT=      | Seconds =adopt-repo.sh prove-load= allows the load | =300= | =scripts/adopt-repo.sh= |
+| =DSMR_GIT_EXCLUSION_JS=        | The session hook whose pattern list =adopt-repo.sh lists= compares with the record; skipped when absent or when =node= is not on =PATH= | =~/.claude/scripts/git-exclusion.js= | =scripts/adopt-repo.sh= |
+| =DSMR_CORE=                    | Server image =adopt-repo.sh lists= runs the record report in | =$DSMR_HOME/current/core/dsmr.core= | =scripts/adopt-repo.sh= |
+| =DSMR_GH=                      | The =gh= executable =adopt-repo.sh github= runs; a value that is not executable exits 3 | the =gh= on =PATH= | =scripts/adopt-repo.sh= |
+| =DSMR_FLEET_CONFIG_DIR=        | Directory holding the [[*Fleet config files][fleet config files]] | =${XDG_CONFIG_HOME:-~/.config}/dsmr-mcp/fleet= | =scripts/sisters.sh=, =scripts/fleet-member.sh=, =scripts/worktree-sister.sh= |
+| =DSMR_ASSIGN_BUS=              | =assign-bus.sh= that =fleet-member.sh add= runs to set a sister's bus tag | =~/.claude/skills/fleet/assign-bus.sh=, else the checkout's =skills/fleet/assign-bus.sh= | =scripts/fleet-member.sh= |
+| =DSMR_BUS_WATCH=               | =dsmr-bus-watch= that =fleet-member.sh= runs to park, reap, and probe, and that =worktree-sister.sh teardown= probes with | =dsmr-bus-watch= on =PATH= (=fleet-member.sh=); =~/.local/bin/dsmr-bus-watch= (=worktree-sister.sh=) | =scripts/fleet-member.sh=, =scripts/worktree-sister.sh= |
 
 Every pool and worker setting above is read when the process starts, not when
 its code loads, so a server or worker booted from a prebuilt image honours the
