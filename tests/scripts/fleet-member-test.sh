@@ -220,6 +220,18 @@ fm() {
     RC=$?
 }
 
+# fm_limited BLOCKS ARGS...: as fm, with writes to any file capped at BLOCKS KiB
+# and SIGXFSZ ignored, so a write past the cap is a short write, not a kill.
+fm_limited() {
+    local blocks=$1
+    shift
+    OUT=$(trap '' XFSZ; ulimit -f "$blocks"
+          LISP_WORKSPACE=$WS DSMR_FLEET_CONFIG_DIR=$CFG DSMR_ASSIGN_BUS=$ASSIGN_BUS \
+          DSMR_START_SISTERS=$STUBS/launcher DSMR_PREFLIGHT=$STUBS/preflight \
+          DSMR_BUS_WATCH=$STUBS/dsmr-bus-watch DSMR_BRINGUP_LOG_ROOT=$G/bringup bash "$SCRIPT" "$@" 2>&1)
+    RC=$?
+}
+
 sha() { sha256sum "$1" | cut -d' ' -f1; }
 backups() { find "$XDG_STATE_HOME/dsmr-mcp/fleet-backups" -maxdepth 1 -type f -name "$1.*" 2>/dev/null | wc -l; }
 line_of() { grep -n -x -- "$2" "$1" | head -n 1 | cut -d: -f1; }
@@ -305,6 +317,18 @@ fm add alpha kappa
 try "add exits non-zero" "rc=$RC out=$OUT" rc_nonzero
 try "she is not started" "$OUT" lacks "started, not announced"
 try "the launcher never ran" "$(cat "$FMT_LOGS/launcher.argv" 2>/dev/null)" absent "$FMT_LOGS/launcher.argv"
+
+note "add: a short write to the map is never installed"
+fixture add-shortwrite
+# Pad the map to 2040 bytes: the copy fits a 2 KiB cap, the edited copy does not.
+pad=$((2040 - $(stat -c %s "$MAP") - 1))
+printf '%*s\n' "$pad" '' | tr ' ' x >>"$MAP"
+map_sha=$(sha "$MAP")
+fm_limited 2 add alpha kappa --no-launch
+try "add fails when the map cannot be written in full" "rc=$RC out=$OUT" rc_nonzero
+try "the map is byte-identical" "size $(stat -c %s "$MAP")" same "$(sha "$MAP")" "$map_sha"
+try "the map has no temporary file beside it" "$(ls -A "$G")" same "$(find "$G" -maxdepth 1 -name '.map.org.*' | wc -l)" 0
+try "the failure names the file" "$OUT" has "$MAP"
 
 note "add: --no-launch and --dry-run"
 fixture add-nolaunch

@@ -303,7 +303,7 @@ map_add() {
 }
 
 _map_add_locked() {
-    local file=$1 name=$2 path=$3 bus=$4 i
+    local file=$1 name=$2 path=$3 bus=$4 i row
     local -a lines
     map_scan "$file" || {
         printf '%s: %s: no table under a "* Members" heading\n' "$PROG" "$file" >&2
@@ -317,11 +317,12 @@ _map_add_locked() {
     done
     mapfile -t lines <"$file"
     fc_mktmp "$file" || return 1
-    {
-        printf '%s\n' "${lines[@]:0:MAP_END}"
-        printf '| =%s= | %s | sister | %s |\n' "$name" "$path" "$bus"
-        if ((MAP_END < ${#lines[@]})); then printf '%s\n' "${lines[@]:MAP_END}"; fi
-    } >"$FC_TMP"
+    row=$(printf '| =%s= | %s | sister | %s |' "$name" "$path" "$bus")
+    if ! fc_write_lines "$FC_TMP" "${lines[@]:0:MAP_END}" "$row" "${lines[@]:MAP_END}"; then
+        printf '%s: %s: cannot write the edited copy; the file is unchanged\n' "$PROG" "$file" >&2
+        rm -f -- "$FC_TMP"
+        return 1
+    fi
     fc_replace "$file" "$FC_TMP" _map_validate || return 1
     MAP_RESULT=added
 }
@@ -450,7 +451,7 @@ map_remove() {
 
 _map_remove_locked() {
     local file=$1 name=$2 i n drop=' '
-    local -a lines
+    local -a lines kept=()
     map_scan "$file" || {
         printf '%s: %s: no table under a "* Members" heading\n' "$PROG" "$file" >&2
         return 1
@@ -467,9 +468,14 @@ _map_remove_locked() {
     for i in "${!lines[@]}"; do
         n=$((i + 1))
         [[ $drop == *" $n "* ]] && continue
-        printf '%s\n' "${lines[i]}"
-    done >"$FC_TMP"
-    fc_replace "$file" "$FC_TMP" _map_validate || return 1
+        kept+=("${lines[i]}")
+    done
+    if ! fc_write_lines "$FC_TMP" ${kept[@]+"${kept[@]}"}; then
+        printf '%s: %s: cannot write the edited copy; the file is unchanged\n' "$PROG" "$file" >&2
+        rm -f -- "$FC_TMP"
+        return 1
+    fi
+    fc_replace "$file" "$FC_TMP" _map_validate "$((${#lines[@]} - ${#kept[@]}))" || return 1
     MAP_RESULT=removed
 }
 

@@ -257,11 +257,40 @@ fc_backup() {
     printf '%s\n' "$dest"
 }
 
-# fc_replace FILE TMP VALIDATOR: with FILE's lock held, check TMP by running
-# VALIDATOR TMP, back FILE up, and rename TMP over FILE. TMP is removed when
-# the check fails. FC_BACKUP names the backup.
+# _fc_shape_ok SOURCE TMP SHRINK: succeed when TMP is empty or ends in a
+# newline and holds at least as many lines as SOURCE less SHRINK. A short or
+# truncated write fails this even when the grammar still parses.
+_fc_shape_ok() {
+    local src_n tmp_n
+    src_n=$(grep -c '' -- "$1") || src_n=0
+    tmp_n=$(grep -c '' -- "$2") || tmp_n=0
+    ((tmp_n >= src_n - $3)) || return 1
+    [[ ! -s $2 ]] || [[ -z $(tail -c 1 -- "$2" | tr -d '\n') ]]
+}
+
+# fc_write_lines TMP LINE...: write each LINE and a newline to TMP; fail on any
+# write error. No lines leaves TMP empty.
+fc_write_lines() {
+    local tmp=$1
+    shift
+    if (($#)); then
+        printf '%s\n' "$@" >"$tmp" || return 1
+    else
+        : >"$tmp" || return 1
+    fi
+}
+
+# fc_replace FILE TMP VALIDATOR [SHRINK]: with FILE's lock held, check TMP by
+# running VALIDATOR TMP and by its shape (it may lose at most SHRINK lines of
+# FILE, default 1), back FILE up, and rename TMP over FILE. TMP is removed when
+# a check fails. FC_BACKUP names the backup.
 fc_replace() {
-    local file=$1 tmp=$2 validator=$3
+    local file=$1 tmp=$2 validator=$3 shrink=${4:-1}
+    if ! _fc_shape_ok "$file" "$tmp" "$shrink"; then
+        printf '%s: %s: the edited text is truncated or short a line; the file is unchanged\n' "${FC_PROG:-fleet-config.sh}" "$file" >&2
+        rm -f -- "$tmp"
+        return 1
+    fi
     if ! "$validator" "$tmp"; then
         printf '%s: %s: the edited text does not parse; the file is unchanged\n' "${FC_PROG:-fleet-config.sh}" "$file" >&2
         rm -f -- "$tmp"
@@ -374,7 +403,7 @@ fc_set_member_state() {
 # lock held.
 _fc_set_member_locked() {
     local file=$1 ws=$2 entry=$3 state=$4 target=$5
-    local line tmp seen_active=0 seen_disabled=0 changed=0
+    local line tmp seen_active=0 seen_disabled=0 changed=0 dropped=0
     local -a lines out
     mapfile -t lines <"$file"
     out=()
@@ -385,7 +414,7 @@ _fc_set_member_locked() {
                 seen_active=1
                 case $state in
                     disabled) out+=("#$_FC_TOKEN"); changed=1 ;;
-                    absent) changed=1 ;;
+                    absent) changed=1; dropped=$((dropped + 1)) ;;
                     *) out+=("$line") ;;
                 esac
                 ;;
@@ -393,7 +422,7 @@ _fc_set_member_locked() {
                 seen_disabled=1
                 case $state in
                     active) out+=("$_FC_TOKEN"); changed=1 ;;
-                    absent) changed=1 ;;
+                    absent) changed=1; dropped=$((dropped + 1)) ;;
                     *) out+=("$line") ;;
                 esac
                 ;;
@@ -425,7 +454,11 @@ _fc_set_member_locked() {
     fi
     fc_mktmp "$file" || return 1
     tmp=$FC_TMP
-    if ((${#out[@]} > 0)); then printf '%s\n' "${out[@]}" >"$tmp"; else : >"$tmp"; fi
-    fc_replace "$file" "$tmp" _fc_validate_config || return 1
+    if ! fc_write_lines "$tmp" ${out[@]+"${out[@]}"}; then
+        printf '%s: %s: cannot write the edited copy; the file is unchanged\n' "${FC_PROG:-fleet-config.sh}" "$file" >&2
+        rm -f -- "$tmp"
+        return 1
+    fi
+    fc_replace "$file" "$tmp" _fc_validate_config "$((dropped > 1 ? dropped : 1))" || return 1
     FC_RESULT=$state
 }
