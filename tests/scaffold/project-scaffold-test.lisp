@@ -30,6 +30,15 @@
                 #:tool-handle)
   (:import-from #:dsmr-mcp/src/state
                 #:make-session)
+  (:import-from #:dsmr-mcp/src/project-shape-catalog
+                #:*shape-catalog*
+                #:apparatus-paths-for-profile
+                #:runtime-local-paths)
+  (:import-from #:dsmr-mcp/src/project-exclude
+                #:*exclude-template-path*
+                #:repair-repo-exclude)
+  (:import-from #:dsmr-mcp/src/project-doctor
+                #:%exclude-patterns)
   (:import-from #:dsmr-mcp/tests/support/fs-fixture
                 #:with-temp-project-root)
   (:import-from #:alexandria
@@ -698,4 +707,121 @@ reply advises load-asd."
                      "next step does not give the measured step: ~A" step)
                (false (search "(asdf:load-asd" text)
                       "reply still advises load-asd: ~A" text)))
+        (ignore-errors (asdf:clear-system name))))))
+
+;;; --- runtime files stay out of the tracked tree ------------------------------
+
+(define-test the-tracked-gitignore-lists-no-runtime-file
+  "The emitted .gitignore names no runtime-local path, and every other line of
+it is unchanged."
+  (let* ((manifest (plan-scaffold :name "gitignore-proj"
+                                  :description "gitignore test"
+                                  :author "Tester"
+                                  :license "MIT"
+                                  :copyright "Tester"
+                                  :year "2026"
+                                  :destination "scaffolds"))
+         (lines (uiop:split-string (cdr (assoc ".gitignore" manifest :test #'string=))
+                                   :separator '(#\Newline))))
+    (dolist (path (runtime-local-paths))
+      (false (member path lines :test #'string=)
+             "the tracked .gitignore lists ~A" path))
+    (is equal '("*.fasl" "*.ufasl" "*.x86f" "*.cfasl" ".asdf-cache/" "bin/"
+                "*.log" "*.pid" "")
+        lines)))
+
+(defun %call-with-exclude-template (directory patterns thunk)
+  "Write PATTERNS as an exclude template under DIRECTORY, then call THUNK with
+that template as the pattern set of record: *EXCLUDE-TEMPLATE-PATH* bound to it,
+and DSMR_GIT_EXCLUDE_TEMPLATE and DSMR_EXCLUDE_RECORD unset for the extent of
+the call. Returns THUNK's values."
+  (let ((path (merge-pathnames "exclude-template" directory))
+        (saved (mapcar (lambda (name) (cons name (uiop:getenv name)))
+                       '("DSMR_GIT_EXCLUDE_TEMPLATE" "DSMR_EXCLUDE_RECORD"))))
+    (with-open-file (out path :direction :output :if-exists :supersede)
+      (dolist (pattern patterns)
+        (write-line pattern out)))
+    (let ((*exclude-template-path* path))
+      (unwind-protect
+           (progn
+             (dolist (entry saved)
+               (sb-posix:unsetenv (car entry)))
+             (funcall thunk))
+        (dolist (entry saved)
+          (when (cdr entry)
+            (sb-posix:setenv (car entry) (cdr entry) 1)))))))
+
+(defun %git-in (directory &rest args)
+  "Run git with ARGS in DIRECTORY, with no global excludes file, and return its
+output string and exit code as two values."
+  (multiple-value-bind (output error-output code)
+      (uiop:run-program (list* "git" "-c" "core.excludesFile=/dev/null"
+                               "-C" (namestring directory) args)
+                        :output :string :error-output nil :ignore-error-status t)
+    (declare (ignore error-output))
+    (values output code)))
+
+(define-test a-scaffolded-repository-excludes-its-local-tooling
+  "A scaffold that creates its repository writes that repository's local exclude
+with the pattern set of record, the apparatus paths ours keeps out of the
+index, and the runtime-local paths: the set a doctor repair of the exclude
+uses, so that repair finds nothing to add. git check-ignore matches the Slynk
+port file and .envrc there and not src/main.lisp. The project files land before
+the repository exists and the exclude is written as soon as it does; nothing is
+staged, and git status lists no excluded tooling as untracked."
+  (with-temp-project-root (session root)
+    (let ((name "excluded-tooling-proj"))
+      (unwind-protect
+           (%call-with-exclude-template
+            root '(".fixture-tooling/")
+            (lambda ()
+              (let* ((result (%scaffold root name))
+                     (project (getf result :target-dir))
+                     (exclude (getf result :exclude))
+                     (lines (mapcar (lambda (line) (string-trim " " line))
+                                    (uiop:split-string
+                                     (read-file-into-string
+                                      (merge-pathnames ".git/info/exclude" project))
+                                     :separator '(#\Newline)))))
+                (true (getf result :git-initialised) "the scaffold created no repository")
+                (true (member (getf exclude :action-taken) '(:created :updated))
+                      "the scaffold did not write the local exclude: ~S" exclude)
+                (dolist (pattern (append '(".fixture-tooling/")
+                                         (apparatus-paths-for-profile :ours)
+                                         (runtime-local-paths)))
+                  (true (member pattern lines :test #'string=)
+                        "the local exclude does not list ~A" pattern))
+                (is eq :already-present
+                    (getf (repair-repo-exclude
+                           project
+                           :template-patterns (%exclude-patterns :ours *shape-catalog*)
+                           :dry-run t)
+                          :action-taken)
+                    "a doctor repair of the exclude would add patterns")
+                (dolist (path '(".dsmr-slynk.port" ".envrc"))
+                  (is = 0 (nth-value 1 (%git-in project "check-ignore" "-q" path))
+                      "git check-ignore does not match ~A" path))
+                (is = 1 (nth-value 1 (%git-in project "check-ignore" "-q" "src/main.lisp"))
+                    "git check-ignore matches src/main.lisp")
+                (is string= "" (%git-in project "ls-files")
+                    "the scaffold staged files")
+                (false (search ".envrc" (%git-in project "status" "--porcelain"))
+                       "git status lists .envrc as untracked"))))
+        (ignore-errors (asdf:clear-system name))))))
+
+(define-test a-scaffold-with-no-pattern-set-reports-the-exclude-unwritten
+  "When the pattern set of record cannot be read, the scaffold still writes the
+project, and the verb reports that the local exclude was not written, and why."
+  (with-temp-project-root (session root)
+    (let ((name "unwritten-exclude-proj"))
+      (unwind-protect
+           (%call-with-exclude-template
+            root '(".fixture-tooling/")
+            (lambda ()
+              (delete-file *exclude-template-path*)
+              (let* ((payload (%call-scaffold root "name" name "license" "MIT"))
+                     (text (%content-text payload)))
+                (true (gethash "created" payload) "the project was not written: ~A" text)
+                (true (search "The local exclude was not written: " text)
+                      "the content does not say the exclude was not written: ~A" text))))
         (ignore-errors (asdf:clear-system name))))))

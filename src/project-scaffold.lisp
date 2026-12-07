@@ -44,7 +44,10 @@
   (:import-from #:dsmr-mcp/src/project-exclude
                 #:repair-repo-exclude)
   (:import-from #:dsmr-mcp/src/project-shape-catalog
+                #:*shape-catalog*
                 #:apparatus-paths-for-profile)
+  (:import-from #:dsmr-mcp/src/project-doctor
+                #:%exclude-patterns)
   (:export #:write-scaffold
            #:scaffold-failed-after-writing
            #:scaffold-failure-writes
@@ -180,16 +183,9 @@ the source registry, and the registry parameter are left as they were."
 
 Returns T when a repository was created here, NIL when none was.
 
-A scaffolded project needs somewhere to keep the local ignore patterns that
-must never appear in a tracked file, and that somewhere is the exclude file
-under the repository's own git directory. Running git init is the whole of the
-scaffold's part in it: git seeds that file from the configured init template at
-the moment the repository is created.
-
-⛔ Nothing here writes an ignore pattern, and nothing here should. The template
-is the one list of record. On a host with no such template configured the file
-arrives empty, and bringing it up to date is a repair belonging to the doctor
-rather than a second copy of the list kept here.
+Runs git init and nothing else: git seeds the repository's local exclude from
+the configured init template, if any, and %EXCLUDE-LOCAL-TOOLING brings that
+file up to the doctor's set afterwards.
 
 Nothing is created when the directory already sits inside a repository. That
 covers both the case where it is a repository root already and the case where
@@ -199,6 +195,25 @@ this point."
   (unless (git-toplevel target-dir)
     (git-init target-dir)
     t))
+
+(defun %exclude-local-tooling (target-dir)
+  "Bring the local exclude of the repository created at TARGET-DIR up to the set
+a doctor repair uses for ours: the pattern set of record, the apparatus paths
+ours keeps out of the index, and the runtime-local paths.
+
+Call only when the scaffold created that repository, before anything else is
+done in it. Returns the plist REPAIR-REPO-EXCLUDE returns, or
+(:ACTION-TAKEN :NOT-WRITTEN :REASON R) when the pattern set cannot be read or
+the file cannot be written. A failure is reported, never signalled, for the
+reason given at %INSTALL-GATE-HOOK."
+  (handler-case
+      ;; The doctor's own set, which includes runtime-local-paths, so a doctor
+      ;; run on the new repository finds its exclude already present.
+      (repair-repo-exclude target-dir
+                           :template-patterns (%exclude-patterns :ours *shape-catalog*))
+    (error (condition)
+      (list :action-taken :not-written
+            :reason (princ-to-string condition)))))
 
 (defun %install-gate-hook (target-dir)
   "Install the blocking lint gate in the repository at TARGET-DIR and wire it.
@@ -378,6 +393,10 @@ changed, before any project file is written."
              ;; correct project rather than costing the caller the write.
              (let* ((git-initialised (when init-git
                                        (%initialise-repository target-dir)))
+                    ;; First act in a repository created here: the tree is
+                    ;; already on disk, and nothing is staged before this.
+                    (local-exclude (when git-initialised
+                                     (%exclude-local-tooling target-dir)))
                     (abs-asd (namestring
                               (merge-pathnames (format nil "~A.asd" name) target-dir)))
                     (registration (when (probe-file abs-asd)
@@ -410,7 +429,7 @@ so there is nowhere to record a disposition"))))))
                      :gate-hook gate-hook
                      :disposition disposition
                      :licence licence
-                     :exclude exclude)))
+                     :exclude (or exclude local-exclude))))
         (unless committed
           (when (uiop:directory-exists-p temp-dir)
             (ignore-errors
@@ -435,8 +454,9 @@ Returns a plist with:
   :licence          (:ACTION-TAKEN :WRITTEN :LICENSE L), or
                     (:ACTION-TAKEN :OMITTED :REASON R) when none was written
   :exclude          inside an existing repository, the plist
-                    REPAIR-REPO-EXCLUDE returned for the apparatus paths;
-                    otherwise NIL
+                    REPAIR-REPO-EXCLUDE returned for the apparatus paths; in
+                    a repository created here, the local exclude, see
+                    %exclude-local-tooling; otherwise NIL
 
 DISPOSITION answers the disposition question for an existing repository the
 project will sit in. With nothing recorded there and no answer, the call signals
@@ -456,7 +476,8 @@ moment it is written, unless it would nest inside one that already exists.
 Whether that happened is reported rather than assumed, so no repository is
 touched without the caller being told. The blocking lint gate is installed
 only in a repository created here: an enclosing repository's hooks and config
-are never written.
+are never written. A repository created here has its local exclude brought up
+to the doctor's set for ours before anything else is done in it.
 
 On any failure, signals INVALID-ARGUMENT-ERROR or propagates the
 underlying error after cleaning up the temp directory (no debris). A failure

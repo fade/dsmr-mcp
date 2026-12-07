@@ -188,6 +188,12 @@ was recorded, reason when none was."
       (format nil "No licence text was written: ~A." (getf licence :reason))
       (format nil "Licence: ~A." (getf licence :license))))
 
+(defun %exclude-line (exclude)
+  "Return the content line saying the local exclude was not written, and why, or
+NIL when EXCLUDE, the :EXCLUDE plist of write-scaffold, reports no failure."
+  (when (eq :not-written (getf exclude :action-taken))
+    (format nil "The local exclude was not written: ~A" (getf exclude :reason))))
+
 (defmethod tool-handle ((tool project-scaffold-tool) id args)
   (let* ((session (tool-session tool))
          (root    (session-project-root session)))
@@ -295,12 +301,13 @@ that directory as its source-registry tree, finds it."
                              "next_steps" next-steps
                              "content"
                              (text-content
-                              (format nil "Scaffolded ~A at ~A (~D files)~%Path: ~A~%~A~%~A~%~A~%~A~%~{~A~%~}"
+                              (format nil "Scaffolded ~A at ~A (~D files)~%Path: ~A~%~A~%~@[~A~%~]~A~%~A~%~A~%~{~A~%~}"
                                       name relative (length files)
                                       (namestring target-dir)
                                       (if git-init-p
                                           "Initialized a git repository here."
                                           "No git repository was created here.")
+                                      (%exclude-line (getf res :exclude))
                                       (%gate-hook-line (getf res :gate-hook))
                                       (%disposition-line (getf res :disposition))
                                       (%licence-line (getf res :licence))
