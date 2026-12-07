@@ -664,6 +664,19 @@ for verb in remove retire; do
     try "the watcher was never called" "$(watch_log)" absent "$FMT_LOGS/watch.argv"
 done
 
+# Output with no final newline: direnv's error line lands mid-line.
+for verb in remove retire; do
+    fixture "direnv-noeol-$verb"
+    printf 'failed-noeol\n' >"$FMT_LOGS/direnv-mode"
+    config_sha=$(sha "$CFG/alpha.conf")
+    fm "$verb" alpha gamma --dry-run
+    try "$verb --dry-run refuses an error line that follows unterminated output" "rc=$RC out=$OUT" rc_nonzero
+    try "the refusal quotes direnv's error" "$OUT" has "direnv: error exit status 1"
+    fm "$verb" alpha gamma
+    try "$verb refuses an error line that follows unterminated output" "rc=$RC out=$OUT" rc_nonzero
+    try "the config is untouched" "" same "$(sha "$CFG/alpha.conf")" "$config_sha"
+done
+
 # A denied .envrc exits 1 with nothing on stderr: only direnv's status says so.
 for verb in remove retire; do
     fixture "direnv-denied-$verb"

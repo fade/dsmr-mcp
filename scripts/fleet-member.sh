@@ -591,7 +591,8 @@ resolve_identity() {
     # name. A blocked .envrc prints "direnv: error ..." and also exits 1, and
     # so does a failed load, whose error line comes last: read all of stderr.
     while IFS= read -r line; do
-        if [[ $line == "direnv: error"* ]]; then
+        # Anywhere in the line: direnv adds no newline before its error line.
+        if [[ $line == *"direnv: error"* ]]; then
             fail "direnv could not load the environment of $REPO_DIR, so her bus identity is unknown and nothing was changed: ${line}; if the .envrc is blocked, run direnv allow $REPO_DIR, then retry"
         fi
     done <<<"$err"

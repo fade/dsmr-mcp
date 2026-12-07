@@ -7,7 +7,7 @@
 #
 # Output: NAME.out (stdout), NAME.err (stderr), NAME.rc (exit status) of the
 # exec, and NAME.status (the status JSON), for allowed-set, allowed-unset,
-# blocked, failed-long, and denied. The scratch directory in the paths on
+# blocked, failed-long, failed-noeol, and denied. The scratch directory in the paths on
 # stderr and in the status is replaced by @DIR@ for the repository and
 # @SCRATCH@ for the rest.
 
@@ -24,7 +24,7 @@ scratch=$(cd -- "$scratch" && pwd -P)
 # read or changed.
 export XDG_DATA_HOME=$scratch/data XDG_CONFIG_HOME=$scratch/conf
 unset DIRENV_LOG_FORMAT DSMR_BUS_AGENT DIRENV_DIFF DIRENV_DIR DIRENV_FILE DIRENV_WATCHES
-mkdir -p -- "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$scratch/set" "$scratch/unset" "$scratch/blocked" "$scratch/long" "$scratch/denied"
+mkdir -p -- "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$scratch/set" "$scratch/unset" "$scratch/blocked" "$scratch/long" "$scratch/denied" "$scratch/noeol"
 printf 'export DSMR_BUS_AGENT=captured-agent\n' >"$scratch/set/.envrc"
 printf 'export FOO=1\n' >"$scratch/unset/.envrc"
 printf 'export DSMR_BUS_AGENT=blocked-agent\n' >"$scratch/blocked/.envrc"
@@ -36,6 +36,14 @@ for i in $(seq 60); do echo "building dependency $i of 60 ..................." >
 exit 1
 RC
 printf 'export DSMR_BUS_AGENT=denied-agent\n' >"$scratch/denied/.envrc"
+# An allowed .envrc whose last stderr output has no newline before it fails:
+# direnv's error line lands mid-line.
+cat >"$scratch/noeol/.envrc" <<'RC'
+export DSMR_BUS_AGENT=noeol-agent
+printf 'fetching 100%%' >&2
+exit 1
+RC
+direnv allow "$scratch/noeol"
 direnv allow "$scratch/set"
 direnv allow "$scratch/unset"
 direnv allow "$scratch/long"
@@ -54,3 +62,4 @@ capture unset allowed-unset
 capture blocked blocked
 capture long failed-long
 capture denied denied
+capture noeol failed-noeol

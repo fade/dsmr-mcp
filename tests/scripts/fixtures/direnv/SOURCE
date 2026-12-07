@@ -20,6 +20,10 @@ paths is replaced by @DIR@ (the repository) or @SCRATCH@ (the rest).
                   stderr and then runs exit 1: stdout empty, exit 1, and
                   direnv's own "direnv: error exit status 1" as the last
                   line, past byte 3000; status foundRC.allowed is 0
+  failed-noeol    an allowed .envrc that writes "fetching 100%" to stderr with
+                  no newline and then runs exit 1: stderr is that text with
+                  direnv's "direnv: error exit status 1" appended on the same
+                  line, exit 1; status foundRC.allowed is 0
   denied          an .envrc listed by `direnv deny`: stdout empty, stderr
                   EMPTY, exit 1; status foundRC.allowed is 2
 
