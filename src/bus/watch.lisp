@@ -1764,13 +1764,12 @@ detached watcher, its pid file.
   (hostfiles:detach-stem bus self-id))
 
 (defun %legacy-detach-stem (bus self-id)
-  "The stem earlier builds gave the detached watcher of SELF-ID on BUS: the bus
-   and the agent name alone, with no trace of the namespace. Watchers those
-   builds started are still running under it, and are found by it until they
-   are next restarted (see %RESOLVE-DETACH-STEM)."
-  (format nil "~A--~A"
-          (%field-token (or bus "default"))
-          (%field-token (%agent-name (%normalise-agent-id self-id)))))
+  "The name-only stem of the detached watcher of SELF-ID on BUS: the bus and the
+   agent name alone, with no trace of the namespace (see %RESOLVE-DETACH-STEM).
+
+   The derivation lives in the shared heartbeat leaf, so the watcher and the MCP
+   core look for a running watcher under the same files."
+  (heartbeat:legacy-detach-stem bus self-id))
 
 (defun %detach-file (stem type)
   "The file STEM.TYPE in the detach directory, built from a native namestring so
@@ -1791,27 +1790,15 @@ detached watcher, its pid file.
 
    Never call this from the process that holds the lock. POSIX drops a process's
    record locks on a file when it closes ANY descriptor for that file, and this
-   opens and closes one."
-  (let ((fd (ignore-errors (sb-posix:open (uiop:native-namestring path)
-                                          sb-posix:o-rdonly))))
-    (when fd
-      (unwind-protect
-           (ignore-errors
-            (let ((lock (%whole-file-lock sb-posix:f-wrlck)))
-              (sb-posix:fcntl fd sb-posix:f-getlk lock)
-              (unless (= (sb-posix:flock-type lock) sb-posix:f-unlck)
-                (sb-posix:flock-pid lock))))
-        (ignore-errors (sb-posix:close fd))))))
+   opens and closes one. The test lives in the shared heartbeat leaf."
+  (heartbeat:lock-holder path))
 
 (defun %pid-file-contents (path)
   "The pid and the full bus id recorded in the pid file at PATH, as two values,
    either of them NIL when absent. A file holding a bare pid, as a watcher
-   launched by hand from a shell writes, yields that pid and no id."
-  (let ((lines (ignore-errors (uiop:read-file-lines path))))
-    (values (and (first lines)
-                 (ignore-errors (parse-integer (first lines) :junk-allowed t)))
-            (let ((id (second lines)))
-              (and id (plusp (length id)) id)))))
+   launched by hand from a shell writes, yields that pid and no id. The reader
+   lives in the shared heartbeat leaf."
+  (heartbeat:pid-file-contents path))
 
 (defun %proc-file (pid name)
   "The text of /proc/PID/NAME, or NIL where there is no such file."
@@ -1829,11 +1816,9 @@ detached watcher, its pid file.
 (defun %looks-like-watcher-p (pid)
   "True when PID's command line names this binary, or when there is no /proc to
    ask. Only consulted for a pid file nobody holds a lock on, where the recorded
-   pid may since have been handed to some unrelated process."
-  (if (probe-file "/proc/self/")
-      (let ((cmdline (%proc-file pid "cmdline")))
-        (and cmdline (search "dsmr-bus-watch" cmdline) t))
-      t))
+   pid may since have been handed to some unrelated process. The test lives in
+   the shared heartbeat leaf."
+  (heartbeat:looks-like-watcher-p pid))
 
 (defun %live-detached-pid (pid-path)
   "The pid of the detached watcher behind PID-PATH, or NIL when none is running.
@@ -1841,40 +1826,30 @@ detached watcher, its pid file.
    The lock holder answers first. A pid file with no lock on it still counts when
    its pid is alive and is plainly a watcher, which is how a watcher loop started
    by hand from a shell shows up; leaving that one out would let --detach start a
-   second watcher beside it."
-  (or (%lock-holder pid-path)
-      (let ((pid (%pid-file-contents pid-path)))
-        (and pid (%pid-alive-p pid) (%looks-like-watcher-p pid) pid))))
+   second watcher beside it. The test lives in the shared heartbeat leaf."
+  (heartbeat:live-detached-pid pid-path))
 
 (defun %recorded-id-matches-p (pid-path self-id)
   "True when the pid file at PID-PATH records the same agent as SELF-ID, once
-   both are normalised. A file with no recorded id matches nothing."
-  (let ((recorded (nth-value 1 (%pid-file-contents pid-path))))
-    (and recorded self-id
-         (string= (%normalise-agent-id recorded) (%normalise-agent-id self-id)))))
+   both are normalised. A file with no recorded id matches nothing. The test
+   lives in the shared heartbeat leaf."
+  (heartbeat:recorded-id-matches-p pid-path self-id))
 
 (defun %resolve-detach-stem (bus self-id)
   "The stem to look for SELF-ID's detached watcher on BUS under.
 
-   That is the current stem (%DETACH-STEM) unless a watcher started by an
-   earlier build is still running under the older name-only stem and records
-   this same identity in its pid file. Then it is that older stem, so the
-   running watcher is adopted: --detach does not start a second one beside it,
-   and --check-live, --wake and --reap act on the files it is actually writing.
-   A same-named watcher from another namespace records another identity and is
-   never adopted.
+   That is the current stem (%DETACH-STEM) unless a watcher is still running
+   under the name-only stem and records this same identity in its pid file.
+   Then it is that stem, so the running watcher is adopted: --detach does not
+   start a second one beside it, and --check-live, --wake and --reap act on the
+   files it is actually writing. A same-named watcher from another namespace
+   records another identity and is never adopted.
 
    Only callers looking for an existing watcher use this. A new watcher always
    claims the current stem, and never calls this, since asking who holds a lock
-   from the holder drops the lock (see %LOCK-HOLDER)."
-  (let ((current (%detach-stem bus self-id))
-        (legacy (%legacy-detach-stem bus self-id)))
-    (cond ((%live-detached-pid (%detach-file current "pid")) current)
-          ((let ((legacy-pid (%detach-file legacy "pid")))
-             (and (%live-detached-pid legacy-pid)
-                  (%recorded-id-matches-p legacy-pid self-id)))
-           legacy)
-          (t current))))
+   from the holder drops the lock (see %LOCK-HOLDER). The rule lives in the
+   shared heartbeat leaf, so bus-inspect reads the same files."
+  (heartbeat:resolve-detach-stem bus self-id))
 
 (defvar *pid-file-stream* nil
   "The open stream on the pid file this detached watcher has claimed. Held for the

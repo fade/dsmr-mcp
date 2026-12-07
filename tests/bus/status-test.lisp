@@ -679,6 +679,51 @@
       (is eq :unknown (getf (probe-row paths "probe/deafened") :deaf)
           "a marker that cannot be read still reads as deaf"))))
 
+(defun start-foreign-lock-holder (path)
+  "Start another SBCL that takes the watcher lock on PATH and holds it, and
+   return its process once it says the lock is taken."
+  (let* ((form (format nil "(let ((fd (sb-posix:open ~S (logior sb-posix:o-creat sb-posix:o-rdwr) #o644))) (sb-posix:fcntl fd sb-posix:f-setlk (make-instance (quote sb-posix:flock) :type sb-posix:f-wrlck :whence sb-posix:seek-set :start 0 :len 0)) (write-line \"locked\") (finish-output) (sleep 60))"
+                       (uiop:native-namestring path)))
+         (process (sb-ext:run-program (uiop:native-namestring sb-ext:*runtime-pathname*)
+                                      (list "--noinform" "--no-sysinit" "--no-userinit"
+                                            "--non-interactive"
+                                            "--eval" "(require :sb-posix)"
+                                            "--eval" form)
+                                      :input nil :output :stream :error nil :wait nil)))
+    (let ((line (read-line (sb-ext:process-output process) nil "")))
+      (unless (string= line "locked")
+        (error "The lock holder did not start: ~S" line)))
+    process))
+
+(defun stop-process (process)
+  "End PROCESS and collect it."
+  (ignore-errors (sb-ext:process-kill process 9))
+  (ignore-errors (sb-ext:process-wait process))
+  (ignore-errors (sb-ext:process-close process)))
+
+(define-test a-watcher-under-the-name-only-stem-reads-its-markers
+  "A running watcher that keeps its files under the name-only stem has its park
+   and deafness markers read there, as --check-live reads them. With no watcher
+   running under that stem, its markers are not read."
+  (with-state-home ()
+    (with-scratch-bus (paths)
+      (let* ((id "probe/legacy")
+             (pid-file (hostfiles:watch-state-file "probe-bus--legacy" "pid")))
+        (setf (cursor:cursor-value (subscriber-for paths id)) 0)
+        (plant-file pid-file (format nil "1~%~A~%" id))
+        (plant-file (hostfiles:watch-state-file "probe-bus--legacy" "parked") "")
+        (plant-file (hostfiles:watch-state-file "probe-bus--legacy" "deaf")
+                    (format nil "since=1700000000 agent=legacy bus=probe-bus~%"))
+        (let ((holder (start-foreign-lock-holder pid-file)))
+          (unwind-protect
+               (let ((row (probe-row paths id)))
+                 (is eq t (getf row :parked) "the running watcher is parked")
+                 (is eql 1700000000 (getf row :deaf)))
+            (stop-process holder)))
+        (let ((row (probe-row paths id)))
+          (is eq nil (getf row :parked) "no watcher runs under that stem")
+          (is eq nil (getf row :deaf)))))))
+
 (define-test the-server-field-follows-the-hello
   "The server field is present only while a hello for the identity names a
    running process."
