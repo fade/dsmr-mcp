@@ -84,7 +84,10 @@ Subcommands:
                       already be in the local exclude. Never pushes.
                       --lines-from FILE  [--branch NAME]
   first-commit        commit the working tree of a repository with no commit. Ours
-                      or forked only.   [--subject S]
+                      or forked only. Refuses while an untracked path matches the
+                      doctor's exclude patterns (the git template's exclude file,
+                      or DSMR_GIT_EXCLUDE_TEMPLATE) and is not yet ignored.
+                      [--subject S]
   github              create a private GitHub repository from R and push it. Ours
                       only, with no origin and one commit; gh runs once.
 
@@ -640,6 +643,20 @@ cmd_gitignore() {
 
 # Make the first commit of REPO from its working tree, never staging a path the
 # local exclude ignores.
+# Refuse when an untracked path that the repository's own ignore rules leave
+# visible matches the pattern set the doctor ships (the git template's exclude
+# file, overridable by DSMR_GIT_EXCLUDE_TEMPLATE). add -A would commit it.
+refuse_unexcluded_metadata() {
+    local tpl=${DSMR_GIT_EXCLUDE_TEMPLATE:-$HOME/.config/git/template/info/exclude} leaked
+    [[ -r $tpl ]] || refuse "the exclude pattern template $tpl is missing or unreadable; nothing was committed"
+    leaked=$(comm -z -23 \
+                 <(git -C "$REPO" ls-files --others --exclude-standard -z | sort -z) \
+                 <(git -C "$REPO" ls-files --others --exclude-standard --exclude-from="$tpl" -z | sort -z) |
+             tr '\0' '\n')
+    [[ -z $leaked ]] ||
+        refuse "untracked paths that match the doctor's exclude patterns would be committed: $(head -5 <<<"$leaked" | paste -sd' '); run the project-doctor repair to add the patterns to the local exclude, then retry"
+}
+
 cmd_first_commit() {
     local subject=${1:-chore: initial commit} p footer msg bad="" sha
     require_own_repo first-commit
@@ -647,6 +664,7 @@ cmd_first_commit() {
     ignored "$PLAN_NAME" || refuse "git does not report $PLAN_NAME ignored in $REPO; add it to .git/info/exclude first"
     ignored .envrc || refuse "git does not report .envrc ignored in $REPO; add it to .git/info/exclude first"
     footer=$(commit_footer)
+    refuse_unexcluded_metadata
     git -C "$REPO" add -A
     while IFS= read -r -d '' p; do
         if git -C "$REPO" check-ignore -q --no-index -- "$p"; then bad=$p; break; fi

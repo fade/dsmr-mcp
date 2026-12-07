@@ -591,6 +591,10 @@ mkunborn() {
     printf 'code\n' >"$d/a.txt"
     printf '%s\n' "$d"
 }
+# The pattern set the doctor ships for a repository's local exclude.
+EXCL_TEMPLATE=$WORK/exclude-template
+printf '# patterns every repository carries\n.planning/\n.planning\n.claude/\nCLAUDE.md\nCONTEXT-HANDOFF.md\ngraphify-out/\n' >"$EXCL_TEMPLATE"
+export DSMR_GIT_EXCLUDE_TEMPLATE=$EXCL_TEMPLATE
 LINES=$WORK/leak-lines
 printf '.claude/\nCLAUDE.md\n' >"$LINES"
 msg_of() { git -C "$1" log -1 --format=%B "$2"; }
@@ -690,6 +694,29 @@ adopt first-commit --repo "$R"
 try "a staged path the exclude ignores refuses naming it" "$(report)" rc_has 1 "$ERR" "CLAUDE.md"
 try "that refusal left no commit" "" test -z "$(git -C "$R" rev-list --all)"
 try "that refusal left nothing staged" "" test -z "$(git -C "$R" ls-files)"
+
+R=$(mkunborn fc-leak ours)
+printf '%s\n.envrc\n' "$PLAN" >"$R/.git/info/exclude"
+printf 'secret\n' >"$R/CLAUDE.md"
+printf 'handoff\n' >"$R/CONTEXT-HANDOFF.md"
+mkdir -p "$R/.claude"
+printf '{}\n' >"$R/.claude/settings.local.json"
+adopt first-commit --repo "$R"
+try "first-commit refuses untracked files the exclude set covers" "$(report)" rc_has 1 "$ERR" "CLAUDE.md"
+try "the refusal names the handoff file" "$ERR" has "$ERR" "CONTEXT-HANDOFF.md"
+try "the refusal names the settings file" "$ERR" has "$ERR" ".claude/settings.local.json"
+try "the refusal names the doctor's repair" "$ERR" has "$ERR" "project-doctor"
+try "the refusal left no commit" "" test -z "$(git -C "$R" rev-list --all)"
+try "the refusal left nothing staged" "" test -z "$(git -C "$R" ls-files)"
+printf '.claude/\nCLAUDE.md\nCONTEXT-HANDOFF.md\n' >>"$R/.git/info/exclude"
+adopt first-commit --repo "$R"
+try "once the exclude carries the set, first-commit commits" "$(report)" rc_has 0 "$OUT" "first commit"
+try "the tree holds only the code" "$(git -C "$R" ls-tree -r --name-only HEAD)" \
+    test "$(git -C "$R" ls-tree -r --name-only HEAD | tr '\n' ' ')" = "a.txt "
+R=$(mkunborn fc-notemplate ours)
+DSMR_GIT_EXCLUDE_TEMPLATE=$WORK/no-such-template adopt first-commit --repo "$R"
+try "first-commit refuses when the pattern template is missing" "$(report)" rc_has 1 "$ERR" "no-such-template"
+try "that refusal left no commit" "" test -z "$(git -C "$R" rev-list --all)"
 
 R=$(mkunborn fc-contrib contributing)
 adopt first-commit --repo "$R"
