@@ -295,11 +295,12 @@ run time from one source, the pattern source of record. No pattern list is held 
 - When =DSMR_EXCLUDE_RECORD= names a file, the source is that file, and only the sections whose
   headers =DSMR_EXCLUDE_RECORD_SECTIONS= names are read. A header is a comment line whose text
   after the =#= starts with one of the prefixes, separated by vertical bars, and its section runs
-  to the next configured header or the next header-shaped comment line. A comment line with a
-  pattern line directly before and directly after it is a note inside the section, and the
-  entries after it are still read; every other comment line is header-shaped. Entries under any
-  other header, such as the record's own project-local entries, are never read, unless that
-  header sits between two pattern lines.
+  to the next comment line. Entries under any other header, such as the record's own
+  project-local entries, are never read. A comment line with a pattern line directly before and
+  directly after it may be a note or a header written with no blank line before it, so it ends
+  the section too, and the entries after it are not read. The reply's =not_in_record= field lists
+  each such comment in =dropped=, with its line number, its text, and the number of entries
+  after it, and the text reply names the same.
 - Otherwise the source is the git template's exclude file, =~/.config/git/template/info/exclude=,
   or the file =DSMR_GIT_EXCLUDE_TEMPLATE= names.
 

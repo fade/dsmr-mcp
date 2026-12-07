@@ -383,17 +383,39 @@ project-local header is not."
       (true (member "new-tool-state/" patterns :test #'string=))
       (false (member "leaked-local/" patterns :test #'string=)))))
 
-(define-test a-sub-comment-inside-a-section-keeps-its-entries
-  "A comment with a pattern line directly before and after it is a note inside
-the configured section, so the patterns after it are still read."
+(define-test a-comment-between-two-patterns-ends-the-section-and-reports-the-drop
+  "A comment with a pattern line directly before and after it could be a note
+or a new header, so it ends the configured section. The entries after it are
+not read, and the second value names the comment's line, its text and how
+many entries it dropped."
   (with-planted-record (path (%replace-once (%fixture-text)
                                             (format nil ".envrc~%")
                                             (format nil ".envrc~%# a note~%")))
-    (let ((patterns (record-exclude-patterns path +record-sections+)))
+    (multiple-value-bind (patterns dropped)
+        (record-exclude-patterns path +record-sections+)
       (true (member ".envrc" patterns :test #'string=))
-      (true (member "prompts/" patterns :test #'string=))
-      (is equal +record-patterns+ patterns
-          "the comment adds nothing and drops nothing"))))
+      (false (member "prompts/" patterns :test #'string=)
+             "the entry after the comment is not read")
+      (is equal '((:line 22 :text "# a note" :count 1)) dropped))))
+
+(define-test an-unconfigured-block-with-no-blank-line-before-it-is-not-read
+  "An unconfigured header written directly under the last configured entry, with
+no blank line, opens its own block: its entries are not read, and the second
+value names it.
+
+CONTROL: the unedited record drops nothing."
+  (is equal nil (nth-value 1 (record-exclude-patterns (%fixture "record")
+                                                      +record-sections+)))
+  (with-planted-record (path (%replace-once
+                              (%fixture-text)
+                              (format nil "**/.claude/assistant-daemon-state.json~%")
+                              (format nil "**/.claude/assistant-daemon-state.json~%# proving-ground lab state~%docs/research/~%")))
+    (multiple-value-bind (patterns dropped)
+        (record-exclude-patterns path +record-sections+)
+      (is equal +record-patterns+ patterns)
+      (false (member "docs/research/" patterns :test #'string=))
+      (is equal '((:line 35 :text "# proving-ground lab state" :count 1))
+          dropped))))
 
 (define-test a-comment-after-a-blank-line-ends-a-section
   "A comment line with a blank line before it is header-shaped, so it ends the

@@ -45,6 +45,7 @@
            #:template-exclude-patterns
            #:exclude-record-configuration
            #:record-exclude-patterns
+           #:record-dropped-blocks
            #:exclude-record-error
            #:exclude-record-path
            #:exclude-record-prefix
@@ -223,26 +224,45 @@ blanks following it, starts with PREFIX."
          (string/= "" trimmed)
          (not (%comment-line-p trimmed)))))
 
-(defun %section-patterns (lines start headers)
-  "Return the patterns on LINES after index START, up to the section's end.
+(defun %section-end (lines start headers)
+  "Return the index in the vector LINES where the section whose header is at
+START ends: the next index in HEADERS, the configured header indices, or the
+next comment line, or the length of LINES."
+  (loop for index from (1+ start) below (length lines)
+        when (or (member index headers)
+                 (%comment-line-p (%trim (aref lines index))))
+          return index
+        finally (return (length lines))))
 
-The section ends at the next index in HEADERS, the configured header indices,
-or at a header-shaped comment line: any comment line except a note, which has a
-pattern line directly before it and directly after it. The patterns after a
-note are read."
+(defun %section-patterns (lines start headers)
+  "Return the patterns on LINES after index START, up to %SECTION-END."
   (let ((all (coerce lines 'vector)))
-    (flet ((note-p (index)
-             (and (< 0 index (1- (length all)))
-                  (%pattern-line-p (aref all (1- index)))
-                  (%pattern-line-p (aref all (1+ index))))))
-      (parse-exclude-patterns
-       (format nil "~{~A~%~}"
-               (loop for index from (1+ start) below (length all)
-                     for line = (aref all index)
-                     until (or (member index headers)
-                               (and (%comment-line-p (%trim line))
-                                    (not (note-p index))))
-                     collect line))))))
+    (parse-exclude-patterns
+     (format nil "~{~A~%~}"
+             (coerce (subseq all (1+ start) (%section-end all start headers))
+                     'list)))))
+
+(defun %section-drop (lines start headers)
+  "Return the block a section's end may have cut off, or NIL.
+
+When the section whose header is at START ends at a comment line that is not
+in HEADERS and has a pattern line directly before and directly after it, the
+comment may be a note inside the section or the header of another block. The
+section ends there either way, and this returns (:LINE N :TEXT TEXT :COUNT K):
+the comment's 1-based line number and trimmed text, and K, the pattern lines
+after it up to the next comment line."
+  (let* ((all (coerce lines 'vector))
+         (end (%section-end all start headers)))
+    (when (and (< (1+ start) end (1- (length all)))
+               (not (member end headers))
+               (%pattern-line-p (aref all (1- end)))
+               (%pattern-line-p (aref all (1+ end))))
+      (list :line (1+ end)
+            :text (%trim (aref all end))
+            :count (loop for index from (1+ end) below (length all)
+                         for line = (aref all index)
+                         until (%comment-line-p (%trim line))
+                         count (%pattern-line-p line))))))
 
 (defun %read-record-lines (path)
   "Return the lines of the record file at PATH.
@@ -276,17 +296,20 @@ EXCLUDE-RECORD-SECTION-AMBIGUOUS for one more than one header starts with."
 
 (defun record-exclude-patterns (path sections)
   "Return the patterns under the SECTIONS headers of the record file at PATH, in
-file order.
+file order, and the blocks a section's end may have cut off.
 
 SECTIONS is a list of header prefixes. A header is a comment line whose text,
 after the #\\# and any blanks, starts with a prefix. A section holds the pattern
-lines after its header up to the next configured header or the next
-header-shaped comment line, which opens another block such as the record's
-project-local entries. A comment line with a pattern line directly before and
-directly after it is a note inside the section, not a header: the entries after
-it are read, so a note never drops the rest of a section. Every other comment
-line is header-shaped, so an entry under an unconfigured header is never
-returned unless that header sits between two pattern lines.
+lines after its header up to the next comment line, which opens another block
+such as the record's project-local entries. An entry under an unconfigured
+header is therefore never returned.
+
+A comment line with a pattern line directly before and directly after it may
+be a note inside the section or a header written with no blank line before it.
+It ends the section all the same, and the second value reports it: a list of
+(:LINE N :TEXT TEXT :COUNT K), one per section that ends at such a comment,
+giving the comment's 1-based line number and text and K, the pattern lines
+after it up to the next comment line. None of those entries is returned.
 
 Each prefix must match exactly one header and the sections together must hold a
 pattern. Signals a subtype of EXCLUDE-RECORD-ERROR otherwise, or when SECTIONS
@@ -298,7 +321,10 @@ is empty or the file cannot be read."
           (loop for start in starts
                 append (%section-patterns lines start starts))))
     (unless patterns (error 'exclude-record-empty :path path))
-    patterns))
+    (values patterns
+            (loop for start in starts
+                  for drop = (%section-drop lines start starts)
+                  when drop collect drop))))
 
 (defun template-exclude-patterns ()
   "Return the pattern set every exclude write uses, in source order.
@@ -318,6 +344,15 @@ would report every repository compliant."
           (unless (probe-file path)
             (error 'exclude-template-missing-error :path path))
           (parse-exclude-patterns (uiop:read-file-string path))))))
+
+(defun record-dropped-blocks ()
+  "Return the blocks the configured record's section ends cut off: the second
+value of RECORD-EXCLUDE-PATTERNS for DSMR_EXCLUDE_RECORD and
+DSMR_EXCLUDE_RECORD_SECTIONS. NIL when no record is configured. Signals
+EXCLUDE-RECORD-ERROR as TEMPLATE-EXCLUDE-PATTERNS does."
+  (multiple-value-bind (record sections) (exclude-record-configuration)
+    (and record
+         (nth-value 1 (record-exclude-patterns record sections)))))
 
 (defun repo-exclude-path (root)
   "Return the local exclude file of the repository at ROOT.

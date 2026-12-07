@@ -69,6 +69,7 @@
   (:import-from #:dsmr-mcp/src/project-exclude
                 #:repair-repo-exclude
                 #:template-exclude-patterns
+                #:record-dropped-blocks
                 #:exclude-record-configuration
                 #:exclude-template-path)
   ;; The disposition is recorded after the exclude step, for the same reason.
@@ -486,11 +487,14 @@ pattern covers only the PATH it spells."
          t)))
 
 (defun %not-in-record (exclude-set)
-  "Return a plist (:SOURCE P :SOURCE-KIND K :PATTERNS L) for EXCLUDE-SET.
+  "Return a plist (:SOURCE P :SOURCE-KIND K :PATTERNS L :DROPPED D) for
+EXCLUDE-SET.
 
 P and K are as %PATTERN-SOURCE returns them. L lists, in EXCLUDE-SET order, each
 pattern no pattern of the source covers: what the source's owner would have to
-add for the source alone to keep our tooling out of an index."
+add for the source alone to keep our tooling out of an index. D is
+RECORD-DROPPED-BLOCKS: each block of the record a section's end cut off, whose
+entries are not part of the pattern set."
   (multiple-value-bind (source kind) (%pattern-source)
     (let ((recorded (template-exclude-patterns)))
       (list :source source
@@ -499,7 +503,8 @@ add for the source alone to keep our tooling out of an index."
                                    (some (lambda (pattern)
                                            (%pattern-covers-p pattern path))
                                          recorded))
-                                 exclude-set)))))
+                                 exclude-set)
+            :dropped (record-dropped-blocks)))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; A tracked .gitignore that lists our patterns

@@ -1324,7 +1324,10 @@ direnv loads it again.
 Every run reports a tracked .gitignore that lists local tooling patterns, with 
 the lines to strip, in gitignore_leak, and never edits it; and reports in 
 not_in_record each pattern the local exclude carries that the pattern source of 
-record lacks. The text content names each changed, recorded-as-debt, accepted 
+record lacks. A comment between two pattern lines of the exclude record ends 
+its section, so the entries after it are not exported; not_in_record lists 
+each such comment in dropped, with its line, text, and entry count, and the 
+text names it too. The text content names each changed, recorded-as-debt, accepted 
 and unresolved item with its path, and each unresolved one with its reason and 
 the outcomes it admits.
 

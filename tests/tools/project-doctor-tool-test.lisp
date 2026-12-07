@@ -562,6 +562,73 @@ excluded patterns the source lacks."
           (false (find "CLAUDE.md" (gethash "patterns" finding) :test #'equal)
                  "a pattern the template holds is not"))))))
 
+(defun call-with-planted-record (text thunk)
+  "Call THUNK with a record file holding TEXT as the exclude pattern source,
+configured with the four section prefixes of the exclude-record fixture.
+Restores both variables and removes the file afterwards."
+  (let* ((dir (%make-temp-directory))
+         (path (merge-pathnames "record" dir))
+         (saved (list (uiop:getenv "DSMR_EXCLUDE_RECORD")
+                      (uiop:getenv "DSMR_EXCLUDE_RECORD_SECTIONS"))))
+    (unwind-protect
+         (progn
+           (with-open-file (out path :direction :output :if-exists :supersede
+                                     :if-does-not-exist :create
+                                     :external-format :utf-8)
+             (write-string text out))
+           (setf (uiop:getenv "DSMR_EXCLUDE_RECORD") (namestring path)
+                 (uiop:getenv "DSMR_EXCLUDE_RECORD_SECTIONS")
+                 "AI/planning tooling artifacts|AI-tooling (dsmr-mcp / agent prompts)|opencode-ai-artifacts|claude-code-runtime")
+           (funcall thunk path))
+      (setf (uiop:getenv "DSMR_EXCLUDE_RECORD") (or (first saved) "")
+            (uiop:getenv "DSMR_EXCLUDE_RECORD_SECTIONS") (or (second saved) ""))
+      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+
+(define-test a-block-the-record-drops-is-named-and-never-excluded
+  "An unconfigured header written directly under a configured section's last
+entry, with no blank line: its entry never reaches the local exclude, and the
+reply names the comment's line and how many entries were dropped, in
+not_in_record and in the text."
+  (let* ((fixture (uiop:read-file-string
+                   (asdf:system-relative-pathname
+                    "dsmr-mcp" "tests/exclude/fixtures/exclude-record/record")
+                   :external-format :utf-8))
+         (anchor (format nil "**/.claude/assistant-daemon-state.json~%"))
+         (at (+ (search anchor fixture) (length anchor)))
+         (text (concatenate 'string (subseq fixture 0 at)
+                            (format nil "# proving-ground lab state~%docs/research/~%")
+                            (subseq fixture at))))
+    (call-with-planted-record
+     text
+     (lambda (record)
+       (with-temp-git-repo (root :origin-url +third-party-origin-url+
+                                 :initial-file "seed" :initial-content "seed")
+         (%prepare root)
+         (let* ((reply (%call root (%args "disposition" "contributing"
+                                          "policy" "repair")))
+                (finding (gethash "not_in_record" reply))
+                (dropped (and (hash-table-p finding)
+                              (gethash "dropped" finding)))
+                (line (%line-starting "Not exported:" (%text-lines reply))))
+           (false (search "docs/research/" (%exclude-text root))
+                  "the dropped entry is not in the local exclude")
+           (true (search "**/.claude/assistant-daemon-state.json"
+                         (%exclude-text root))
+                 "control: the configured section above it is")
+           (true (and (vectorp dropped) (= 1 (length dropped)))
+                 "not_in_record carries one dropped block: ~S" dropped)
+           (when (and (vectorp dropped) (= 1 (length dropped)))
+             (let ((entry (aref dropped 0)))
+               (is = 35 (gethash "line" entry))
+               (is equal "# proving-ground lab state" (gethash "text" entry))
+               (is = 1 (gethash "count" entry))))
+           (true line "the text names the drop")
+           (when line
+             (true (search "line 35" line) "~S" line)
+             (true (search "1 entry" line) "~S" line)
+             (true (search "# proving-ground lab state" line) "~S" line)
+             (true (search (namestring record) line) "~S" line))))))))
+
 ;;; ---------------------------------------------------------------------------
 ;;; The text reply names each item
 ;;; ---------------------------------------------------------------------------

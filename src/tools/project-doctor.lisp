@@ -155,7 +155,10 @@ direnv loads it again. \
 Every run reports a tracked .gitignore that lists local tooling patterns, with \
 the lines to strip, in gitignore_leak, and never edits it; and reports in \
 not_in_record each pattern the local exclude carries that the pattern source of \
-record lacks. The text content names each changed, recorded-as-debt, accepted \
+record lacks. A comment between two pattern lines of the exclude record ends \
+its section, so the entries after it are not exported; not_in_record lists \
+each such comment in dropped, with its line, text, and entry count, and the \
+text names it too. The text content names each changed, recorded-as-debt, accepted \
 and unresolved item with its path, and each unresolved one with its reason and \
 the outcomes it admits.")
    (dsmr-mcp/src/tools/base::input-schema
@@ -328,12 +331,19 @@ Carries path, lines (objects with line and text), and whole_file."
 
 (defun %not-in-record-hash (finding)
   "Return the wire hash for the pattern-source comparison FINDING, or NIL.
-Carries source, source_kind (record or template), and patterns."
+Carries source, source_kind (record or template), patterns, and dropped
+(objects with line, text, and count)."
   (and finding
        (make-ht "source"      (or (%path-string (getf finding :source)) 'null)
                 "source_kind" (or (%name-string (getf finding :source-kind))
                                   'null)
-                "patterns"    (coerce (getf finding :patterns) 'simple-vector))))
+                "patterns"    (coerce (getf finding :patterns) 'simple-vector)
+                "dropped"     (map 'simple-vector
+                                   (lambda (block)
+                                     (make-ht "line"  (getf block :line)
+                                              "text"  (getf block :text)
+                                              "count" (getf block :count)))
+                                   (getf finding :dropped)))))
 
 (defun %source-string (source)
   "Return the wire form of a disposition SOURCE: \"argument\" or the file's path."
@@ -373,16 +383,28 @@ item. An entry naming no item is the local exclude."
             (gethash "reason" hash)
             (and outcomes (coerce outcomes 'list)))))
 
+(defun %dropped-lines (finding)
+  "Return one text line per block the record's section ends cut off, from the
+pattern-source comparison FINDING."
+  (mapcar (lambda (block)
+            (format nil "Not exported: ~D entr~:@P after line ~D of ~A (~A), a comment between two pattern lines, which ends the section above it; check whether those entries belong in that section."
+                    (getf block :count)
+                    (getf block :line)
+                    (%path-string (getf finding :source))
+                    (getf block :text)))
+          (getf finding :dropped)))
+
 (defun %summary-text (report policy)
   "Return the prose summary of REPORT under POLICY.
 
 The counts line comes first, then one line per changed, recorded-as-debt,
 accepted and unresolved entry, in that order. Already-correct items are counted
-only. After the warnings comes the step a written .envrc needs before direnv
-loads it again."
+only. After the warnings come one line per block the exclude record's section
+ends cut off (%DROPPED-LINES), then the step a written .envrc needs before
+direnv loads it again."
   (format nil "project-doctor over ~A: disposition ~A (~A), assessed as ~A.~%~
 ~D changed, ~D already correct, ~D recorded as debt, ~D accepted, ~D unresolved.~
-~{~%~A~}~{~%Warning: ~A~}~@[~%~A~]~@[~%~A~]~@[~%~A~]"
+~{~%~A~}~{~%Warning: ~A~}~{~%~A~}~@[~%~A~]~@[~%~A~]~@[~%~A~]"
           (%path-string (report-root report))
           (%name-string (report-disposition report))
           (%source-string (report-disposition-source report))
@@ -400,6 +422,7 @@ loads it again."
                 nconc (mapcar (lambda (entry) (%entry-line label entry))
                               entries))
           (report-warnings report)
+          (%dropped-lines (report-not-in-record report))
           (getf (report-envrc report) :next-step)
           (when (report-dry-run report)
             "This was a dry run. Nothing was written.")
