@@ -654,12 +654,35 @@ cmd_first_commit() {
     printf 'first commit %s\n' "$sha"
 }
 
+# Create a private GitHub repository from REPO with gh, once. Only the exit
+# status of gh is read; its own output stays for the operator.
+cmd_github() {
+    local gh status=0
+    [[ $DISPOSITION == ours ]] ||
+        refuse "$REPO is $DISPOSITION; a GitHub repository is created for repositories of ours only"
+    ! git -C "$REPO" remote get-url origin >/dev/null 2>&1 ||
+        refuse "$REPO already has an origin remote; nothing to create"
+    git -C "$REPO" rev-parse -q --verify HEAD >/dev/null 2>&1 || refuse "$REPO has no commit; run first-commit first"
+    if [[ -n ${DSMR_GH:-} ]]; then
+        gh=$DSMR_GH
+        [[ -x $gh ]] || unsupported "DSMR_GH is $gh, which is not executable"
+    else
+        gh=$(command -v gh) || unsupported "gh not found on PATH; install it or set DSMR_GH"
+    fi
+    "$gh" repo create "${REPO##*/}" --private --source "$REPO" --remote origin --push || status=$?
+    if ((status != 0)); then
+        printf '%s: gh refused (exit %s); nothing was retried\n' "$PROGNAME" "$status" >&2
+        exit 1
+    fi
+    printf 'created private GitHub repository %s\n' "${REPO##*/}"
+}
+
 main() {
     local sub="" repo_arg="" system="" config="" lines="" branch="" subject=""
     (($#)) || { usage >&2; exit 2; }
     case $1 in
         -h|--help) usage; exit 0 ;;
-        check|link|gsd|hooks|prove-load|lists|trust|gitignore|first-commit) sub=$1; shift ;;
+        check|link|gsd|hooks|prove-load|lists|trust|gitignore|first-commit|github) sub=$1; shift ;;
         *) usage_error "unknown subcommand: $1" ;;
     esac
     while (($#)); do
@@ -694,6 +717,7 @@ main() {
         trust)      cmd_trust "$config" ;;
         gitignore)  cmd_gitignore "$lines" "$branch" ;;
         first-commit) cmd_first_commit "$subject" ;;
+        github)     cmd_github ;;
         link)       cmd_link ;;
         gsd)        cmd_gsd ;;
         hooks)      cmd_hooks ;;

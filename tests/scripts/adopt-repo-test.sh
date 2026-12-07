@@ -671,5 +671,59 @@ adopt hooks --repo "$R"
 adopt first-commit --repo "$R"
 try "first-commit passes the installed commit hooks" "$(report)" rc_has 0 "$OUT" "first commit"
 
+note "github"
+# The stub stands in for gh: it appends its argv to a log (one line per call)
+# and exits with GH_STUB_STATUS. No test reaches the real gh. gh's own output is
+# not recorded here: no capture of a successful or refused `gh repo create`
+# exists, and the script reads only gh's exit status.
+GH_STUB=$WORK/stub/gh
+mkdir -p "$WORK/stub"
+cat >"$GH_STUB" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$GH_STUB_LOG"
+exit "${GH_STUB_STATUS:-0}"
+EOF
+chmod 755 "$GH_STUB"
+export GH_STUB_LOG=$WORK/gh.calls
+calls() { if [[ -e $GH_STUB_LOG ]]; then wc -l <"$GH_STUB_LOG"; else echo 0; fi; }
+
+rm -f "$GH_STUB_LOG"
+R=$(mkrepo ghours ours)
+DSMR_GH=$GH_STUB adopt github --repo "$R"
+try "github calls the stub once for a repository of ours" "$(report)" test "$RC" -eq 0 -a "$(calls)" -eq 1
+try "the call asks for a private repository named for the directory" "$(cat "$GH_STUB_LOG")" \
+    has_all "$GH_STUB_LOG" "repo create ghours" "--private" "--source $R" "--remote origin"
+try "the stub's argv file exists (the stub, not the real gh, ran)" "" test -s "$GH_STUB_LOG"
+
+for d in forked contributing; do
+    rm -f "$GH_STUB_LOG"
+    R=$(mkrepo "gh$d" "$d")
+    DSMR_GH=$GH_STUB adopt github --repo "$R"
+    try "github refuses a $d repository" "$(report)" rc_has 1 "$ERR" "ours only"
+    try "the $d refusal made no gh call" "" test "$(calls)" -eq 0
+done
+
+rm -f "$GH_STUB_LOG"
+R=$(mkrepo ghorigin ours)
+git -C "$R" remote add origin "$WORK/nowhere.git"
+DSMR_GH=$GH_STUB adopt github --repo "$R"
+try "github refuses a repository that has an origin" "$(report)" rc_has 1 "$ERR" "origin"
+try "the origin refusal made no gh call" "" test "$(calls)" -eq 0
+
+R=$(mkunborn ghunborn ours)
+DSMR_GH=$GH_STUB adopt github --repo "$R"
+try "github refuses a repository with no commit" "$(report)" rc_has 1 "$ERR" "no commit"
+try "the no-commit refusal made no gh call" "" test "$(calls)" -eq 0
+
+rm -f "$GH_STUB_LOG"
+R=$(mkrepo ghrefused ours)
+GH_STUB_STATUS=1 DSMR_GH=$GH_STUB adopt github --repo "$R"
+try "a gh refusal exits 1 and says nothing was retried" "$(report)" rc_has 1 "$ERR" "gh refused (exit 1)" "nothing was retried"
+try "a gh refusal means exactly one gh call" "$(cat "$GH_STUB_LOG")" test "$(calls)" -eq 1
+
+DSMR_GH=$WORK/stub/absent-gh adopt github --repo "$R"
+try "an unusable DSMR_GH exits 3" "$(report)" rc_has 3 "$ERR" "absent-gh"
+unset GH_STUB_LOG
+
 printf '\n%s passed, %s failed\n' "$PASSED" "$FAILED"
 [[ $FAILED -eq 0 ]]
