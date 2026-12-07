@@ -1348,7 +1348,7 @@ detached watcher, its pid file.
                               (probe-file (%detach-file stem "parked"))
                               (let ((deaf (%detach-file stem "deaf")))
                                 (and (probe-file deaf)
-                                     (%marker-since deaf)))
+                                     (heartbeat:marker-since deaf)))
                               verbs-absent)
               (if (eq status :live) 0 1)))))
 
@@ -2836,17 +2836,6 @@ detached watcher, its pid file.
                             (make-deaf-watch :self-id self-id :bus bus :stem stem
                                              :threshold deaf-seconds)))))
 
-(defun %marker-since (path)
-  "The Unix time recorded as `since=` in the marker file at PATH, or :UNKNOWN
-   when the file cannot be read or carries no such field."
-  (let* ((text (ignore-errors (uiop:read-file-string path)))
-         (start (and text (search "since=" text))))
-    (or (and start
-             (ignore-errors
-              (parse-integer text :start (+ start (length "since="))
-                                  :junk-allowed t)))
-        :unknown)))
-
 (defun %park-targets (bus self-id all-buses-p)
   "The marker stems --park and --unpark act on, each paired with its bus: the
    one for SELF-ID on BUS, or with ALL-BUSES-P one for every bus SELF-ID has a
@@ -3679,6 +3668,40 @@ detached watcher, its pid file.
                  (say-and-exit (%idle-line wake-seconds))))
             (t (no-watcher (or which "default")))))))))
 
+(defun %watch-paths (opts)
+  "The bus and paths a watch resolves from OPTS, as a plist: :BUS, :WAL-PATH,
+   :CURSORS-DIR, :WATCH-DIR, :SELF-ID and :BEAT-PATH. The bus is resolved first
+   and every default hangs off it; an explicit --wal or --cursors-dir wins over
+   its default, while the watch directory, and so the beat, always follows the
+   resolved bus. :SELF-ID and :BEAT-PATH are NIL when no identity resolves.
+   Signals INVALID-BUS-NAME for an unusable bus name."
+  (let* ((bus (%resolve-bus opts))
+         (wal-path (if (opt-wal opts)
+                       (pathname (opt-wal opts))
+                       (default-wal-path bus)))
+         (cursors-dir (if (opt-cursors-dir opts)
+                          (uiop:ensure-directory-pathname (opt-cursors-dir opts))
+                          (default-cursors-dir bus)))
+         (watch-dir (default-watch-dir bus))
+         (self-id (%resolve-self-id opts)))
+    (list :bus bus
+          :wal-path wal-path
+          :cursors-dir cursors-dir
+          :watch-dir watch-dir
+          :self-id self-id
+          :beat-path (and self-id (heartbeat:beat-path self-id watch-dir)))))
+
+(defun %poll-beat (paths &key mode baseline poll-ms)
+  "Write the heartbeat for the watch PATHS describes (see %WATCH-PATHS),
+   recording the log it reads and the bus it resolved. Does nothing when PATHS
+   has no beat path. Never signals."
+  (let ((beat-path (getf paths :beat-path)))
+    (when beat-path
+      (heartbeat:write-beat beat-path :mode mode :baseline baseline
+                                      :poll-ms poll-ms
+                                      :wal (getf paths :wal-path)
+                                      :bus (getf paths :bus)))))
+
 (defun main ()
   "Entry point. Parse argv, resolve who this watch is for, arm a baseline, and
    watch; or, under --check-live, report the running watch's heartbeat and exit
@@ -3748,16 +3771,12 @@ detached watcher, its pid file.
         ;; About a bus but not about an identity.
         (when (opt-host-restore-p opts)
           (%host-restore opts (%resolve-bus opts)))
-        (let* ((bus (%resolve-bus opts))
-               (wal-path (if (opt-wal opts)
-                             (pathname (opt-wal opts))
-                             (default-wal-path bus)))
-               (cursors-dir (if (opt-cursors-dir opts)
-                                (uiop:ensure-directory-pathname (opt-cursors-dir opts))
-                                (default-cursors-dir bus)))
-               (watch-dir (default-watch-dir bus))
-               (self-id (%resolve-self-id opts))
-               (beat-path (and self-id (heartbeat:beat-path self-id watch-dir))))
+        (let* ((paths (%watch-paths opts))
+               (bus (getf paths :bus))
+               (wal-path (getf paths :wal-path))
+               (cursors-dir (getf paths :cursors-dir))
+               (self-id (getf paths :self-id))
+               (beat-path (getf paths :beat-path)))
           (when (opt-check-p opts)
             (%check-live self-id beat-path (opt-live-window-seconds opts) bus))
           (when (opt-park-p opts)
@@ -3796,10 +3815,8 @@ detached watcher, its pid file.
                      (%note-poll)
                      ;; Does nothing outside the detached watcher.
                      (%deaf-sample)
-                     (when beat-path
-                       (heartbeat:write-beat beat-path :mode mode :baseline baseline
-                                                       :poll-ms poll-ms
-                                                       :wal wal-path :bus bus))))
+                     (%poll-beat paths :mode mode :baseline baseline
+                                       :poll-ms poll-ms)))
               (unwind-protect
                    (cond
                      ((opt-detached-child-p opts)

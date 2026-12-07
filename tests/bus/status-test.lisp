@@ -41,7 +41,8 @@
                     (#:wal #:dsmr-mcp/src/bus/wal)
                     (#:archive #:dsmr-mcp/src/bus/archive)
                     (#:roster #:dsmr-mcp/src/bus/roster)
-                    (#:heartbeat #:dsmr-mcp/src/bus/heartbeat)))
+                    (#:heartbeat #:dsmr-mcp/src/bus/heartbeat)
+                    (#:hostfiles #:dsmr-mcp/src/bus/hostfiles)))
 
 (in-package #:dsmr-mcp/tests/bus/status-test)
 
@@ -596,3 +597,100 @@
         (is eq :live (getf row :status))
         (is eq nil (getf row :wal))
         (is eq :unknown (getf row :armed-on-this-bus))))))
+
+;;; ------------------------------------------- what else bears on hearing
+
+(defun call-with-state-home (thunk)
+  "Run THUNK with XDG_STATE_HOME set to a fresh empty directory, then restore
+   the inherited value and remove the directory. Park and deafness markers live
+   under the state home, never under a bus root."
+  (let ((previous (uiop:getenv "XDG_STATE_HOME"))
+        (dir (ensure-directories-exist
+              (merge-pathnames
+               (format nil "dsmr-status-state-~D-~D/"
+                       (sb-posix:getpid)
+                       (random 100000000 (make-random-state t)))
+               (uiop:temporary-directory)))))
+    (unwind-protect
+         (progn (sb-posix:setenv "XDG_STATE_HOME" (namestring dir) 1)
+                (funcall thunk))
+      (if previous
+          (sb-posix:setenv "XDG_STATE_HOME" previous 1)
+          (ignore-errors (sb-posix:unsetenv "XDG_STATE_HOME")))
+      (ignore-errors (uiop:delete-directory-tree dir :validate t)))))
+
+(defmacro with-state-home (() &body body)
+  `(call-with-state-home (lambda () ,@body)))
+
+(defun watcher-file (id type)
+  "The watcher state file of TYPE for ID on the probe bus, named the way the
+   watcher names it."
+  (hostfiles:watch-state-file (hostfiles:detach-stem "probe-bus" id) type))
+
+(defun plant-file (path text)
+  "Write TEXT to PATH, creating its directory."
+  (ensure-directories-exist path)
+  (with-open-file (out path :direction :output :if-exists :supersede
+                            :if-does-not-exist :create)
+    (write-string text out)))
+
+(defun probe-row (paths id)
+  "The beat row for ID with the bus read as the probe bus, after a live beat on
+   this bus's own log."
+  (let ((watch-dir (merge-pathnames "watch/" (broker:bus-paths-root paths))))
+    (heartbeat:write-beat (heartbeat:beat-path id watch-dir)
+                          :mode :event :baseline 0 :poll-ms 250
+                          :wal (broker:bus-paths-wal paths) :bus "probe-bus")
+    (beat-row (getf (getf (status:identity-visibility paths :watch-dir watch-dir
+                                                             :bus "probe-bus")
+                          :watch-beat)
+                    :value)
+              id)))
+
+(define-test a-parked-identity-reads-parked
+  "The park marker the watcher reads is what sets the field, in both
+   directions."
+  (with-state-home ()
+    (with-scratch-bus (paths)
+      (setf (cursor:cursor-value (subscriber-for paths "probe/parking")) 0)
+      (setf (cursor:cursor-value (subscriber-for paths "probe/other")) 0)
+      (is eq nil (getf (probe-row paths "probe/parking") :parked)
+          "no marker reads not parked")
+      (plant-file (watcher-file "probe/parking" "parked") "")
+      (is eq t (getf (probe-row paths "probe/parking") :parked)
+          "the marker reads parked")
+      (is eq nil (getf (probe-row paths "probe/other") :parked)
+          "and a marker for one identity parks no other"))))
+
+(define-test a-deaf-marker-is-reported-with-its-epoch
+  "A deafness marker reads as the epoch it records, an unreadable one as
+   unknown, and none as no deafness."
+  (with-state-home ()
+    (with-scratch-bus (paths)
+      (setf (cursor:cursor-value (subscriber-for paths "probe/deafened")) 0)
+      (is eq nil (getf (probe-row paths "probe/deafened") :deaf))
+      (plant-file (watcher-file "probe/deafened" "deaf")
+                  (format nil "since=1700000000 agent=probe bus=probe-bus~%"))
+      (is eql 1700000000 (getf (probe-row paths "probe/deafened") :deaf))
+      (plant-file (watcher-file "probe/deafened" "deaf") "garbled")
+      (is eq :unknown (getf (probe-row paths "probe/deafened") :deaf)
+          "a marker that cannot be read still reads as deaf"))))
+
+(define-test the-server-field-follows-the-hello
+  "The server field is present only while a hello for the identity names a
+   running process."
+  (with-scratch-bus (paths)
+    (let* ((id "probe/served")
+           (hello (heartbeat:hello-path
+                   id (merge-pathnames "watch/" (broker:bus-paths-root paths)))))
+      (setf (cursor:cursor-value (subscriber-for paths id)) 0)
+      (is eq :absent (getf (probe-row paths id) :server) "no hello")
+      (true (heartbeat:write-hello hello :bus "probe-bus" :agent "served"))
+      (is eq :present (getf (probe-row paths id) :server)
+          "a hello naming this running process")
+      (plant-file hello
+                  (format nil "(:pid ~D :bus \"probe-bus\" :agent \"served\" :written 0)"
+                          (sb-ext:process-pid
+                           (sb-ext:run-program "/bin/true" '() :wait t))))
+      (is eq :absent (getf (probe-row paths id) :server)
+          "a hello left by a server that has exited"))))

@@ -49,6 +49,8 @@
            #:write-hello
            #:read-hello
            #:remove-hello
+           #:watcher-state-path
+           #:marker-since
            #:+default-live-window-seconds+))
 
 (in-package #:dsmr-mcp/src/bus/heartbeat)
@@ -224,3 +226,24 @@
   "Remove the server hello at PATH if present. Never signals."
   (ignore-errors (when (probe-file path) (delete-file path)))
   (values))
+
+;;; The state files a detached watcher keeps under the state home: their paths
+;;; come from the host-file leaf, and the deafness marker's one field is read
+;;; here, so the watcher's probe and the MCP core's inspection agree on both.
+
+(defun watcher-state-path (bus self-id type)
+  "The watcher state file of TYPE (\"parked\", \"deaf\", \"pid\", ...) for the
+   full bus id SELF-ID on BUS, NIL standing for the unnamed bus: the path the
+   detached watcher writes, named by the host-file leaf."
+  (hostfiles:watch-state-file (hostfiles:detach-stem bus self-id) type))
+
+(defun marker-since (path)
+  "The Unix time recorded as `since=` in the marker file at PATH, or :UNKNOWN
+   when the file cannot be read or carries no such field. Never signals."
+  (let* ((text (ignore-errors (uiop:read-file-string path)))
+         (start (and text (search "since=" text))))
+    (or (and start
+             (ignore-errors
+              (parse-integer text :start (+ start (length "since="))
+                                  :junk-allowed t)))
+        :unknown)))

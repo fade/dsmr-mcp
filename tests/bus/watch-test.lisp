@@ -65,6 +65,11 @@
                 ;; internal: the line and exit status --check-live answers
                 ;; with, computed without printing or exiting.
                 #:%check-live-answer
+                ;; internal: the paths a watch resolves and the beat its poll
+                ;; loop writes, taken out of main so a beat can be written as
+                ;; main writes it without starting a process.
+                #:%watch-paths
+                #:%poll-beat
                 #:opt-wal
                 #:opt-bus
                 #:opt-after
@@ -154,6 +159,7 @@
                 #:write-beat
                 #:beat-status
                 #:beat-liveness
+                #:read-beat
                 #:hello-path
                 #:write-hello
                 #:read-hello
@@ -2163,3 +2169,34 @@
         (multiple-value-bind (line status) (%check-live-answer id beat 100 bus)
           (true (ends-with-p " verbs=absent" line) line)
           (is eql 0 status))))))
+
+(define-test a-watch-on-a-foreign-log-records-that-log-in-its-beat
+  ;; Recorded from a run of main with --bus a --wal <bus b's log>: the beat
+  ;; lands under bus a's watch directory. Paths resolved as main resolves them
+  ;; and a poll loop beating as main's does: the beat stays under the resolved
+  ;; bus and names the foreign log it reads.
+  (with-state-home (home)
+    (let* ((foreign (merge-pathnames "dsmr-mcp/bus/beat-other/bus.wal" home))
+           (paths (%watch-paths
+                   (%parse-args (list "--bus" "beat-here"
+                                      "--wal" (uiop:native-namestring foreign)
+                                      "--agent" "probe"
+                                      "--namespace" "/tmp/beat-probe/"))))
+           (beat (getf paths :beat-path)))
+      (ensure-directories-exist foreign)
+      (append-record foreign 1 "x")
+      (false (watch-until-foreign (getf paths :wal-path) 1
+                                  :poll-ms 5 :recycle-seconds 0.05
+                                  :self-id (getf paths :self-id)
+                                  :on-poll (lambda ()
+                                             (%poll-beat paths :mode :event
+                                                               :baseline 1
+                                                               :poll-ms 5))))
+      (is equal (uiop:native-namestring (default-watch-dir "beat-here"))
+          (uiop:native-namestring (uiop:pathname-directory-pathname beat))
+          "the beat follows the resolved bus, not the log")
+      (let ((plist (read-beat beat)))
+        (is eql (sb-posix:getpid) (getf plist :pid))
+        (is equal (uiop:native-namestring foreign) (getf plist :wal)
+            "the beat names the log the watch reads")
+        (is equal "beat-here" (getf plist :bus))))))
