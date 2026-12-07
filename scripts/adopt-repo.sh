@@ -466,6 +466,8 @@ cmd_trust() {
         refuse "$REPO is a contributing repository; trust is left to the stall check"
     command -v jq >/dev/null || unsupported "jq not found on PATH"
     [[ -f $file ]] || refuse "no Claude Code config at $file; pass --claude-config FILE"
+    # Write through a symlink to its target, so the link survives the replace.
+    file=$(readlink -f -- "$file")
     case $(trust_state "$file") in
         yes) printf 'trust %s already trusted\n' "$key"; return 0 ;;
         unknown) refuse "cannot read the trust flag in $file; check that it is valid JSON" ;;

@@ -516,6 +516,19 @@ EOF
     try "the config stays mode 600 after the retry" "$(mode_of "$CFG")" test "$(mode_of "$CFG")" = 600
     unset WRAP_REAL_JQ WRAP_LOG WRAP_FLAG WRAP_TARGET
 
+    # A config that is a symlink stays a symlink; its target is rewritten.
+    R=$(mkrepo trustlink ours)
+    mkdir -p "$WORK/cfg-link-real" "$WORK/cfg-link"
+    mkconfig "$WORK/cfg-link-real/dotfiles-claude.json" "$R"
+    ln -s "$WORK/cfg-link-real/dotfiles-claude.json" "$WORK/cfg-link/.claude.json"
+    adopt trust --repo "$R" --claude-config "$WORK/cfg-link/.claude.json"
+    try "trust through a symlink exits 0" "$(report)" rc_has 0 "$OUT" "trust $R set"
+    try "the config path is still a symlink" "$(ls -l "$WORK/cfg-link/.claude.json")" test -L "$WORK/cfg-link/.claude.json"
+    try "the symlink still points at the same target" "$(readlink "$WORK/cfg-link/.claude.json")" \
+        test "$(readlink "$WORK/cfg-link/.claude.json")" = "$WORK/cfg-link-real/dotfiles-claude.json"
+    try "the target holds the flag true" "" test "$(flag_of "$WORK/cfg-link-real/dotfiles-claude.json" "$R")" = true
+    try "the target stays mode 600" "" test "$(mode_of "$WORK/cfg-link-real/dotfiles-claude.json")" = 600
+
     try "no case printed the secret" "" lacks "$ALLOUT" "$SENTINEL"
     BACKUPS_AFTER=$(count_orig_backups)
     printf '        original-HOME trust backups before %s, after %s\n' "$BACKUPS_BEFORE" "$BACKUPS_AFTER"

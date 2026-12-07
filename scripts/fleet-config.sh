@@ -306,7 +306,7 @@ fc_write_lines() {
 # FILE, default 1), back FILE up, and rename TMP over FILE. TMP is removed when
 # a check fails. FC_BACKUP names the backup.
 fc_replace() {
-    local file=$1 tmp=$2 validator=$3 shrink=${4:-1}
+    local file=$1 tmp=$2 validator=$3 shrink=${4:-1} real
     if ! _fc_shape_ok "$file" "$tmp" "$shrink"; then
         printf '%s: %s: the edited text is truncated or short a line; the file is unchanged\n' "${FC_PROG:-fleet-config.sh}" "$file" >&2
         rm -f -- "$tmp"
@@ -322,8 +322,10 @@ fc_replace() {
         rm -f -- "$tmp"
         return 1
     fi
-    chmod --reference="$file" -- "$tmp" 2>/dev/null || chmod 644 -- "$tmp"
-    mv -f -- "$tmp" "$file"
+    # Replace the file a symlink points at, so the link survives.
+    real=$(readlink -f -- "$file") || real=$file
+    chmod --reference="$real" -- "$tmp" 2>/dev/null || chmod 644 -- "$tmp"
+    mv -f -- "$tmp" "$real"
 }
 
 # fc_track PATH: have the caller's EXIT trap remove PATH.
@@ -334,7 +336,9 @@ fc_track() {
 # fc_mktmp FILE: create a temporary file beside FILE and set FC_TMP to its
 # path. Called directly, never in a command substitution, so FC_TMPS records it.
 fc_mktmp() {
-    FC_TMP=$(mktemp "${1%/*}/.${1##*/}.XXXXXX") || return 1
+    local real
+    real=$(readlink -f -- "$1") || return 1
+    FC_TMP=$(mktemp "${real%/*}/.${real##*/}.XXXXXX") || return 1
     FC_TMPS+=("$FC_TMP")
 }
 

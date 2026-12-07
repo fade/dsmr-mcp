@@ -330,6 +330,21 @@ try "the map is byte-identical" "size $(stat -c %s "$MAP")" same "$(sha "$MAP")"
 try "the map has no temporary file beside it" "$(ls -A "$G")" same "$(find "$G" -maxdepth 1 -name '.map.org.*' | wc -l)" 0
 try "the failure names the file" "$OUT" has "$MAP"
 
+note "add: a symlinked config and map stay symlinks"
+fixture add-symlinks
+mkdir -p "$G/dotfiles"
+mv "$CFG/alpha.conf" "$G/dotfiles/alpha.conf"
+mv "$MAP" "$G/dotfiles/map.org"
+ln -s "$G/dotfiles/alpha.conf" "$CFG/alpha.conf"
+ln -s "$G/dotfiles/map.org" "$MAP"
+fm add alpha kappa --no-launch
+try "add through symlinks exits 0" "rc=$RC out=$OUT" rc_is 0
+try "the config is still a symlink" "$(ls -l "$CFG")" test -L "$CFG/alpha.conf"
+try "the map is still a symlink" "$(ls -l "$G")" test -L "$MAP"
+try "the config target gained the member" "$(cat "$G/dotfiles/alpha.conf")" file_has "$G/dotfiles/alpha.conf" "kappa"
+try "the map target gained the row" "$(cat "$G/dotfiles/map.org")" file_has "$G/dotfiles/map.org" "=kappa="
+try "no temporary file sits beside the links" "$(ls -A "$CFG" "$G")" same "$(find "$CFG" "$G" -maxdepth 1 -name '.*.??????' | wc -l)" 0
+
 note "add: --no-launch and --dry-run"
 fixture add-nolaunch
 fm add alpha kappa --no-launch
