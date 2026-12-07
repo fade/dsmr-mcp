@@ -641,6 +641,43 @@ SBCL with it as its tree, finds it. No part of the reply advises load-asd."
                     "reply still advises load-asd: ~A" text))
         (ignore-errors (asdf:clear-system name))))))
 
+(define-test an-unregistered-projects-load-step-agrees-with-its-registration
+  "Outside every configured tree no next step tells the caller to run
+load-system or run-tests, which cannot find the system in this image; the load
+and test steps name the worker rooted at the project or a fresh SBCL with it as
+its tree. On a configured tree the load step still names load-system."
+  (with-temp-project-root (session root)
+    (let ((name "unregistered-load-proj"))
+      (unwind-protect
+           (let ((steps (coerce (gethash "next_steps"
+                                         (%call-scaffold root "name" name
+                                                         "license" "MIT"))
+                                'list)))
+             (false (find-if (lambda (step) (search "run load-system" step)) steps)
+                    "a next step advises load-system: ~S" steps)
+             (false (find-if (lambda (step) (search "run run-tests" step)) steps)
+                    "a next step advises run-tests: ~S" steps)
+             (true (find-if (lambda (step)
+                              (and (uiop:string-prefix-p "To load:" step)
+                                   (search "worker rooted at" step)
+                                   (search "fresh SBCL" step)))
+                            steps)
+                   "no load step names the worker or the fresh SBCL: ~S" steps))
+        (ignore-errors (asdf:clear-system name)))))
+  (with-temp-project-root (session root)
+    (let ((name "registered-load-proj"))
+      (unwind-protect
+           (with-cl-source-registry ((format nil "~A/:~@[~A~]"
+                                             (namestring root)
+                                             (uiop:getenv "CL_SOURCE_REGISTRY")))
+             (let ((steps (coerce (gethash "next_steps"
+                                           (%call-scaffold root "name" name
+                                                           "license" "MIT"))
+                                  'list)))
+               (true (find-if (lambda (step) (search "run load-system" step)) steps)
+                     "the registered reply lost its load step: ~S" steps)))
+        (ignore-errors (asdf:clear-system name))))))
+
 ;;; --- an image that started before the scaffold -------------------------------
 
 (defun %late-registration-answers (tree)

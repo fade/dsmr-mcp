@@ -275,12 +275,24 @@ In an image that started before this scaffold: (asdf:clear-source-registry), the
 ASDF source-registry tree. A hermetic worker rooted at ~A, or a fresh SBCL with ~
 that directory as its source-registry tree, finds it."
                                            name (namestring target-dir)))
-                               (format nil
-                                       "To load: run load-system with {\"system\": ~S}"
-                                       name)
-                               (format nil
-                                       "To test: run run-tests with {\"system\": ~S}"
-                                       (format nil "~A/tests" name))
+                               ;; Unregistered, load-system and run-tests in
+                               ;; this image cannot find the system, so the
+                               ;; load and test steps name where they can.
+                               (if (eq registration :source-registry)
+                                   (format nil
+                                           "To load: run load-system with {\"system\": ~S}"
+                                           name)
+                                   (format nil
+                                           "To load: load ~S in a hermetic worker rooted at ~A, ~
+or in a fresh SBCL with that directory as its source-registry tree."
+                                           name (namestring target-dir)))
+                               (if (eq registration :source-registry)
+                                   (format nil
+                                           "To test: run run-tests with {\"system\": ~S}"
+                                           (format nil "~A/tests" name))
+                                   (format nil
+                                           "To test: test ~S in that worker or fresh SBCL."
+                                           (format nil "~A/tests" name)))
                                (format nil
                                        "To edit: use lisp-edit-form with paths under ~A"
                                        (namestring target-dir)))))
