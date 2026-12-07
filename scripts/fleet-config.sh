@@ -8,8 +8,12 @@
 # sourced:
 #
 #   - A # starts a comment that runs to the end of the line.
-#   - A line holding only #NAME (one token, no space after the #) is a disabled
-#     member. Prose comments carry a space after the #, as in "# Disabled:".
+#   - A line "# member NAME" is a disabled member; the writers emit this form.
+#     The older "#NAME" (one token, no space after the #) is still read when
+#     NAME is a repository name, an absolute path, or a ~/ path, so a comment
+#     such as #TODO reads as a disabled member of a repository that does not
+#     exist: fleet-member.sh lists it as unresolvable-disabled, not as a member.
+#     Prose comments carry a space after the #, as in "# Disabled:".
 #   - A line holding one field is a member: a name under the workspace, an
 #     absolute path, or a ~/ path.
 #   - A line holding two fields whose first is one of these keys is a directive:
@@ -65,6 +69,23 @@ _fc_err() {
     printf '%s: %s:%s: %s\n' "${FC_PROG:-fleet-config.sh}" "$file" "$1" "$2" >&2
 }
 
+# _fc_disabled_token TEXT: succeed and set _FC_DTOK to the member token when
+# the trimmed comment line TEXT is a disabled member: "# member TOKEN" (the form
+# the writers emit) or the older "#TOKEN" with TOKEN a repository name, an
+# absolute path, or a ~/ path. A comment such as a rule of dashes is not a
+# member.
+_FC_DTOK=
+_fc_disabled_token() {
+    local re_new='^#[[:space:]]*member[[:space:]]+([^[:space:]#]+)$'
+    local re_old='^#([A-Za-z0-9][A-Za-z0-9._-]*|/[^[:space:]#]+|~/[^[:space:]#]+)$'
+    _FC_DTOK=
+    if [[ $1 =~ $re_new ]] || [[ $1 =~ $re_old ]]; then
+        _FC_DTOK=${BASH_REMATCH[1]}
+        return 0
+    fi
+    return 1
+}
+
 # fc_read FILE WORKSPACE: parse FILE into the FC_ results.
 #
 #   FC_DIR             resolved fleet directory
@@ -109,8 +130,8 @@ fc_read() {
         raw=${raw%$'\r'}
         text=${raw#"${raw%%[![:space:]]*}"}
         text=${text%"${text##*[![:space:]]}"}
-        if [[ $text =~ ^#([^[:space:]#]+)$ ]]; then
-            FC_DISABLED+=("${BASH_REMATCH[1]}")
+        if _fc_disabled_token "$text"; then
+            FC_DISABLED+=("$_FC_DTOK")
             FC_DISABLED_LINES+=("$lineno")
             continue
         fi
@@ -335,8 +356,8 @@ _fc_classify() {
     _FC_TOKEN=
     text=${raw#"${raw%%[![:space:]]*}"}
     text=${text%"${text##*[![:space:]]}"}
-    if [[ $text =~ ^#([^[:space:]#]+)$ ]]; then
-        tok=${BASH_REMATCH[1]}
+    if _fc_disabled_token "$text"; then
+        tok=$_FC_DTOK
         kind=disabled
     else
         line=${raw%%#*}
@@ -413,7 +434,7 @@ _fc_set_member_locked() {
             active)
                 seen_active=1
                 case $state in
-                    disabled) out+=("#$_FC_TOKEN"); changed=1 ;;
+                    disabled) out+=("# member $_FC_TOKEN"); changed=1 ;;
                     absent) changed=1; dropped=$((dropped + 1)) ;;
                     *) out+=("$line") ;;
                 esac

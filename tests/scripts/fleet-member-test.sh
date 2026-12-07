@@ -368,7 +368,7 @@ fixture rm-run
 before=$(snapshot "$WS/gamma")
 fm remove alpha gamma
 try "remove exits 0" "rc=$RC out=$OUT" rc_is 0
-try "her config line is commented" "$(cat "$CFG/alpha.conf")" file_has "$CFG/alpha.conf" "#gamma"
+try "her config line is commented" "$(cat "$CFG/alpha.conf")" file_has "$CFG/alpha.conf" "# member gamma"
 try "no active line remains" "$(cat "$CFG/alpha.conf")" same "$(grep -c -x gamma "$CFG/alpha.conf")" 0
 try "the report shows the recorded park answer" "$OUT" has "park gamma parked bus=alpha"
 try "the park call names her agent and namespace" "$(watch_log)" \
@@ -396,7 +396,7 @@ fm remove alpha gamma
 try "a sister with no watcher is removed" "rc=$RC out=$OUT" rc_is 0
 try "the report says no watcher was running" "$OUT" \
     last_line_is "removed: gamma (config line commented, no watcher was running)"
-try "her line is commented" "$(cat "$CFG/alpha.conf")" file_has "$CFG/alpha.conf" "#gamma"
+try "her line is commented" "$(cat "$CFG/alpha.conf")" file_has "$CFG/alpha.conf" "# member gamma"
 try "the no-watcher case never reaped" "$(watch_log)" file_lacks "$FMT_LOGS/watch.argv" "--reap"
 
 fixture rm-unparked
@@ -405,7 +405,7 @@ fm remove alpha gamma
 try "a live watcher that is not parked fails" "rc=$RC out=$OUT" rc_nonzero
 try "the failure names the line it read" "$OUT" has "live pid=304738 age_s=0 bus=alpha readers=0"
 try "the failure says how to park by hand" "$OUT" has "--park --all-buses --agent gamma --namespace $WS/gamma/"
-try "her config line stays commented" "$(cat "$CFG/alpha.conf")" file_has "$CFG/alpha.conf" "#gamma"
+try "her config line stays commented" "$(cat "$CFG/alpha.conf")" file_has "$CFG/alpha.conf" "# member gamma"
 try "the failure is not reported as removed" "$OUT" lacks "removed:"
 
 # Suffixes after parked=1 (` deaf=<epoch>`, ` verbs=absent`) come from the
@@ -703,6 +703,20 @@ fm check alpha
 try "an absolute path to a repository that is not a worktree still needs a row" "rc=$RC out=$OUT" rc_is 1
 try "it is only-config" "$OUT" has "only-config plainrepo"
 try "the worktree is still not named" "$OUT" lacks "only-config wt-kappa"
+
+note "check: a one-token comment is not a disabled member"
+check_fixture check-comments "$REGISTERED" "$REGISTERED"
+printf '#TODO\n#----\n#old\n' >>"$CFG/alpha.conf"
+fm check alpha
+try "one-token comments are not drift" "rc=$RC out=$OUT" rc_is 0
+try "a comment token with no directory is not a member" "$OUT" lacks "only-config TODO"
+try "it is named as an unresolvable disabled line" "$OUT" has "unresolvable-disabled TODO"
+try "a rule of dashes is not read at all" "$OUT" lacks "unresolvable-disabled ----"
+printf '# member kappa\n' >>"$CFG/alpha.conf"
+fm list alpha
+try "the explicit form is a disabled member" "$OUT" has "disabled  kappa"
+fm add alpha kappa --no-launch
+try "add reads the explicit form back to active" "$(cat "$CFG/alpha.conf")" file_lacks "$CFG/alpha.conf" "# member kappa"
 
 note "check: a name with an underscore, and another fleet's bus"
 check_fixture check-underscore "$REGISTERED sys_one" "$REGISTERED sys_one"

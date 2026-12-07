@@ -80,8 +80,10 @@ REPO is a name under $WORKSPACE, an absolute path, or a ~/ path.
   check   compare the config, the map's Members table, and the host's
           registrations on the fleet's bus. Prints only-config, only-map,
           unlisted-registration, unreadable-map-row (a Members row whose repo
-          cell lacks =name= markup), and the note not-registered. Exits 1 on
-          any line but the note. A config line naming a linked worktree by
+          cell lacks =name= markup), and the notes not-registered and
+          unresolvable-disabled (a "#word" comment naming no directory).
+          Exits 1 on any line but a note. A comment line "# member NAME" is
+          a disabled member; remove writes that form. A config line naming a linked worktree by
           absolute path needs no map row.
 
   --no-launch   record her and tag her, but open no tab
@@ -685,9 +687,11 @@ cmd_retire() {
 # repositories of a scan that are excluded.
 MEM_NAMES=() EXCL_NAMES=()
 declare -A MEM_STATE=() MEM_PATH=() EXCL_PATH=() MEM_WORKTREE=()
+UNRESOLVED=()
 collect_members() {
     local i r d name x
     local -A excluded=()
+    UNRESOLVED=()
     MEM_NAMES=()
     EXCL_NAMES=()
     MEM_WORKTREE=()
@@ -717,6 +721,12 @@ collect_members() {
         r=$(readlink -m -- "$r")
         name=${r##*/}
         [[ -z ${MEM_STATE[$name]-} ]] || continue
+        # A one-token comment (#TODO) reads as a disabled member of a directory
+        # that does not exist; it is reported apart, never as a member.
+        if [[ ! -d $r ]]; then
+            UNRESOLVED+=("${FC_DISABLED[i]}")
+            continue
+        fi
         MEM_NAMES+=("$name")
         MEM_STATE[$name]=disabled
         MEM_PATH[$name]=$r
@@ -755,6 +765,9 @@ cmd_list() {
     done
     for n in "${EXCL_NAMES[@]}"; do
         printf '%-9s %-24s %s\n' excluded "$n" "${EXCL_PATH[$n]}"
+    done
+    for n in "${UNRESOLVED[@]}"; do
+        printf 'unresolvable-disabled %s\n' "$n"
     done
 }
 
@@ -819,6 +832,7 @@ cmd_check() {
             [[ ${MEM_STATE[$n]} == active && -z ${registered[$n]-} ]] && printf 'not-registered %s\n' "$n"
         done
     fi
+    for n in "${UNRESOLVED[@]}"; do printf 'unresolvable-disabled %s\n' "$n"; done
     if ((!drift)); then
         printf 'ok: no drift in fleet %s\n' "$M_LEADER"
     fi
