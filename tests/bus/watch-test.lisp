@@ -157,7 +157,11 @@
                 #:hello-path
                 #:write-hello
                 #:read-hello
-                #:remove-hello))
+                #:remove-hello)
+  ;; internal: the hello writer the MCP server calls at startup, so the server
+  ;; side and the probe side are held to one identity.
+  (:import-from #:dsmr-mcp/src/run
+                #:%write-server-hello))
 
 (in-package #:dsmr-mcp/tests/bus/watch-test)
 
@@ -2136,3 +2140,26 @@
       ;; Removing an absent hello is quiet.
       (remove-hello path)
       (false (probe-file path)))))
+
+(define-test the-server-hello-and-the-probe-agree
+  ;; The server's writer and the watcher's probe, each resolving the identity
+  ;; its own way, over one state root. A change to either side's identity rule
+  ;; makes the first probe read verbs=absent.
+  (with-state-home (home)
+    (let* ((opts (%parse-args '("--agent" "probe"
+                                "--namespace" "/tmp/hello-pair/"
+                                "--bus" "hello-pair")))
+           (bus (%resolve-bus opts))
+           (id (%resolve-self-id opts))
+           (beat (beat-path id (default-watch-dir bus))))
+      (write-beat beat :mode :stream :baseline 0 :poll-ms 250)
+      (let ((hello (%write-server-hello "/tmp/hello-pair/" "probe" "hello-pair")))
+        (true hello)
+        (multiple-value-bind (line status) (%check-live-answer id beat 100 bus)
+          (is eql 0 (search "live " line) line)
+          (false (search "verbs=" line) line)
+          (is eql 0 status))
+        (remove-hello hello)
+        (multiple-value-bind (line status) (%check-live-answer id beat 100 bus)
+          (true (ends-with-p " verbs=absent" line) line)
+          (is eql 0 status))))))
