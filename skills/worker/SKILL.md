@@ -36,6 +36,20 @@ window — and the permission preflight in Step 3 can occupy a whole turn on its
 ⇒ **If a task arrives before you have finished this file, arm first and answer second.** A dispatch
 you can hear is worth more than a preflight you have completed.
 
+### Then check that your session has its bus verbs
+
+Once armed, look for `bus-publish` and `bus-roster` in your tool list. Your session's MCP server
+provides them, and without them you cannot announce, enroll or answer. When they are missing:
+
+1. Write `BLOCKED.md` in your `.planning`: what, the MCP bus verbs are absent from this session;
+   why, you cannot announce, enroll or answer; what unblocks it, the operator runs `/mcp` in this
+   tab or restarts the session.
+2. Park your watch with the command Step 7 names, and arm no `--wake` listener, since you have no
+   `bus-receive` to drain what it would wake you for:
+   `~/.local/bin/dsmr-bus-watch --park --all-buses --agent <your-name> --namespace <absolute-project-root>/`
+3. Stop. ⛔ Do not announce by any other route: a sister without verbs has none. Your leader's probe
+   of your watch reads `parked=1 verbs=absent`, and your `BLOCKED.md` says why.
+
 ### A worktree sister keeps her records in her own directory
 
 A **worktree sister** runs in a git worktree under lisp-scratch that `worktree-sister.sh create`
