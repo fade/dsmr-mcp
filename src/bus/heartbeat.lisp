@@ -55,6 +55,7 @@
            #:server-hello-files
            #:live-server-hello-p
            #:remove-dead-server-hellos
+           #:hello-live-p
            #:pid-alive-p
            #:watcher-state-path
            #:lock-holder
@@ -195,8 +196,9 @@
                    (uiop:ensure-directory-pathname watch-dir)))
 
 (defun write-hello (path &key bus agent)
-  "Write the server hello at PATH: a plist of :PID (this process), :BUS, :AGENT
-   and :WRITTEN (universal time). Returns T when written, NIL otherwise.
+  "Write the server hello at PATH: a plist of :PID (this process), :START-TIME
+   (its PROCESS-START-TIME, NIL without /proc), :BUS, :AGENT and :WRITTEN
+   (universal time). Returns T when written, NIL otherwise.
 
    The plist goes to a temporary file in the same directory, which is then
    renamed over PATH, so a reader sees the old hello or the new one and never a
@@ -216,6 +218,7 @@
            (with-standard-io-syntax
              (setf *print-readably* nil)
              (prin1 (list :pid (sb-posix:getpid)
+                          :start-time (process-start-time (sb-posix:getpid))
                           :bus bus
                           :agent agent
                           :written (get-universal-time))
@@ -229,8 +232,8 @@
 (defun read-hello (path)
   "The plist of the server hello at PATH, or NIL when the file is absent, cannot
    be read, or holds anything but a plist. Never signals. The pid in it may name
-   a server that has since exited: a crash leaves the file behind, so a reader
-   checks that the pid is alive."
+   a server that has since exited, or a later process that took its pid: a
+   crash leaves the file behind, so a reader checks it with HELLO-LIVE-P."
   (ignore-errors
    (let ((datum (first (inert-read:read-state-file path))))
      (and (consp datum)
@@ -259,6 +262,80 @@
                      (and close
                           (< (+ close 2) (length stat))
                           (char= (char stat (+ close 2)) #\Z))))))))
+
+(defun process-start-time (pid)
+  "The start time of process PID in clock ticks after boot: field 22 of
+   /proc/PID/stat. NIL when it cannot be read, as for an exited process or on
+   a host without /proc. Never signals."
+  (ignore-errors
+   (let* ((stat (uiop:read-file-string (format nil "/proc/~D/stat" pid)))
+          ;; Fields restart after the parenthesised command name, which may
+          ;; itself hold spaces; field 3 is the first one after it.
+          (close (position #\) stat :from-end t))
+          (fields (uiop:split-string (string-trim '(#\Space #\Newline)
+                                                  (subseq stat (1+ close)))
+                                     :separator " ")))
+     (values (parse-integer (nth 19 fields))))))
+
+(defun %boot-time ()
+  "The btime line of /proc/stat: the boot time in seconds after the Unix
+   epoch, or NIL. Never signals."
+  (ignore-errors
+   (with-open-file (in "/proc/stat")
+     (loop for line = (read-line in nil)
+           while line
+           when (uiop:string-prefix-p "btime " line)
+             return (values (parse-integer line :start 6))))))
+
+(defun %clock-ticks-per-second ()
+  "sysconf(_SC_CLK_TCK), the unit of PROCESS-START-TIME, or NIL when
+   unavailable. 2 is the Linux number of _SC_CLK_TCK; this is consulted only
+   where /proc exists."
+  (ignore-errors
+   (let ((ticks (sb-alien:alien-funcall
+                 (sb-alien:extern-alien "sysconf"
+                                        (function sb-alien:long sb-alien:int))
+                 2)))
+     (and (plusp ticks) ticks))))
+
+(defconstant +hello-written-slack-seconds+ 5
+  "How far after :WRITTEN a process may appear to have started and still count
+   as the writer of a hello that records no :START-TIME. Covers the boot time's
+   whole-second rounding and clock adjustment since boot.")
+
+(defun %process-start-universal-time (pid)
+  "When process PID started, as a universal time, or NIL when it cannot be
+   worked out. Never signals."
+  (let ((ticks (process-start-time pid))
+        (boot (%boot-time))
+        (per-second (%clock-ticks-per-second)))
+    (and ticks boot per-second
+         (+ boot (floor ticks per-second)
+            (encode-universal-time 0 0 0 1 1 1970 0)))))
+
+(defun hello-live-p (hello)
+  "True when HELLO, a plist from READ-HELLO, names the running server that
+   wrote it. Its :PID must pass PID-ALIVE-P (exists, not a zombie) and be the
+   process that wrote it:
+   - with :START-TIME recorded, PROCESS-START-TIME of the pid must equal it;
+   - with none recorded (the shape older servers write), the pid must have
+     started no later than :WRITTEN, give or take
+     +HELLO-WRITTEN-SLACK-SECONDS+.
+   Where /proc cannot be read, the pid alone decides, so a pid reused by
+   another process reads as live there. Never signals."
+  (ignore-errors
+   (let ((pid (getf hello :pid)))
+     (and (pid-alive-p pid)
+          (cond ((null (process-start-time (sb-posix:getpid))) t)
+                ((getf hello :start-time)
+                 (eql (getf hello :start-time) (process-start-time pid)))
+                (t
+                 (let ((started (%process-start-universal-time pid))
+                       (written (getf hello :written)))
+                   (and started
+                        (integerp written)
+                        (<= started (+ written +hello-written-slack-seconds+))))))
+          t))))
 
 (defun server-hello-dir ()
   "Where MCP servers keep their hellos: dsmr-mcp/hello/ under the state home.
@@ -297,24 +374,39 @@
      (or (ignore-errors (uiop:directory-files (server-hello-dir))) '()))))
 
 (defun live-server-hello-p (self-id &key legacy-dir)
-  "True when a hello for SELF-ID names a running process (see PID-ALIVE-P),
-   which counts a zombie as exited. Every file SERVER-HELLO-FILES lists is
-   read, and so is the per-bus hello under LEGACY-DIR when given (see
-   HELLO-PATH). Never signals."
+  "True when a hello for SELF-ID names the running server that wrote it (see
+   HELLO-LIVE-P). Every file SERVER-HELLO-FILES lists is read, and so is the
+   per-bus hello under LEGACY-DIR when given (see HELLO-PATH). Never signals."
   (flet ((live-p (path)
-           (let ((hello (read-hello path)))
-             (and hello (pid-alive-p (getf hello :pid)) t))))
+           (hello-live-p (read-hello path))))
     (or (some #'live-p (server-hello-files self-id))
         (and legacy-dir
              (ignore-errors (live-p (hello-path self-id legacy-dir)))))))
 
+(defun per-bus-hello-files (self-id)
+  "The per-bus hello files (HELLO-PATH) for SELF-ID that exist: the one under
+   the unnamed bus's watch directory and the one under watch/ in each
+   directory beneath the unnamed bus root, which is where every named bus
+   keeps its state. Never signals."
+  (let* ((root (ignore-errors (selector:bus-root nil)))
+         (dirs (and root
+                    (cons (merge-pathnames "watch/" root)
+                          (mapcar (lambda (dir) (merge-pathnames "watch/" dir))
+                                  (or (ignore-errors (uiop:subdirectories root))
+                                      '()))))))
+    (remove-if-not (lambda (path) (ignore-errors (probe-file path)))
+                   (mapcar (lambda (dir) (hello-path self-id dir)) dirs))))
+
 (defun remove-dead-server-hellos (self-id)
-  "Remove every per-process hello for SELF-ID that names no running process:
-   the files crashed servers leave behind. Never signals."
-  (dolist (path (server-hello-files self-id) (values))
-    (let ((hello (read-hello path)))
-      (unless (and hello (pid-alive-p (getf hello :pid)))
-        (remove-hello path)))))
+  "Remove every hello for SELF-ID that HELLO-LIVE-P does not accept, including
+   one that cannot be read: the per-process files SERVER-HELLO-FILES lists and
+   the per-bus files PER-BUS-HELLO-FILES lists. These are what crashed servers
+   leave behind, and no later server rewrites a per-bus file. Never signals."
+  (dolist (path (append (server-hello-files self-id)
+                        (per-bus-hello-files self-id))
+                (values))
+    (unless (hello-live-p (read-hello path))
+      (remove-hello path))))
 
 ;;; The state files a detached watcher keeps under the state home: their paths
 ;;; come from the host-file leaf, the stem a running watcher actually writes

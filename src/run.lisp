@@ -347,7 +347,8 @@ as absent, the same convention the other DSMR_* env reads use."
    HEARTBEAT:WATCH-SELF-ID, the rule the watcher resolves by. The file is this
    process's own (HEARTBEAT:SERVER-HELLO-PATH) and answers the watcher's probe
    on every bus; BUS is recorded in it as the bus the server started on. Hellos
-   for the same identity that name no running process are removed first."
+   for the same identity that HEARTBEAT:HELLO-LIVE-P rejects, per-process and
+   per-bus, are removed first (HEARTBEAT:REMOVE-DEAD-SERVER-HELLOS)."
   (let* ((id (heartbeat:watch-self-id root agent))
          (path (heartbeat:server-hello-path id)))
     (heartbeat:remove-dead-server-hellos id)

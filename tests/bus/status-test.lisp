@@ -790,7 +790,8 @@
       (let* ((id "probe/zombie")
              (hello (heartbeat:hello-path
                      id (merge-pathnames "watch/" (broker:bus-paths-root paths))))
-             (shape "(:pid ~D :bus \"probe-bus\" :agent \"zombie\" :written 0)"))
+             (shape (format nil "(:pid ~~D :bus \"probe-bus\" :agent \"zombie\" :written ~D)"
+                            (get-universal-time))))
         (setf (cursor:cursor-value (subscriber-for paths id)) 0)
         (plant-file hello (format nil shape (sb-posix:getpid)))
         (is eq :present (getf (probe-row paths id) :server)

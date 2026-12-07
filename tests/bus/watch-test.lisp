@@ -165,7 +165,8 @@
                 #:server-hello-files
                 #:write-hello
                 #:read-hello
-                #:remove-hello)
+                #:remove-hello
+                #:remove-dead-server-hellos)
   ;; internal: the hello writer the MCP server calls at startup, so the server
   ;; side and the probe side are held to one identity.
   (:import-from #:dsmr-mcp/src/run
@@ -2063,12 +2064,31 @@
   "The pid of a child process that has already exited and been reaped."
   (sb-ext:process-pid (sb-ext:run-program "/bin/true" '() :wait t)))
 
-(defun plant-hello (path pid)
-  "Write a hello at PATH in the server's shape, naming PID as its writer."
+(defun proc-start-time (pid)
+  "Field 22 of /proc/PID/stat, the process start time in clock ticks since
+   boot, or NIL when it cannot be read. Read here independently of the code
+   under test."
+  (let* ((stat (ignore-errors
+                (uiop:read-file-string (format nil "/proc/~D/stat" pid))))
+         (close (and stat (position #\) stat :from-end t))))
+    (and close
+         (let ((fields (uiop:split-string
+                        (string-trim '(#\Space #\Newline)
+                                     (subseq stat (1+ close)))
+                        :separator " ")))
+           (ignore-errors (parse-integer (nth 19 fields)))))))
+
+(defun plant-hello (path pid &key (start-time (proc-start-time pid))
+                                   (written (get-universal-time)))
+  "Write a hello at PATH in the server's shape, naming PID as its writer.
+   START-TIME defaults to PID's start time as /proc reports it, or NIL; NIL
+   writes a hello in the older shape, which has no :START-TIME."
   (ensure-directories-exist path)
   (with-open-file (out path :direction :output :if-exists :supersede
                             :if-does-not-exist :create)
-    (prin1 (list :pid pid :bus "probe" :agent "probe" :written 0) out)))
+    (prin1 (append (list :pid pid :bus "probe" :agent "probe" :written written)
+                   (and start-time (list :start-time start-time)))
+           out)))
 
 (defun probe-answer (self-id dir &key (window 100))
   "The --check-live line and exit status for SELF-ID with its beat under DIR,
@@ -2284,6 +2304,63 @@
           (true (probe-file (server-hello-path id running)))
           (true (probe-file own))
           (is = 2 (length (server-hello-files id))))))))
+
+(define-test a-hello-whose-pid-was-reused-reads-absent
+  ;; A crashed server's pid taken by a later process: the pid is alive, and
+  ;; its start time is not the one the hello recorded.
+  (with-state-home (home)
+    (with-watch-dir (dir)
+      (let* ((id (agent-id "/tmp/hello-reuse/" :name "probe"))
+             (pid (sb-posix:getpid))
+             (path (server-hello-path id pid)))
+        (write-beat (beat-path id dir) :mode :stream :baseline 0 :poll-ms 250)
+        (plant-hello path pid :start-time (1+ (proc-start-time pid)))
+        (true (ends-with-p " verbs=absent" (probe-answer id dir)))
+        (remove-dead-server-hellos id)
+        (false (probe-file path) "the sweep leaves a reused pid's hello")))))
+
+(define-test a-starting-server-removes-a-reused-pids-hello
+  (with-state-home (home)
+    (with-stand-in-server (other)
+      (let* ((id (agent-id "/tmp/hello-reuse/" :name "probe"))
+             (reused (server-hello-path id other)))
+        (plant-hello reused other :start-time (1+ (proc-start-time other)))
+        (let ((own (%write-server-hello "/tmp/hello-reuse/" "probe" "b")))
+          (true own)
+          (false (probe-file reused))
+          (remove-hello own))))))
+
+(define-test a-starting-server-removes-a-dead-per-bus-hello
+  ;; The per-bus hello older servers wrote beside the beat is never rewritten,
+  ;; so the start sweep is what clears it, on every bus.
+  (with-state-home (home)
+    (let* ((id (agent-id "/tmp/hello-legacy/" :name "probe"))
+           (here (hello-path id (default-watch-dir "hello-legacy")))
+           (there (hello-path id (default-watch-dir "hello-other")))
+           (unnamed (hello-path id (default-watch-dir)))
+           (dead (exited-pid)))
+      (plant-hello here dead)
+      (plant-hello there dead)
+      (plant-hello unnamed dead)
+      (let ((own (%write-server-hello "/tmp/hello-legacy/" "probe" "hello-legacy")))
+        (true own)
+        (false (probe-file here))
+        (false (probe-file there))
+        (false (probe-file unnamed))
+        (remove-hello own)))))
+
+(define-test a-per-bus-hello-counts-only-for-the-process-that-wrote-it
+  ;; An older hello records no start time: it counts while its pid names a
+  ;; process that started before the hello was written.
+  (with-state-home (home)
+    (with-watch-dir (dir)
+      (let ((id (agent-id "/tmp/hello-legacy/" :name "probe"))
+            (pid (sb-posix:getpid)))
+        (write-beat (beat-path id dir) :mode :stream :baseline 0 :poll-ms 250)
+        (plant-hello (hello-path id dir) pid :start-time nil)
+        (false (search "verbs=" (probe-answer id dir)))
+        (plant-hello (hello-path id dir) pid :start-time nil :written 0)
+        (true (ends-with-p " verbs=absent" (probe-answer id dir)))))))
 
 (define-test a-watch-on-a-foreign-log-records-that-log-in-its-beat
   ;; Recorded from a run of main with --bus a --wal <bus b's log>: the beat
