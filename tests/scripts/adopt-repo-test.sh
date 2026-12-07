@@ -17,6 +17,7 @@ SCRIPT=${ADOPT_SCRIPT:-$REPO_ROOT/scripts/adopt-repo.sh}
 PLAN=.planning
 # Captured before HOME is replaced.
 GSD_TOOLS=$HOME/.claude/gsd-core/bin/gsd-tools.cjs
+REAL_SBCL=$(command -v sbcl || true)
 
 # Isolation: no DSMR_ setting or git configuration from the calling shell.
 for v in $(env | sed -n 's/^\(DSMR_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
@@ -222,6 +223,101 @@ try "check prints a linked planning directory" "$(report)" has "$OUT" "planning 
 R2=$(mkrepo checked-noignore ours noignore)
 adopt check --repo "$R2"
 try "check prints not ignored" "$(report)" has_all "$OUT" "ignored $PLAN no" "ignored .envrc no"
+
+note "hooks"
+R=$(mkrepo hooksfresh ours)
+adopt hooks --repo "$R"
+try "hooks runs on a fresh repository" "$(report)" test "$RC" -eq 0
+for h in dsmr-workproduct-lint.sh dsmr-shell-lint.sh commit-msg pre-commit; do
+    try "hooks installs $h executable" "" test -x "$R/.git/hooks/$h"
+    try "hooks installs $h identical to the shared one" "" cmp -s "$REPO_ROOT/scripts/githooks/$h" "$R/.git/hooks/$h"
+done
+adopt hooks --repo "$R"
+try "hooks run twice leaves the same state" "$(report)" test "$RC" -eq 0
+adopt check --repo "$R"
+try "check reports each hook installed" "$(report)" \
+    has_all "$OUT" "hooks dsmr-workproduct-lint.sh installed" "hooks dsmr-shell-lint.sh installed" \
+                   "hooks commit-msg installed" "hooks pre-commit installed"
+
+R=$(mkrepo hookskept ours)
+printf '#!/bin/sh\nexit 0\n# local variant\n' >"$R/.git/hooks/pre-commit"
+chmod 755 "$R/.git/hooks/pre-commit"
+cp "$R/.git/hooks/pre-commit" "$WORK/pre-commit.before"
+adopt hooks --repo "$R"
+try "hooks keeps a different pre-commit and says so" "$(report)" \
+    rc_has 0 "$OUT" "kept pre-commit (differs from the shared one)"
+try "the planted pre-commit is byte-identical" "" cmp -s "$WORK/pre-commit.before" "$R/.git/hooks/pre-commit"
+for h in dsmr-workproduct-lint.sh dsmr-shell-lint.sh commit-msg; do
+    try "hooks still installs $h beside a kept pre-commit" "" cmp -s "$REPO_ROOT/scripts/githooks/$h" "$R/.git/hooks/$h"
+done
+adopt check --repo "$R"
+try "check reports the kept pre-commit as differing" "$(report)" has "$OUT" "hooks pre-commit differs"
+
+note "prove-load"
+if [[ -n $REAL_SBCL ]]; then
+    export DSMR_PROVE_LOAD_TIMEOUT=240
+    # A scratch system: one .asd, one source file defining a package.
+    mksystem() {
+        local dir=$1 name=$2 marker=${3:-}
+        mkdir -p "$dir"
+        printf '(asdf:defsystem "%s" :components ((:file "%s")))\n' "$name" "$name" >"$dir/$name.asd"
+        printf '(defpackage #:%s (:use #:cl))\n(in-package #:%s)\n%s\n' "$name" "$name" \
+            "${marker:+(format t \"$marker~%\")}" >"$dir/$name.lisp"
+    }
+    R=$(mkrepo loadok ours)
+    mksystem "$R" provesys
+    adopt prove-load --repo "$R"
+    try "prove-load exits 0 on a loadable system" "$(report)" rc_has 0 "$OUT" "loaded provesys from $R"
+    printf '        recorded passing run: %s\n' "$(tr '\n' ' ' <"$OUT")"
+
+    R=$(mkrepo loadbroken ours)
+    mksystem "$R" provesys
+    printf '(asdf:defsystem "provesys" :components ((:file "provesys"))\n' >"$R/provesys.asd"
+    adopt prove-load --repo "$R"
+    try "prove-load exits non-zero on a broken .asd" "$(report)" test "$RC" -ne 0
+    try "the broken load names the failure" "$(report)" has "$ERR" "provesys"
+
+    R=$(mkrepo loadfail ours)
+    mksystem "$R" provesys
+    printf '(error "planted load failure")\n' >>"$R/provesys.lisp"
+    adopt prove-load --repo "$R"
+    try "prove-load exits non-zero when the load signals" "$(report)" rc_has 1 "$ERR" "planted load failure"
+
+    # A same-named decoy reachable through the inherited configuration. Its
+    # load prints a marker.
+    mksystem "$WORK/decoy/provesys" provesys DECOY-MARKER
+    R=$(mkrepo loadprec ours)
+    mksystem "$R" provesys
+    CL_SOURCE_REGISTRY="$WORK/decoy//" adopt prove-load --repo "$R"
+    try "the repository wins over a decoy in the inherited registry" "$(report)" rc_has 0 "$OUT" "loaded provesys from $R"
+    try "the decoy's marker never printed" "$(report)" lacks "$OUT" DECOY-MARKER
+    # Control: without the repository first, the same registry loads the decoy.
+    CL_SOURCE_REGISTRY="$WORK/decoy//" "$REAL_SBCL" --noinform --non-interactive --no-userinit --no-sysinit \
+        --eval '(require :asdf)' --eval '(asdf:load-system "provesys")' >"$OUT" 2>"$ERR"
+    RC=$?
+    try "control: the decoy prints its marker when it is the only source" "$(report)" has "$OUT" DECOY-MARKER
+
+    R=$(mkrepo loadelsewhere ours)
+    mksystem "$R" other
+    CL_SOURCE_REGISTRY="$WORK/decoy//" adopt prove-load --repo "$R" --system provesys
+    try "a system loaded from outside the repository exits 4" "$(report)" rc_has 4 "$ERR" "$WORK/decoy"
+
+    R=$(mkrepo loadmany ours)
+    mksystem "$R" one
+    mksystem "$R" two
+    adopt prove-load --repo "$R"
+    try "prove-load refuses several .asd files and names them" "$(report)" rc_has 1 "$ERR" "one.asd" "two.asd"
+    adopt prove-load --repo "$R" --system one
+    try "--system chooses among them" "$(report)" rc_has 0 "$OUT" "loaded one from $R"
+
+    R=$(mkrepo 'quo"te' ours)
+    mksystem "$R" provesys
+    adopt prove-load --repo "$R"
+    try "a repository path holding a quote is refused" "$(report)" rc_has 1 "$ERR" "double quote"
+    unset DSMR_PROVE_LOAD_TIMEOUT
+else
+    skip "prove-load cases: no sbcl on PATH"
+fi
 
 printf '\n%s passed, %s failed\n' "$PASSED" "$FAILED"
 [[ $FAILED -eq 0 ]]
