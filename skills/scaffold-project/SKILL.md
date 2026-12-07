@@ -17,8 +17,10 @@ per-file SPDX headers.
 - The current directory must be **empty or nearly empty**. The scaffold
   engine refuses to clobber an existing tree, so run this only when
   starting a new project.
-- The dsmr-mcp MCP server must be connected (verbs `fs-set-project-root`
-  and `project-scaffold` are available).
+- The dsmr-mcp MCP server must be connected (verbs `fs-set-project-root`,
+  `project-scaffold` and `project-doctor` are available).
+- `adopt-repo.sh` is installed in `~/.local/bin` (`make install-adopt-repo`
+  in dsmr-mcp).
 
 ## Steps
 
@@ -39,29 +41,40 @@ per-file SPDX headers.
    - `destination` (optional): a relative parent directory under the root
      where `<name>/` is created; defaults to `scaffolds`. Pass `"."` to
      scaffold directly into the current directory.
+   - `init_git`: pass `true`, so the project is a git repository that
+     Step 4 can adopt. The verb creates one only when the new project
+     would not sit inside an existing repository. When the reply's
+     `git_initialised` is false, skip Step 4: the enclosing repository is
+     adopted as a whole, not the project inside it.
 
-4. **Link planning state out of the repo (always).** Create the project's
-   `.planning` as a symlink to an out-of-repo planning directory, so GSD
-   planning and coordination state never enters the source tree (site
-   rule). Mirror the opencode project-cache convention — a directory named
-   `<name>_<hash>`, where `<hash>` is the first 8 hex characters of the
-   SHA-256 of the project's canonical absolute path — so that a later
-   opencode/Claude session opened in the project resolves to the *same*
-   directory rather than orphaning this link:
-   ```bash
-   PROJ="$(cd <reported-project-path> && pwd -P)"   # canonical: no /./ , no trailing /
-   NAME="$(basename "$PROJ")"
-   HASH="$(printf '%s' "$PROJ" | sha256sum | cut -c1-8)"
-   TARGET="$HOME/.cache/opencode/projects/${NAME}_${HASH}/planning"
-   mkdir -p "$TARGET"
-   ln -s "$TARGET" "$PROJ/.planning"
-   ```
-   `.planning` is in the global git exclude template, so it stays
-   untracked. Skip only if `.planning` already exists.
+4. **Adopt the new repository (always).** Let PROJ be the
+   `absolute_path` the verb reports, and REL its `path`.
+   - Call **`project-doctor`** with `{"path": "REL", "policy": "repair",
+     "disposition": "ours"}`, unless the user names another disposition.
+     The repair records the disposition in PROJ's `.envrc` and writes its
+     local exclude. The scaffold records `ours` for a repository it
+     creates, and the doctor refuses a disposition that differs from the
+     recorded one: stop and report that refusal.
+   - Then run the shared adoption steps:
+     ```bash
+     ~/.local/bin/adopt-repo.sh link --repo PROJ
+     ~/.local/bin/adopt-repo.sh gsd --repo PROJ
+     ~/.local/bin/adopt-repo.sh prove-load --repo PROJ
+     ```
+     `link` names the planning bucket by the SessionStart hook's own rule,
+     so a later Claude Code session opened in PROJ finds the same bucket
+     instead of orphaning this link; it refuses until git reports
+     `.planning` and `.envrc` ignored. `gsd` writes the GSD state files and
+     must end with `gsd healthy`. `prove-load` loads the system in a fresh
+     SBCL and prints `loaded <name> from <PROJ>`; exit 4 means it loaded
+     from another copy on the source registry. Any non-zero exit stops the
+     run: report its message.
 
 5. Report the manifest the verb returns: the created files, the project
-   path, and the next-step commands (how to load and test the new
-   system).
+   path, and its registration line as the verb words it (not registered,
+   or found on the ASDF source registry). The proof that the system loads
+   is `prove-load`'s `loaded` line from Step 4; report that line, and do
+   not load the `.asd` into this server or any other running image.
 
 ## Notes
 
@@ -71,6 +84,6 @@ per-file SPDX headers.
   surface that to the user rather than forcing an overwrite.
 - The verb creates a `<name>/` subdirectory under `root/<destination>`
   even when `destination` is `"."` (so root `foo` + `"."` yields
-  `foo/foo/`). Use the path the verb reports for the `.planning` link, and
-  if you wanted the project *at* the root, flatten the one-level nesting up
-  before linking.
+  `foo/foo/`). Pass the `absolute_path` the verb reports as `--repo` to
+  `adopt-repo.sh`. If you wanted the project *at* the root, flatten the
+  one-level nesting up before Step 4 and adopt the root instead.
