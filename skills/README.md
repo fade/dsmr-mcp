@@ -12,6 +12,7 @@ they live now.
 |---|---|
 | `fleet` | Assemble a fleet on a bus of its own and hand each repo its tag |
 | `launch-sister` | Add one repository to a running fleet, done only when she has announced and can hear |
+| `retire-sister` | Take a sister out of a running fleet: park her by default, or retire her identity |
 | `leader` | Rebuild a leader's repo and whole-fleet context, then assert control |
 | `worker` | Rebuild a sister's repo context, pre-clear permissions, arm its watch, go quiet |
 | `bus-watch` | Stay reachable on the coordination bus without polling |
