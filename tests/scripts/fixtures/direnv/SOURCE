@@ -1,18 +1,27 @@
-Answers of `direnv exec DIR printenv DSMR_BUS_AGENT`, recorded 2026-12-06 on host
-kernel 7.3.7-2-cachyos with direnv 2.38.2, by capture.sh in this directory:
+Answers of `direnv exec DIR printenv DSMR_BUS_AGENT` and of `direnv status
+--json` run in DIR, recorded 2026-12-06 on host kernel 7.3.7-2-cachyos with
+direnv 2.38.2, by capture.sh in this directory:
 
   tests/scripts/fixtures/direnv/capture.sh tests/scripts/fixtures/direnv
 
-Each state has NAME.out (stdout), NAME.err (stderr), and NAME.rc (exit status).
-The files hold the bytes direnv wrote, including its colour escapes, except that
-the scratch directory in the paths on stderr is replaced by @DIR@.
+Each state has NAME.out (stdout), NAME.err (stderr), and NAME.rc (exit status)
+of the exec, and NAME.status (the status JSON). The files hold the bytes direnv
+wrote, including its colour escapes, except that the scratch directory in the
+paths is replaced by @DIR@ (the repository) or @SCRATCH@ (the rest).
 
   allowed-set     an allowed .envrc exporting DSMR_BUS_AGENT=captured-agent:
                   stdout "captured-agent", stderr "direnv: loading ...", exit 0
   allowed-unset   an allowed .envrc that does not export it: stdout empty,
                   stderr "direnv: loading ...", exit 1 (printenv, variable unset)
   blocked         an .envrc not allowed: stdout empty, stderr "direnv: error
-                  ... is blocked. Run `direnv allow` ...", exit 1
+                  ... is blocked. Run `direnv allow` ...", exit 1; status
+                  foundRC.allowed is 1
+  failed-long     an allowed .envrc that writes 3001 bytes of build log to
+                  stderr and then runs exit 1: stdout empty, exit 1, and
+                  direnv's own "direnv: error exit status 1" as the last
+                  line, past byte 3000; status foundRC.allowed is 0
+  denied          an .envrc listed by `direnv deny`: stdout empty, stderr
+                  EMPTY, exit 1; status foundRC.allowed is 2
 
 The run used a fresh XDG_DATA_HOME and XDG_CONFIG_HOME in a mktemp directory, so
 the operator's allow list was not read, and DIRENV_LOG_FORMAT and DSMR_BUS_AGENT

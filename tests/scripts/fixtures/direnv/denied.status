@@ -1,0 +1,13 @@
+{
+  "config": {
+    "ConfigDir": "@SCRATCH@/conf/direnv",
+    "SelfPath": "/usr/bin/direnv"
+  },
+  "state": {
+    "foundRC": {
+      "allowed": 2,
+      "path": "@DIR@/.envrc"
+    },
+    "loadedRC": null
+  }
+}

@@ -552,6 +552,27 @@ _map_remove_locked() {
 # ("live ... parked=1", "dead ...").
 WATCH=${DSMR_BUS_WATCH:-dsmr-bus-watch}
 
+# envrc_allowed: fail unless direnv's status for REPO_DIR reports no .envrc, or
+# one that is allowed. The status JSON carries foundRC.allowed: 0 allowed,
+# 1 not allowed, 2 denied.
+envrc_allowed() {
+    local json
+    json=$(cd -- "$REPO_DIR" && direnv status --json 2>/dev/null) ||
+        fail "direnv status failed in $REPO_DIR, so her bus identity is unknown and nothing was changed"
+    json=$(printf '%s' "$json" | tr -d '\n')
+    if [[ $json =~ \"foundRC\":[[:space:]]*null ]]; then
+        return 0
+    fi
+    if [[ $json =~ \"foundRC\":[[:space:]]*\{[^\}]*\"allowed\":[[:space:]]*([0-9]+) ]]; then
+        case ${BASH_REMATCH[1]} in
+            0) return 0 ;;
+            2) fail "direnv reports the .envrc of $REPO_DIR as denied, so her bus identity is unknown and nothing was changed; run direnv allow $REPO_DIR, then retry" ;;
+            *) fail "direnv reports the .envrc of $REPO_DIR as not allowed, so her bus identity is unknown and nothing was changed; run direnv allow $REPO_DIR, then retry" ;;
+        esac
+    fi
+    fail "direnv status for $REPO_DIR names no allowed state, so her bus identity is unknown and nothing was changed"
+}
+
 # resolve_identity: set AGENT and NAMESPACE to the identity her watcher runs
 # under: the DSMR_BUS_AGENT her repository's environment gives (her directory
 # name when it gives none) and her absolute directory.
@@ -563,18 +584,22 @@ resolve_identity() {
     fc_track "$errf"
     a=$(direnv exec "$REPO_DIR" printenv DSMR_BUS_AGENT 2>"$errf") || rc=$?
     esc=$(printf '\033')
-    err=$(head -c 2000 -- "$errf" | sed "s/${esc}\[[0-9;]*m//g")
+    err=$(sed "s/${esc}\[[0-9;]*m//g" -- "$errf")
     # An allowed .envrc prints "direnv: loading ..." on stderr, and printenv
     # exits 1 with no output when the variable is unset: that is the directory
-    # name. A blocked .envrc prints "direnv: error ..." and also exits 1.
+    # name. A blocked .envrc prints "direnv: error ..." and also exits 1, and
+    # so does a failed load, whose error line comes last: read all of stderr.
     while IFS= read -r line; do
-        if [[ $line == *"direnv: error"* ]]; then
+        if [[ $line == "direnv: error"* ]]; then
             fail "direnv could not load the environment of $REPO_DIR, so her bus identity is unknown and nothing was changed: ${line}; if the .envrc is blocked, run direnv allow $REPO_DIR, then retry"
         fi
     done <<<"$err"
     if ((rc != 0 && rc != 1)); then
         fail "direnv exited $rc reading the environment of $REPO_DIR, so her bus identity is unknown and nothing was changed${err:+: ${err##*$'\n'}}"
     fi
+    # A denied .envrc exits 1 with nothing on stderr, the same as an unset
+    # variable: only direnv's status tells them apart.
+    envrc_allowed
     a=${a%%$'\n'*}
     [[ -n $a ]] || a=$REPO_NAME
     AGENT=$a

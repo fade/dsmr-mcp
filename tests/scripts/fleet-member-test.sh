@@ -73,7 +73,8 @@ case $1 in
     exec)
         # Replays tests/scripts/fixtures/direnv (see its SOURCE): stderr, stdout,
         # and exit status of the recorded state named in $FMT_LOGS/direnv-mode
-        # (allowed-set, allowed-unset, blocked), allowed-set by default. The
+        # (allowed-set, allowed-unset, blocked, failed-long, denied), allowed-set
+        # by default. The
         # recorded path becomes the directory asked for, and the recorded agent
         # becomes $FMT_LOGS/agent, else the directory's name. rc2 is not a
         # recording: it exits 2 with no output.
@@ -84,6 +85,13 @@ case $1 in
         if [[ -f $FMT_LOGS/agent ]]; then agent=$(cat "$FMT_LOGS/agent"); else agent=$(basename "$2"); fi
         sed "s|captured-agent|$agent|" "$fx/$mode.out"
         exit "$(cat "$fx/$mode.rc")"
+        ;;
+    status)
+        # `direnv status --json` in the recorded state's repository; rc2 has
+        # no recording and prints no status.
+        mode=$(cat "$FMT_LOGS/direnv-mode" 2>/dev/null || echo allowed-set)
+        [[ -f $FMT_FIXTURES/direnv/$mode.status ]] || exit 1
+        sed -e "s|@DIR@|$PWD|g" -e "s|@SCRATCH@|$FMT_LOGS|g" "$FMT_FIXTURES/direnv/$mode.status"
         ;;
     *) exit 0 ;;
 esac
@@ -402,8 +410,8 @@ try "the report ends removed" "$OUT" \
     last_line_is "removed: gamma (config line commented, watch parked on alpha)"
 try "her map row stays" "$(cat "$MAP")" file_has "$MAP" "=gamma="
 try "her repository is untouched" "$(snapshot "$WS/gamma")" same "$(snapshot "$WS/gamma")" "$before"
-try "direnv was only asked for her agent" "$(cat "$FMT_LOGS/direnv.log")" \
-    same "$(sort -u "$FMT_LOGS/direnv.log")" "exec $WS/gamma printenv DSMR_BUS_AGENT"
+try "direnv was only asked for her agent and her .envrc's status" "$(cat "$FMT_LOGS/direnv.log")" \
+    same "$(sort -u "$FMT_LOGS/direnv.log")" "exec $WS/gamma printenv DSMR_BUS_AGENT"$'\n'"status --json"
 try "a backup of the config exists" "backups=$(backups alpha.conf)" test "$(backups alpha.conf)" -ge 1
 
 fixture rm-agent
@@ -637,6 +645,40 @@ try "the refusal says to run direnv allow" "$OUT" has "direnv allow"
 try "the config is untouched" "" same "$(sha "$CFG/alpha.conf")" "$config_sha"
 try "the watcher was never called" "$(watch_log)" absent "$FMT_LOGS/watch.argv"
 try "the refusal is not reported as removed" "$OUT" lacks "removed:"
+
+# An allowed .envrc that fails after more than 3000 bytes of stderr: direnv's
+# error line is last, so the whole of stderr is read. The directory name is
+# never the fallback.
+for verb in remove retire; do
+    fixture "direnv-failed-long-$verb"
+    printf 'failed-long\n' >"$FMT_LOGS/direnv-mode"
+    printf 'gamma-agent\n' >"$FMT_LOGS/agent"
+    config_sha=$(sha "$CFG/alpha.conf")
+    fm "$verb" alpha gamma --dry-run
+    try "$verb --dry-run refuses a failing .envrc with a long stderr" "rc=$RC out=$OUT" rc_nonzero
+    try "the refusal quotes direnv's error line" "$OUT" has "direnv: error exit status 1"
+    try "the refusal names no agent" "$OUT" lacks "--agent"
+    fm "$verb" alpha gamma
+    try "$verb refuses a failing .envrc with a long stderr" "rc=$RC out=$OUT" rc_nonzero
+    try "the config is untouched" "" same "$(sha "$CFG/alpha.conf")" "$config_sha"
+    try "the watcher was never called" "$(watch_log)" absent "$FMT_LOGS/watch.argv"
+done
+
+# A denied .envrc exits 1 with nothing on stderr: only direnv's status says so.
+for verb in remove retire; do
+    fixture "direnv-denied-$verb"
+    printf 'denied\n' >"$FMT_LOGS/direnv-mode"
+    config_sha=$(sha "$CFG/alpha.conf")
+    fm "$verb" alpha gamma --dry-run
+    try "$verb --dry-run refuses a denied .envrc" "rc=$RC out=$OUT" rc_nonzero
+    try "the refusal says it is denied" "$OUT" has "denied"
+    try "the refusal says to run direnv allow" "$OUT" has "direnv allow"
+    fm "$verb" alpha gamma
+    try "$verb refuses a denied .envrc" "rc=$RC out=$OUT" rc_nonzero
+    try "the config is untouched" "" same "$(sha "$CFG/alpha.conf")" "$config_sha"
+    try "the watcher was never called" "$(watch_log)" absent "$FMT_LOGS/watch.argv"
+done
+
 fm retire alpha gamma
 try "retire refuses when direnv will not load her environment" "rc=$RC out=$OUT" rc_nonzero
 try "retire left the map row" "$(cat "$MAP")" file_has "$MAP" "=gamma="
