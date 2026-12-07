@@ -12,9 +12,9 @@
 ;;;; MTIME is the liveness signal — a live watch keeps it within one poll of now,
 ;;;; a dead one lets it age without bound. On any clean exit (fire, recycle, or
 ;;;; error) the file is removed, so an absent beat reads as "not running" rather
-;;;; than "stale". The contents are diagnostics only; nothing keys off them, and
-;;;; a beat that cannot be written is dropped rather than allowed to take the
-;;;; watch down.
+;;;; than "stale". Liveness reads the mtime alone; a status report reads the pid
+;;;; and the log the watch follows from the contents. A beat that cannot be
+;;;; written is dropped rather than allowed to take the watch down.
 ;;;;
 ;;;; The server hello is the beat's counterpart: each MCP server writes one for
 ;;;; its identity when it comes up, so a probe can tell a watcher with a server
@@ -196,12 +196,16 @@
                    (uiop:ensure-directory-pathname watch-dir)))
 
 (defun write-hello (path &key bus agent)
-  "Write the server hello at PATH: a plist of :PID (this process), :START-TIME
-   (its PROCESS-START-TIME, NIL without /proc), :BUS, :AGENT and :WRITTEN
-   (universal time). Returns T when written, NIL otherwise.
+  "Write the server hello at PATH, a plist of:
+   - :PID, this process;
+   - :START-TIME, its PROCESS-START-TIME, NIL without /proc;
+   - :BUS;
+   - :AGENT;
+   - :WRITTEN, the universal time.
+   Returns T when written, NIL otherwise.
 
    The plist goes to a temporary file in the same directory, which is then
-   renamed over PATH, so a reader sees the old hello or the new one and never a
+   renamed over PATH, so a reader gets the old hello or the new one and never a
    partial file. Never signals: a hello that cannot be written must not stop the
    server."
   (let ((temp (make-pathname :name (format nil "~A.~D" (pathname-name path)
@@ -256,7 +260,7 @@
            (/= (sb-posix:syscall-errno e) sb-posix:esrch)))
        (let ((stat (ignore-errors
                     (uiop:read-file-string (format nil "/proc/~D/stat" pid)))))
-         ;; The state letter follows the parenthesised command name.
+         ;; The state letter follows the parenthesized command name.
          (not (and stat
                    (let ((close (position #\) stat :from-end t)))
                      (and close
@@ -269,7 +273,7 @@
    a host without /proc. Never signals."
   (ignore-errors
    (let* ((stat (uiop:read-file-string (format nil "/proc/~D/stat" pid)))
-          ;; Fields restart after the parenthesised command name, which may
+          ;; Fields restart after the parenthesized command name, which may
           ;; itself hold spaces; field 3 is the first one after it.
           (close (position #\) stat :from-end t))
           (fields (uiop:split-string (string-trim '(#\Space #\Newline)
@@ -321,7 +325,7 @@
    - with none recorded (the shape older servers write), the pid must have
      started no later than :WRITTEN, give or take
      +HELLO-WRITTEN-SLACK-SECONDS+.
-   Where /proc cannot be read, the pid alone decides, so a pid reused by
+   Where /proc cannot be read, only PID-ALIVE-P applies, so a pid reused by
    another process reads as live there. Never signals."
   (ignore-errors
    (let ((pid (getf hello :pid)))
@@ -468,7 +472,7 @@
 
 (defun recorded-id-matches-p (pid-path self-id)
   "True when the pid file at PID-PATH records the same agent as SELF-ID, once
-   both are normalised. A file with no recorded id matches nothing."
+   both are normalized. A file with no recorded id matches nothing."
   (let ((recorded (nth-value 1 (pid-file-contents pid-path))))
     (and recorded self-id
          (string= (hostfiles:normalise-agent-id recorded)

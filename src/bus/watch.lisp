@@ -1831,7 +1831,7 @@ detached watcher, its pid file.
 
 (defun %recorded-id-matches-p (pid-path self-id)
   "True when the pid file at PID-PATH records the same agent as SELF-ID, once
-   both are normalised. A file with no recorded id matches nothing. The test
+   both are normalized. A file with no recorded id matches nothing. The test
    lives in the shared heartbeat leaf."
   (heartbeat:recorded-id-matches-p pid-path self-id))
 
@@ -3642,12 +3642,17 @@ detached watcher, its pid file.
             (t (no-watcher (or which "default")))))))))
 
 (defun %watch-paths (opts)
-  "The bus and paths a watch resolves from OPTS, as a plist: :BUS, :WAL-PATH,
-   :CURSORS-DIR, :WATCH-DIR, :SELF-ID and :BEAT-PATH. The bus is resolved first
-   and every default hangs off it; an explicit --wal or --cursors-dir wins over
-   its default, while the watch directory, and so the beat, always follows the
-   resolved bus. :SELF-ID and :BEAT-PATH are NIL when no identity resolves.
-   Signals INVALID-BUS-NAME for an unusable bus name."
+  "The bus and paths a watch resolves from OPTS, as a plist with keys:
+   - :BUS
+   - :WAL-PATH
+   - :CURSORS-DIR
+   - :WATCH-DIR
+   - :SELF-ID
+   - :BEAT-PATH
+   The bus is resolved first and every default hangs off it; an explicit --wal
+   or --cursors-dir wins over its default, while the watch directory, and so the
+   beat, always follows the resolved bus. :SELF-ID and :BEAT-PATH are NIL when
+   no identity resolves. Signals INVALID-BUS-NAME for an unusable bus name."
   (let* ((bus (%resolve-bus opts))
          (wal-path (if (opt-wal opts)
                        (pathname (opt-wal opts))

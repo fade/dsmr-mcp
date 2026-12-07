@@ -883,9 +883,9 @@ A is :NOT-WRITTEN and the plist carries :REASON."
 
 (defun %envrc-writes (recorded changed envrc)
   "Return every .envrc file a run wrote, in the order written:
-- the disposition record, when RECORDED's :ACTION-TAKEN is :CREATED or :ADDED;
 - the catalogue .envrc, for each entry in CHANGED for the :ENVRC item that was
   written (:CREATED or :REPLACED);
+- the disposition record, when RECORDED's :ACTION-TAKEN is :CREATED or :ADDED;
 - the file given the managed declarations, when ENVRC's :ACTION-TAKEN is
   :UPDATED or :CREATED.
 Every write the doctor makes to a .envrc belongs in this list."
@@ -1075,7 +1075,7 @@ Returns a DOCTOR-REPORT."
 
       ;; The managed declarations join the file the disposition was recorded
       ;; in, after the record, so the path is already excluded. Only a repair
-      ;; writes them; the other policies act on no file of the repository.
+      ;; writes them; the other policies add no declaration.
       (setf envrc
             (%ensure-envrc-declarations
              root jail (or silent (not (eq policy :repair)))

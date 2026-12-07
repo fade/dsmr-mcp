@@ -2317,7 +2317,7 @@
         (plant-hello path pid :start-time (1+ (proc-start-time pid)))
         (true (ends-with-p " verbs=absent" (probe-answer id dir)))
         (remove-dead-server-hellos id)
-        (false (probe-file path) "the sweep leaves a reused pid's hello")))))
+        (false (probe-file path) "the sweep removes a reused pid's hello")))))
 
 (define-test a-starting-server-removes-a-reused-pids-hello
   (with-state-home (home)

@@ -153,7 +153,7 @@ string read at a glance is easy to skip."
    it that bear on whether the identity can be heard:
 
    wal: the log the beat records, or null.
-   armed_on_this_bus: \"yes\", \"no\" or \"unknown\".
+   armed_on_this_bus: \"yes\", \"no\", or \"unknown\".
    parked: true while the identity's park marker exists.
    deaf: the epoch its deafness marker records, \"unknown\", or null.
    server: \"present\" while a hello names a running server, else \"absent\"."

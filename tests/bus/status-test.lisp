@@ -798,7 +798,7 @@
             "a hello naming this running process")
         (call-with-zombie
          (lambda (pid)
-           (true (zombie-p pid) "the fixture made no zombie")
+           (true (zombie-p pid) "the fixture makes a zombie")
            (plant-file hello (format nil shape pid))
            (is eq :absent (getf (probe-row paths id) :server)
                "a hello naming a zombie")))))))
