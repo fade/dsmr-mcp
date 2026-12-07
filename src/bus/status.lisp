@@ -702,20 +702,20 @@
   "What else bears on whether the watcher for ID on BUS can be heard, as a
    plist: :PARKED, true while its park marker exists; :DEAF, the epoch its
    deafness marker records, :UNKNOWN for a marker that cannot be read, or NIL
-   with none; and :SERVER, :PRESENT while a hello under WATCH-DIR names a
-   running process and :ABSENT otherwise. The markers are read at the paths
-   the watcher writes them to. Never signals."
+   with none; and :SERVER, :PRESENT while a server hello for ID names a running
+   process and :ABSENT otherwise. The hello is read as the watcher's
+   --check-live reads it (HEARTBEAT:LIVE-SERVER-HELLO-P, with WATCH-DIR as the
+   per-bus location), so a zombie counts as exited. The markers are read at the
+   paths the watcher writes them to. Never signals."
   (let* ((parked (ignore-errors
                   (probe-file (heartbeat:watcher-state-path bus id "parked"))))
          (deaf (ignore-errors (heartbeat:watcher-state-path bus id "deaf")))
-         (hello (ignore-errors
-                 (heartbeat:read-hello (heartbeat:hello-path id watch-dir)))))
+         (server (ignore-errors
+                  (heartbeat:live-server-hello-p id :legacy-dir watch-dir))))
     (list :parked (and parked t)
           :deaf (and deaf (ignore-errors (probe-file deaf))
                      (heartbeat:marker-since deaf))
-          :server (if (and hello (process-alive-p (getf hello :pid)))
-                      :present
-                      :absent))))
+          :server (if server :present :absent))))
 
 (defun identity-visibility (paths &key
                                     bus

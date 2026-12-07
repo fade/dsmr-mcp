@@ -463,13 +463,16 @@ never by position:
 | =readers=unknown=         | in place of =readers=N=              | The host has no =/proc= to count readers from                                                               |
 | =parked=1=                | while the identity is parked         | The agent marked its watch parked; the deafness alarm stays quiet while it is down                          |
 | =deaf=EPOCH=              | while the deafness alarm stands      | Mail went unheard; the epoch is when it was written. =deaf=unknown= for a marker that cannot be read        |
-| =verbs=absent=            | on a live answer only                | No running MCP server for this identity has written its hello on this bus, so the session cannot publish    |
+| =verbs=absent=            | on a live answer only                | No running MCP server for this identity has written its hello, so the session cannot publish                |
 
 =verbs=absent= says nothing about whether the session's tool list loaded; the
 session checks that for itself. A server writes its hello when it starts with a
-bus agent set and removes it when it exits, so a session whose server started
-on a release that predates the hello reads =verbs=absent= until it restarts. A
-fully heard answer, for an example bus =my-fleet=, reads:
+bus agent set and removes it when it exits. Each server process keeps its own
+hello under the state home, whichever bus it started on, so the field reads the
+same on every bus the session joins, and one server exiting leaves another
+server's hello in place. A server that has exited, or is a zombie, does not
+count. A session whose server started on a release that predates the hello
+reads =verbs=absent= until it restarts. A fully heard answer, for an example bus =my-fleet=, reads:
 
 #+begin_example
 live pid=4242 age_s=3 bus=my-fleet readers=1

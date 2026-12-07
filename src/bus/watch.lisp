@@ -636,10 +636,13 @@ Options:
                        was written (`deaf=unknown` when the marker cannot be
                        read).
                        A live line ends with ` verbs=absent` when no running
-                       MCP server has written its hello for this identity on
-                       this bus: the watcher is listening, and the session
-                       behind it has no bus verbs to publish with. The exit
-                       status is unchanged.
+                       MCP server has written its hello for this identity:
+                       the watcher is listening, and the session behind it has
+                       no bus verbs to publish with. A server keeps one hello
+                       per process under the state home, whichever bus it
+                       started on, so the field reads the same on every bus;
+                       a server that has exited, or is a zombie, does not
+                       count. The exit status is unchanged.
   --live-window-seconds N
                        how fresh a heartbeat must be to count as live under
                        --check-live (default 5). A live watch refreshes every
@@ -1295,7 +1298,7 @@ detached watcher, its pid file.
    an agent that can hear.
 
    VERBS-ABSENT, when true, appends ` verbs=absent` after all of these: no
-   running MCP server for this identity has written its hello on this bus, so
+   running MCP server for this identity has written its hello, so
    the session behind the watcher cannot publish. It says nothing about whether
    the agent's tool list is loaded; the session checks that for itself.
 
@@ -1328,8 +1331,10 @@ detached watcher, its pid file.
    for a stale or absent one. Prints nothing and exits nothing. SELF-ID must be
    non-NIL.
 
-   For a live beat it also reads the server hello beside BEAT-PATH, and the line
-   carries ` verbs=absent` when there is none or the pid in it is not running."
+   For a live beat it also reads the server hellos for SELF-ID, and the line
+   carries ` verbs=absent` when none names a running process (see
+   HEARTBEAT:LIVE-SERVER-HELLO-P). The per-bus hello beside BEAT-PATH counts
+   too."
   (multiple-value-bind (status age pid)
       (heartbeat:beat-liveness beat-path window-seconds)
     (let* ((stem (%resolve-detach-stem bus self-id))
@@ -1339,11 +1344,10 @@ detached watcher, its pid file.
                                                  (list pid watcher))))
            (verbs-absent
              (and (eq status :live)
-                  (let ((hello (heartbeat:read-hello
-                                (heartbeat:hello-path
-                                 self-id
-                                 (uiop:pathname-directory-pathname beat-path)))))
-                    (not (and hello (%pid-alive-p (getf hello :pid))))))))
+                  (not (heartbeat:live-server-hello-p
+                        self-id
+                        :legacy-dir (uiop:pathname-directory-pathname
+                                     beat-path))))))
       (values (%liveness-line status age pid bus readers
                               (probe-file (%detach-file stem "parked"))
                               (let ((deaf (%detach-file stem "deaf")))
@@ -1382,7 +1386,7 @@ detached watcher, its pid file.
    watcher has raised the deafness alarm, read from the marker files beside the
    pid file, so a leader sees both without a process list. Last, for a live
    beat, comes `verbs=absent` when no running MCP server has written its hello
-   for this identity on BUS (see %CHECK-LIVE-ANSWER)."
+   for this identity (see %CHECK-LIVE-ANSWER)."
   (if (null self-id)
       (progn
         (%warn "--check-live needs a resolved identity (pass --agent or ~
@@ -1816,17 +1820,11 @@ detached watcher, its pid file.
 
 (defun %pid-alive-p (pid)
   "True when a process PID exists and is not a zombie. A process owned by another
-   user still counts: it exists, and it is not ours to reuse the slot of."
-  (and (handler-case (progn (sb-posix:kill pid 0) t)
-         (sb-posix:syscall-error (e)
-           (/= (sb-posix:syscall-errno e) sb-posix:esrch)))
-       (let ((stat (%proc-file pid "stat")))
-         ;; The state letter follows the parenthesised command name.
-         (not (and stat
-                   (let ((close (position #\) stat :from-end t)))
-                     (and close
-                          (< (+ close 2) (length stat))
-                          (char= (char stat (+ close 2)) #\Z))))))))
+   user still counts: it exists, and it is not ours to reuse the slot of.
+
+   The test lives in the shared heartbeat leaf, so the watcher and the MCP core
+   count the same processes as running."
+  (heartbeat:pid-alive-p pid))
 
 (defun %looks-like-watcher-p (pid)
   "True when PID's command line names this binary, or when there is no /proc to

@@ -16,9 +16,10 @@
 ;;;; a beat that cannot be written is dropped rather than allowed to take the
 ;;;; watch down.
 ;;;;
-;;;; Beside the beat sits the server hello, which the MCP server writes for the
-;;;; same identity when it comes up, so a probe can tell a watcher with a server
-;;;; behind it from one without.
+;;;; The server hello is the beat's counterpart: each MCP server writes one for
+;;;; its identity when it comes up, so a probe can tell a watcher with a server
+;;;; behind it from one without. There is one hello per server process, under
+;;;; the state home, so it answers the probe on every bus.
 ;;;;
 ;;;; This is a leaf. It uses #:cl and the ZeroMQ-free envelope, selector,
 ;;;; inert-read and host-file leaves, and nothing else. The standalone watcher
@@ -49,6 +50,12 @@
            #:write-hello
            #:read-hello
            #:remove-hello
+           #:server-hello-dir
+           #:server-hello-path
+           #:server-hello-files
+           #:live-server-hello-p
+           #:remove-dead-server-hellos
+           #:pid-alive-p
            #:watcher-state-path
            #:marker-since
            #:+default-live-window-seconds+))
@@ -161,9 +168,9 @@
           (evenp (length datum))
           datum))))
 
-;;; The server hello: a file an MCP server writes beside its identity's beat when
-;;; it comes up addressable, so a probe can tell a live watcher with a server
-;;; behind it from one whose session never loaded its verbs.
+;;; The server hello: a file each MCP server writes for its identity when it
+;;; comes up addressable, so a probe can tell a live watcher with a server behind
+;;; it from one whose session never loaded its verbs.
 
 (defun watch-self-id (namespace name)
   "The bus id a watcher keys its files on for agent NAME in NAMESPACE: the
@@ -173,8 +180,10 @@
   (hostfiles:normalise-agent-id (envelope:agent-id namespace :name name)))
 
 (defun hello-path (self-id watch-dir)
-  "The server hello file for SELF-ID under WATCH-DIR: the encoded id with a
-   .hello suffix, beside the beat BEAT-PATH names for the same id."
+  "The per-bus hello file for SELF-ID under WATCH-DIR: the encoded id with a
+   .hello suffix, beside the beat BEAT-PATH names for the same id. Servers
+   older than SERVER-HELLO-PATH write here; LIVE-SERVER-HELLO-P still reads it
+   so their sessions do not read as having no verbs."
   (merge-pathnames (concatenate 'string (envelope:encode-id self-id) ".hello")
                    (uiop:ensure-directory-pathname watch-dir)))
 
@@ -226,6 +235,79 @@
   "Remove the server hello at PATH if present. Never signals."
   (ignore-errors (when (probe-file path) (delete-file path)))
   (values))
+
+(defun pid-alive-p (pid)
+  "True when PID is a positive integer naming a process that exists and is not
+   a zombie. A process owned by another user counts: it exists."
+  (and (integerp pid)
+       (plusp pid)
+       (handler-case (progn (sb-posix:kill pid 0) t)
+         (sb-posix:syscall-error (e)
+           (/= (sb-posix:syscall-errno e) sb-posix:esrch)))
+       (let ((stat (ignore-errors
+                    (uiop:read-file-string (format nil "/proc/~D/stat" pid)))))
+         ;; The state letter follows the parenthesised command name.
+         (not (and stat
+                   (let ((close (position #\) stat :from-end t)))
+                     (and close
+                          (< (+ close 2) (length stat))
+                          (char= (char stat (+ close 2)) #\Z))))))))
+
+(defun server-hello-dir ()
+  "Where MCP servers keep their hellos: dsmr-mcp/hello/ under the state home.
+   One directory for every bus, so a hello answers the probe on any bus the
+   session joins."
+  (merge-pathnames "dsmr-mcp/hello/" (hostfiles:state-home)))
+
+(defun server-hello-path (self-id &optional (pid (sb-posix:getpid)))
+  "The hello file of the MCP server with PID for SELF-ID:
+   <encoded-id>.<pid>.hello in SERVER-HELLO-DIR, built from a native namestring
+   so nothing in the id can be read as a wildcard. One file per server process,
+   so a server removes only its own on exit."
+  (uiop:parse-native-namestring
+   (format nil "~A~A.~D.hello"
+           (uiop:native-namestring (server-hello-dir))
+           (envelope:encode-id self-id)
+           pid)))
+
+(defun server-hello-files (self-id)
+  "The per-process hello files for SELF-ID in SERVER-HELLO-DIR. A file counts
+   only when its name is exactly the encoded id, a dot, decimal digits and
+   .hello, so an id whose encoding extends this one's matches nothing here.
+   Never signals."
+  (let ((prefix (concatenate 'string (envelope:encode-id self-id) ".")))
+    (remove-if-not
+     (lambda (path)
+       (let* ((native (uiop:native-namestring path))
+              (name (subseq native (1+ (or (position #\/ native :from-end t)
+                                           -1)))))
+         (and (uiop:string-prefix-p prefix name)
+              (uiop:string-suffix-p name ".hello")
+              (let ((digits (subseq name (length prefix)
+                                    (max (length prefix) (- (length name) 6)))))
+                (and (plusp (length digits))
+                     (every #'digit-char-p digits))))))
+     (or (ignore-errors (uiop:directory-files (server-hello-dir))) '()))))
+
+(defun live-server-hello-p (self-id &key legacy-dir)
+  "True when a hello for SELF-ID names a running process (see PID-ALIVE-P),
+   which counts a zombie as exited. Every file SERVER-HELLO-FILES lists is
+   read, and so is the per-bus hello under LEGACY-DIR when given (see
+   HELLO-PATH). Never signals."
+  (flet ((live-p (path)
+           (let ((hello (read-hello path)))
+             (and hello (pid-alive-p (getf hello :pid)) t))))
+    (or (some #'live-p (server-hello-files self-id))
+        (and legacy-dir
+             (ignore-errors (live-p (hello-path self-id legacy-dir)))))))
+
+(defun remove-dead-server-hellos (self-id)
+  "Remove every per-process hello for SELF-ID that names no running process:
+   the files crashed servers leave behind. Never signals."
+  (dolist (path (server-hello-files self-id) (values))
+    (let ((hello (read-hello path)))
+      (unless (and hello (pid-alive-p (getf hello :pid)))
+        (remove-hello path)))))
 
 ;;; The state files a detached watcher keeps under the state home: their paths
 ;;; come from the host-file leaf, and the deafness marker's one field is read

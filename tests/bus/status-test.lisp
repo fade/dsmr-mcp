@@ -42,7 +42,10 @@
                     (#:archive #:dsmr-mcp/src/bus/archive)
                     (#:roster #:dsmr-mcp/src/bus/roster)
                     (#:heartbeat #:dsmr-mcp/src/bus/heartbeat)
-                    (#:hostfiles #:dsmr-mcp/src/bus/hostfiles)))
+                    (#:hostfiles #:dsmr-mcp/src/bus/hostfiles))
+  ;; internal: the hello writer the MCP server calls at startup.
+  (:import-from #:dsmr-mcp/src/run
+                #:%write-server-hello))
 
 (in-package #:dsmr-mcp/tests/bus/status-test)
 
@@ -694,3 +697,62 @@
                            (sb-ext:run-program "/bin/true" '() :wait t))))
       (is eq :absent (getf (probe-row paths id) :server)
           "a hello left by a server that has exited"))))
+
+(define-test the-server-field-holds-on-a-bus-the-server-did-not-start-on
+  "A hello written by a server that came up on another bus reads present here:
+   a session holds bus verbs on every bus it joins."
+  (with-state-home ()
+    (with-scratch-bus (paths)
+      (let ((id (heartbeat:watch-self-id "/tmp/status-hello/" "served")))
+        (setf (cursor:cursor-value (subscriber-for paths id)) 0)
+        (is eq :absent (getf (probe-row paths id) :server) "no hello")
+        (true (%write-server-hello "/tmp/status-hello/" "served" "elsewhere"))
+        (is eq :present (getf (probe-row paths id) :server)
+            "the hello of a server that started on another bus")))))
+
+(defun zombie-p (pid)
+  "True when /proc reports PID as a zombie."
+  (let ((stat (ignore-errors
+               (uiop:read-file-string (format nil "/proc/~D/stat" pid)))))
+    (and stat
+         (let ((close (position #\) stat :from-end t)))
+           (and close
+                (< (+ close 2) (length stat))
+                (char= (char stat (+ close 2)) #\Z))))))
+
+(defun call-with-zombie (thunk)
+  "Call THUNK with the pid of a zombie: a child that has exited under a parent
+   that never collects it. The parent is ended afterwards, and init collects
+   the zombie."
+  (let* ((process (sb-ext:run-program
+                   "/bin/sh" '("-c" "sleep 0.2 & echo $!; exec sleep 60")
+                   :output :stream :wait nil))
+         (pid (parse-integer (read-line (sb-ext:process-output process)))))
+    (unwind-protect
+         (progn
+           (loop repeat 100 until (zombie-p pid) do (sleep 0.05))
+           (funcall thunk pid))
+      (ignore-errors (sb-ext:process-kill process 9))
+      (ignore-errors (sb-ext:process-wait process))
+      (ignore-errors (sb-ext:process-close process)))))
+
+(define-test a-hello-naming-a-zombie-reads-absent
+  "A server that has exited and not been collected counts as exited, as the
+   watcher's --check-live counts it. The hello sits where earlier builds wrote
+   it, beside the beat."
+  (with-state-home ()
+    (with-scratch-bus (paths)
+      (let* ((id "probe/zombie")
+             (hello (heartbeat:hello-path
+                     id (merge-pathnames "watch/" (broker:bus-paths-root paths))))
+             (shape "(:pid ~D :bus \"probe-bus\" :agent \"zombie\" :written 0)"))
+        (setf (cursor:cursor-value (subscriber-for paths id)) 0)
+        (plant-file hello (format nil shape (sb-posix:getpid)))
+        (is eq :present (getf (probe-row paths id) :server)
+            "a hello naming this running process")
+        (call-with-zombie
+         (lambda (pid)
+           (true (zombie-p pid) "the fixture made no zombie")
+           (plant-file hello (format nil shape pid))
+           (is eq :absent (getf (probe-row paths id) :server)
+               "a hello naming a zombie")))))))

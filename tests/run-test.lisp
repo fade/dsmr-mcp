@@ -20,14 +20,13 @@
                 #:%remove-server-hello
                 #:*server-hello-path*)
   (:import-from #:dsmr-mcp/src/bus/heartbeat
-                #:hello-path
+                #:server-hello-path
+                #:server-hello-dir
                 #:read-hello)
-  ;; The watcher's own identity and directory rules, for parity with the
-  ;; server's hello.
+  ;; The watcher's own identity rule, for parity with the server's hello.
   (:import-from #:dsmr-bus-watch/src/bus/watch
                 #:%parse-args
-                #:%resolve-self-id
-                #:default-watch-dir)
+                #:%resolve-self-id)
   (:import-from #:dsmr-mcp/tests/support/env-fixture
                 #:with-clean-resolution-env))
 
@@ -343,11 +342,10 @@ and produces the :parallel keyword, matching the startup resolution path."
   `(call-with-unjoinable-bus ,agent (lambda () ,@body)))
 
 (defun watcher-hello-path (agent namespace)
-  "Where the watcher started with --agent AGENT --namespace NAMESPACE on the
-   hello-probe bus looks for its server's hello."
-  (hello-path (%resolve-self-id
-               (%parse-args (list "--agent" agent "--namespace" namespace)))
-              (default-watch-dir "hello-probe")))
+  "Where the watcher started with --agent AGENT --namespace NAMESPACE looks for
+   this process's server hello."
+  (server-hello-path (%resolve-self-id
+                      (%parse-args (list "--agent" agent "--namespace" namespace)))))
 
 (define-test the-server-writes-a-hello-under-the-watcher-identity
   (with-unjoinable-bus ("probe")
@@ -373,8 +371,7 @@ and produces the :parallel keyword, matching the startup resolution path."
   (with-unjoinable-bus (nil)
     (%maybe-start-bus-listener #p"/tmp/x/" nil)
     (false *server-hello-path*)
-    (false (directory (merge-pathnames "*.hello"
-                                       (default-watch-dir "hello-probe"))))))
+    (false (directory (merge-pathnames "*.hello" (server-hello-dir))))))
 
 (define-test the-exit-hook-removes-the-hello
   (with-unjoinable-bus ("probe")

@@ -161,13 +161,17 @@
                 #:beat-liveness
                 #:read-beat
                 #:hello-path
+                #:server-hello-path
+                #:server-hello-files
                 #:write-hello
                 #:read-hello
                 #:remove-hello)
   ;; internal: the hello writer the MCP server calls at startup, so the server
   ;; side and the probe side are held to one identity.
   (:import-from #:dsmr-mcp/src/run
-                #:%write-server-hello))
+                #:%write-server-hello
+                #:%remove-server-hello
+                #:*server-hello-path*))
 
 (in-package #:dsmr-mcp/tests/bus/watch-test)
 
@@ -2101,9 +2105,9 @@
     (with-watch-dir (dir)
       (let ((id (agent-id "/tmp/hello-probe/" :name "probe")))
         (write-beat (beat-path id dir) :mode :stream :baseline 0 :poll-ms 250)
-        (true (write-hello (hello-path id dir) :bus "probe" :agent "probe"))
+        (true (write-hello (server-hello-path id) :bus "probe" :agent "probe"))
         (is eql (sb-posix:getpid)
-            (getf (read-hello (hello-path id dir)) :pid))
+            (getf (read-hello (server-hello-path id)) :pid))
         (let ((line (probe-answer id dir)))
           (is eql 0 (search "live " line) line)
           (false (search "verbs=" line) line))))))
@@ -2112,9 +2116,10 @@
   ;; A crashed server leaves its hello behind; the pid in it is what tells.
   (with-state-home (home)
     (with-watch-dir (dir)
-      (let ((id (agent-id "/tmp/hello-probe/" :name "probe")))
+      (let* ((id (agent-id "/tmp/hello-probe/" :name "probe"))
+             (pid (exited-pid)))
         (write-beat (beat-path id dir) :mode :stream :baseline 0 :poll-ms 250)
-        (plant-hello (hello-path id dir) (exited-pid))
+        (plant-hello (server-hello-path id pid) pid)
         (let ((line (probe-answer id dir)))
           (true (ends-with-p " verbs=absent" line) line))))))
 
@@ -2169,6 +2174,116 @@
         (multiple-value-bind (line status) (%check-live-answer id beat 100 bus)
           (true (ends-with-p " verbs=absent" line) line)
           (is eql 0 status))))))
+
+(defun call-with-stand-in-server (thunk)
+  "Call THUNK with the pid of a running child process that stands in for a
+   second MCP server, then end the child and collect it."
+  (let ((process (sb-ext:run-program "/bin/sleep" '("60") :wait nil)))
+    (unwind-protect (funcall thunk (sb-ext:process-pid process))
+      (ignore-errors (sb-ext:process-kill process 9))
+      (ignore-errors (sb-ext:process-wait process))
+      (ignore-errors (sb-ext:process-close process)))))
+
+(defmacro with-stand-in-server ((pid) &body body)
+  `(call-with-stand-in-server (lambda (,pid) ,@body)))
+
+(defun plant-server-hello-for (pid root agent bus)
+  "Write the hello the server for AGENT in ROOT on BUS writes, as the server
+   with PID writes it: the file this process's writer produces, moved to the
+   name it carries for PID and naming PID. Returns its path."
+  (let* ((own (%write-server-hello root agent bus))
+         (native (uiop:native-namestring own))
+         (mine (format nil ".~D.hello" (sb-posix:getpid)))
+         (path (if (uiop:string-suffix-p native mine)
+                   (uiop:parse-native-namestring
+                    (format nil "~A.~D.hello"
+                            (subseq native 0 (- (length native) (length mine)))
+                            pid))
+                   own)))
+    (delete-file own)
+    (plant-hello path pid)
+    path))
+
+(define-test one-server-exiting-leaves-another-servers-hello
+  ;; Two servers for one identity, the second started after the first: the
+  ;; second one's exit must leave the first one's hello standing.
+  (with-state-home (home)
+    (with-stand-in-server (first-server)
+      (let* ((opts (%parse-args '("--agent" "probe"
+                                  "--namespace" "/tmp/hello-two/"
+                                  "--bus" "hello-two")))
+             (bus (%resolve-bus opts))
+             (id (%resolve-self-id opts))
+             (beat (beat-path id (default-watch-dir bus))))
+        (write-beat beat :mode :stream :baseline 0 :poll-ms 250)
+        (plant-server-hello-for first-server "/tmp/hello-two/" "probe" "hello-two")
+        (let ((*server-hello-path*
+                (%write-server-hello "/tmp/hello-two/" "probe" "hello-two")))
+          (true *server-hello-path*)
+          (%remove-server-hello))
+        (let ((line (%check-live-answer id beat 100 bus)))
+          (is eql 0 (search "live " line) line)
+          (false (search "verbs=" line) line))))))
+
+(define-test a-server-hello-holds-on-a-bus-it-did-not-start-on
+  ;; A session holds bus verbs on every bus it joins, and a watcher arms on any
+  ;; of them, so the probe on each of them must find the hello.
+  (with-state-home (home)
+    (let* ((opts (%parse-args '("--agent" "probe"
+                                "--namespace" "/tmp/hello-buses/"
+                                "--bus" "hello-joined")))
+           (bus (%resolve-bus opts))
+           (id (%resolve-self-id opts))
+           (beat (beat-path id (default-watch-dir bus))))
+      (write-beat beat :mode :stream :baseline 0 :poll-ms 250)
+      (let ((hello (%write-server-hello "/tmp/hello-buses/" "probe" "hello-home")))
+        (true hello)
+        (unwind-protect
+             (let ((line (%check-live-answer id beat 100 bus)))
+               (is eql 0 (search "live " line) line)
+               (false (search "verbs=" line) line))
+          (remove-hello hello))))))
+
+(define-test a-per-bus-hello-beside-the-beat-still-counts
+  ;; A server that writes its hello beside the beat, on one bus, is still a
+  ;; running server for that identity on that bus.
+  (with-state-home (home)
+    (with-watch-dir (dir)
+      (let ((id (agent-id "/tmp/hello-probe/" :name "probe")))
+        (write-beat (beat-path id dir) :mode :stream :baseline 0 :poll-ms 250)
+        (true (ends-with-p " verbs=absent" (probe-answer id dir)))
+        (true (write-hello (hello-path id dir) :bus "probe" :agent "probe"))
+        (false (search "verbs=" (probe-answer id dir)))
+        (plant-hello (hello-path id dir) (exited-pid))
+        (true (ends-with-p " verbs=absent" (probe-answer id dir)))))))
+
+(define-test a-hello-for-a-longer-id-is-not-this-ids-hello
+  ;; The encoded id of probe.x begins with the encoded id of probe and a dot,
+  ;; so only the whole file name decides whose hello a file is.
+  (with-state-home (home)
+    (let ((mine (agent-id "/tmp/hello-names/" :name "probe"))
+          (longer (agent-id "/tmp/hello-names/" :name "probe.1")))
+      (true (write-hello (server-hello-path longer) :bus "b" :agent "probe.1"))
+      (is equal '() (server-hello-files mine))
+      (is = 1 (length (server-hello-files longer)))
+      (with-watch-dir (dir)
+        (write-beat (beat-path mine dir) :mode :stream :baseline 0 :poll-ms 250)
+        (true (ends-with-p " verbs=absent" (probe-answer mine dir)))))))
+
+(define-test a-starting-server-removes-only-dead-hellos
+  ;; A crashed server's hello is cleared when the next server for the identity
+  ;; starts; a running one's is left alone.
+  (with-state-home (home)
+    (with-stand-in-server (running)
+      (let* ((id (agent-id "/tmp/hello-prune/" :name "probe"))
+             (crashed (exited-pid)))
+        (plant-hello (server-hello-path id crashed) crashed)
+        (plant-hello (server-hello-path id running) running)
+        (let ((own (%write-server-hello "/tmp/hello-prune/" "probe" "b")))
+          (false (probe-file (server-hello-path id crashed)))
+          (true (probe-file (server-hello-path id running)))
+          (true (probe-file own))
+          (is = 2 (length (server-hello-files id))))))))
 
 (define-test a-watch-on-a-foreign-log-records-that-log-in-its-beat
   ;; Recorded from a run of main with --bus a --wal <bus b's log>: the beat

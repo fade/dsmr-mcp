@@ -342,19 +342,22 @@ as absent, the same convention the other DSMR_* env reads use."
   "The server hello this process wrote, or NIL when it wrote none.")
 
 (defun %write-server-hello (root agent bus)
-  "Write this server's hello for AGENT in ROOT's namespace on BUS and return
-   its path, or NIL when it was not written. The path is the one a watcher
-   started with --agent AGENT --namespace ROOT on BUS reads: the identity comes
-   from HEARTBEAT:WATCH-SELF-ID, the rule the watcher resolves by."
-  (let ((path (heartbeat:hello-path (heartbeat:watch-self-id root agent)
-                                    (heartbeat:default-watch-dir bus))))
+  "Write this server's hello for AGENT in ROOT's namespace and return its path,
+   or NIL when it was not written. The identity comes from
+   HEARTBEAT:WATCH-SELF-ID, the rule the watcher resolves by. The file is this
+   process's own (HEARTBEAT:SERVER-HELLO-PATH) and answers the watcher's probe
+   on every bus; BUS is recorded in it as the bus the server started on. Hellos
+   for the same identity that name no running process are removed first."
+  (let* ((id (heartbeat:watch-self-id root agent))
+         (path (heartbeat:server-hello-path id)))
+    (heartbeat:remove-dead-server-hellos id)
     (and (heartbeat:write-hello path :bus bus :agent agent)
          path)))
 
 (defun %remove-server-hello ()
-  "Remove the hello in *SERVER-HELLO-PATH* when this process wrote it, and
-   clear the variable. Run as an exit hook. A hello another process has since
-   written over it is left in place. Never signals."
+  "Remove the hello in *SERVER-HELLO-PATH* when it names this process, and
+   clear the variable. Run as an exit hook. Hellos other servers wrote for the
+   same identity are separate files and stay. Never signals."
   (let ((path *server-hello-path*))
     (when path
       (ignore-errors
@@ -383,10 +386,10 @@ released on a process exit. The listener survives a rung-1 reset:
 reset-local-backends never references the listener thread or its agent, so a
 local reset leaves the cross-session command path intact.
 
-Before the listener starts, and apart from it, the server writes its hello under
-the watch directory of the same bus (see %WRITE-SERVER-HELLO). The hello asserts
-that an MCP server for this identity is up on that bus, so the watcher's
---check-live can tell a session with bus verbs from one without. It is written
+Before the listener starts, and apart from it, the server writes its hello (see
+%WRITE-SERVER-HELLO). The hello asserts that an MCP server for this identity is
+running, so the watcher's --check-live on any bus can tell a session with bus
+verbs from one without. It is written
 even when the listener then fails to start, since the server still serves, and
 a failure to write it never stops the server. An exit hook removes it; a crash
 leaves it behind, and readers check the pid in it."
