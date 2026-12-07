@@ -252,8 +252,9 @@ DISPOSITION and DISPOSITION-SOURCE are as the assessment resolved them.
 DISPOSITION-RECORDED is the plist RECORD-DISPOSITION returned, or one with
 :ALREADY-PRESENT naming the file the disposition was read from. WARNINGS are
 the strings DISPOSITION-WARNINGS returned. ENVRC is the plist
-%ENSURE-ENVRC-DECLARATIONS returned, or NIL when the .envrc lacked no managed
-declaration. GITIGNORE-LEAK is the plist %GITIGNORE-LEAK returned, or NIL. NOT-IN-RECORD
+%WITH-ENVRC-ALLOW-STEP returned: the managed-declaration step, with :NEXT-STEP
+whenever the run wrote a .envrc, or NIL when the .envrc lacked no managed
+declaration and nothing wrote one. GITIGNORE-LEAK is the plist %GITIGNORE-LEAK returned, or NIL. NOT-IN-RECORD
 is the plist %NOT-IN-RECORD returned.
 
 HEAD-SHA-BEFORE and HEAD-SHA-AFTER are both carried even though they are
@@ -812,23 +813,28 @@ DRY-RUN writes nothing and reports :WOULD-CREATE."
                  nil
                  report))))))
 
-(defun %envrc-allow-step (target)
-  "Return the step that makes direnv load the changed .envrc at TARGET again."
-  (format nil "The .envrc changed, and direnv blocks a changed .envrc until it is allowed again: run direnv allow ~A"
-          (uiop:native-namestring (uiop:pathname-directory-pathname target))))
+(defun %envrc-allow-step (paths)
+  "Return the step that makes direnv load the changed .envrc files PATHS again:
+one direnv allow per directory, in order, each directory once."
+  (format nil "The .envrc changed, and direnv blocks a changed .envrc until it is allowed again: run ~{direnv allow ~A~^, then ~}"
+          (remove-duplicates
+           (mapcar (lambda (path)
+                     (uiop:native-namestring
+                      (uiop:pathname-directory-pathname path)))
+                   paths)
+           :test #'string= :from-end t)))
 
 (defun %ensure-envrc-declarations (root jail silent &optional pending)
   "Give the .envrc that records ROOT's disposition every managed declaration it
 lacks. Return NIL when it lacks none, else a plist (:PATH P :ADDED NAMES
-:ACTION-TAKEN A), with :NEXT-STEP S when the file was written.
+:ACTION-TAKEN A). %WITH-ENVRC-ALLOW-STEP adds the direnv step.
 
 NAMES are the variables added, in table order. A is :UPDATED or :CREATED, or
 under SILENT :WOULD-UPDATE or :WOULD-CREATE, and nothing is written. Every line
 already present stays byte-identical, and an existing file keeps its permission
-bits from the moment the new content is in place (no umask window). S tells the
-operator to run direnv allow, which direnv requires after any change to the
-file. PENDING is the text a SILENT run would have created the file with; it
-stands in for a file that does not exist yet.
+bits from the moment the new content is in place (no umask window). PENDING is
+the text a SILENT run would have created the file with; it stands in for a file
+that does not exist yet.
 
 A .envrc that is tracked, lies outside JAIL, or does not decode is not written:
 A is :NOT-WRITTEN and the plist carries :REASON."
@@ -860,8 +866,7 @@ A is :NOT-WRITTEN and the plist carries :REASON."
                                  :keep-mode existed)
                   (list :path target
                         :added added
-                        :action-taken (if existed :updated :created)
-                        :next-step (%envrc-allow-step target))))))
+                        :action-taken (if existed :updated :created))))))
       (project-disposition-not-recordable (condition)
         (let* ((path (disposition-not-recordable-path condition))
                (added (ignore-errors (names (uiop:read-file-string path)))))
@@ -870,6 +875,40 @@ A is :NOT-WRITTEN and the plist carries :REASON."
                   :added added
                   :action-taken :not-written
                   :reason (disposition-not-recordable-reason condition))))))))
+
+(defun %envrc-writes (recorded changed envrc)
+  "Return every .envrc file a run wrote, in the order written:
+- the disposition record, when RECORDED's :ACTION-TAKEN is :CREATED or :ADDED;
+- the catalogue .envrc, for each entry in CHANGED for the :ENVRC item that was
+  written (:CREATED or :REPLACED);
+- the file given the managed declarations, when ENVRC's :ACTION-TAKEN is
+  :UPDATED or :CREATED.
+Every write the doctor makes to a .envrc belongs in this list."
+  (append
+   (loop for entry in changed
+         when (and (eq :envrc (getf entry :item))
+                   (member (getf entry :action-taken) '(:created :replaced)))
+           collect (getf entry :path))
+   (and (member (getf recorded :action-taken) '(:created :added))
+        (list (getf recorded :path)))
+   (and (member (getf envrc :action-taken) '(:updated :created))
+        (list (getf envrc :path)))))
+
+(defun %with-envrc-allow-step (envrc recorded changed)
+  "Return ENVRC, the plist %ENSURE-ENVRC-DECLARATIONS returned, with :NEXT-STEP
+set to the direnv allow step whenever the run wrote a .envrc (%ENVRC-WRITES).
+With ENVRC NIL and a file written, return (:PATH P :ADDED () :ACTION-TAKEN
+:NONE-MISSING :NEXT-STEP S), P the first file written. With nothing written,
+return ENVRC unchanged. The only place the step is attached."
+  (let ((written (%envrc-writes recorded changed envrc)))
+    (if (null written)
+        envrc
+        (let ((plist (copy-list (or envrc
+                                    (list :path (first written)
+                                          :added '()
+                                          :action-taken :none-missing)))))
+          (setf (getf plist :next-step) (%envrc-allow-step written))
+          plist))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; The run
@@ -1038,6 +1077,10 @@ Returns a DOCTOR-REPORT."
              (when (find :envrc changed :key (lambda (entry) (getf entry :item)))
                (%item-content (catalog-item :envrc catalog) bindings severity
                               (%repo-name root) profile root))))
+
+      ;; Every write above that changed a .envrc needs direnv allow before
+      ;; direnv loads the file again.
+      (setf envrc (%with-envrc-allow-step envrc recorded changed))
 
       ;; A post-condition on our own writes, not a finding about the repository.
       (verify-no-tracked-apparatus root profile catalog

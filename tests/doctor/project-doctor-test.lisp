@@ -64,7 +64,8 @@
                 #:managed-variables
                 #:variable-name
                 #:declared-p
-                #:declared-values)
+                #:declared-values
+                #:ensure-managed-declarations)
   (:import-from #:dsmr-mcp/src/slynk-port
                 #:derive-slynk-port)
   (:import-from #:dsmr-mcp/src/fs
@@ -1403,6 +1404,54 @@ it is in place, and the report says direnv must allow the changed file again."
         (true (search (uiop:native-namestring (uiop:ensure-directory-pathname root))
                       next)
               "and the directory to allow: ~S" next)))))
+
+(defun %check-allow-step (report directory)
+  "Check that REPORT gives the direnv allow step for DIRECTORY."
+  (let ((next (or (getf (report-envrc report) :next-step) "")))
+    (true (search "direnv allow" next) "the report names direnv allow: ~S" next)
+    (true (search (uiop:native-namestring (uiop:ensure-directory-pathname directory))
+                  next)
+          "and the directory to allow: ~S" next)))
+
+(define-test a-recorded-disposition-asks-for-direnv-allow
+  "Recording the disposition changes .envrc, so the report gives the direnv allow
+step even when the file already carries every managed declaration, and under a
+policy that adds none."
+  (with-fixture-template ()
+    (dolist (policy '(:repair :accept))
+      (with-temp-git-repo (root :origin-url +ours-origin-url+
+                                :initial-file "README.md" :initial-content "x")
+        (%foreign-fixture root)
+        (write-fixture-file root ".envrc" (ensure-managed-declarations "" root))
+        (let ((report (normalise-repository root :policy policy
+                                                 :disposition :ours)))
+          (is eq :added (getf (report-disposition-recorded report) :action-taken)
+              "~A: the disposition joined the existing file" policy)
+          (%check-allow-step report root))))))
+
+(define-test a-created-envrc-asks-for-direnv-allow
+  "A repair that creates the catalogue .envrc in a linked worktree gives the
+direnv allow step for that worktree. The disposition and every managed
+declaration are already in the main worktree's .envrc, so no other write
+changes a .envrc."
+  (with-fixture-template ()
+    (with-temp-git-repo (root :origin-url +third-party-origin-url+
+                              :initial-file "README.md" :initial-content "x")
+      (%foreign-fixture root)
+      (with-linked-worktree (worktree root)
+        (record-disposition root :contributing)
+        (let* ((main (%envrc-file root))
+               (text (ensure-managed-declarations (uiop:read-file-string main)
+                                                  root)))
+          (write-fixture-file root ".envrc" text))
+        (let ((report (normalise-repository worktree :policy :repair)))
+          (true (find :envrc (report-changed report)
+                      :key (lambda (entry) (getf entry :item)))
+                "precondition: the repair created the worktree's .envrc")
+          (is eq :already-present
+              (getf (report-disposition-recorded report) :action-taken)
+              "precondition: the disposition was already recorded")
+          (%check-allow-step report worktree))))))
 
 (define-test a-kept-mode-write-holds-content-only-at-owner-bits
   "With KEEP-MODE, the temporary file a write fills is owner-only, so the
