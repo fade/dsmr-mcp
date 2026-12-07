@@ -540,19 +540,23 @@ WATCH=${DSMR_BUS_WATCH:-dsmr-bus-watch}
 # name when it gives none) and her absolute directory.
 AGENT='' NAMESPACE=''
 resolve_identity() {
-    local a='' errf rc=0 err
+    local a='' errf rc=0 err line esc
     command -v direnv >/dev/null 2>&1 || fail "direnv not found; her bus identity cannot be read, so nothing was changed"
     errf=$(mktemp "${TMPDIR:-/tmp}/fleet-member-direnv.XXXXXX") || fail "cannot create a temporary file"
     fc_track "$errf"
     a=$(direnv exec "$REPO_DIR" printenv DSMR_BUS_AGENT 2>"$errf") || rc=$?
-    err=$(head -c 400 -- "$errf")
-    # printenv exits 1 and prints nothing when the variable is unset; any
-    # message on stderr means direnv itself failed.
-    if ((rc != 0)) && [[ -n $err ]]; then
-        fail "direnv could not load the environment of $REPO_DIR, so her bus identity is unknown and nothing was changed: ${err%%$'\n'*}; run direnv allow $REPO_DIR, then retry"
-    fi
+    esc=$(printf '\033')
+    err=$(head -c 2000 -- "$errf" | sed "s/${esc}\[[0-9;]*m//g")
+    # An allowed .envrc prints "direnv: loading ..." on stderr, and printenv
+    # exits 1 with no output when the variable is unset: that is the directory
+    # name. A blocked .envrc prints "direnv: error ..." and also exits 1.
+    while IFS= read -r line; do
+        if [[ $line == *"direnv: error"* ]]; then
+            fail "direnv could not load the environment of $REPO_DIR, so her bus identity is unknown and nothing was changed: ${line}; if the .envrc is blocked, run direnv allow $REPO_DIR, then retry"
+        fi
+    done <<<"$err"
     if ((rc != 0 && rc != 1)); then
-        fail "direnv exited $rc reading the environment of $REPO_DIR, so her bus identity is unknown and nothing was changed"
+        fail "direnv exited $rc reading the environment of $REPO_DIR, so her bus identity is unknown and nothing was changed${err:+: ${err##*$'\n'}}"
     fi
     a=${a%%$'\n'*}
     [[ -n $a ]] || a=$REPO_NAME

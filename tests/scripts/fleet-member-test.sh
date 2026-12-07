@@ -71,12 +71,19 @@ cat >"$STUBS/direnv" <<'EOF'
 printf '%s\n' "$*" >>"$FMT_LOGS/direnv.log"
 case $1 in
     exec)
-        if [[ -f $FMT_LOGS/direnv-fails ]]; then
-            # direnv's message when it will not load a changed .envrc (its text)
-            printf 'direnv: error %s/.envrc is blocked. Run `direnv allow` to approve its content\n' "$2" >&2
-            exit 1
-        fi
-        if [[ -f $FMT_LOGS/agent ]]; then cat "$FMT_LOGS/agent"; else basename "$2"; fi
+        # Replays tests/scripts/fixtures/direnv (see its SOURCE): stderr, stdout,
+        # and exit status of the recorded state named in $FMT_LOGS/direnv-mode
+        # (allowed-set, allowed-unset, blocked), allowed-set by default. The
+        # recorded path becomes the directory asked for, and the recorded agent
+        # becomes $FMT_LOGS/agent, else the directory's name. rc2 is not a
+        # recording: it exits 2 with no output.
+        mode=$(cat "$FMT_LOGS/direnv-mode" 2>/dev/null || echo allowed-set)
+        fx=$FMT_FIXTURES/direnv
+        if [[ $mode == rc2 ]]; then exit 2; fi
+        sed "s|@DIR@|$2|g" "$fx/$mode.err" >&2
+        if [[ -f $FMT_LOGS/agent ]]; then agent=$(cat "$FMT_LOGS/agent"); else agent=$(basename "$2"); fi
+        sed "s|captured-agent|$agent|" "$fx/$mode.out"
+        exit "$(cat "$fx/$mode.rc")"
         ;;
     *) exit 0 ;;
 esac
@@ -554,9 +561,33 @@ mk_sister "$G/elsewhere/zeta"
 fm remove alpha "$G/elsewhere/zeta"
 try "a repository outside the scanned directory is refused" "rc=$RC out=$OUT" rc_nonzero
 
-# A failed identity probe refuses; the directory name is never the fallback.
+# An allowed .envrc that does not set the variable: direnv prints its loading
+# line on stderr and printenv exits 1 (recorded). Her directory name is the agent.
+fixture rm-direnv-unset
+printf 'allowed-unset\n' >"$FMT_LOGS/direnv-mode"
+fm remove alpha gamma
+try "remove succeeds when her .envrc does not set the agent" "rc=$RC out=$OUT" rc_is 0
+try "her agent is her directory name" "$(watch_log)" \
+    file_has "$FMT_LOGS/watch.argv" "--park --all-buses --agent gamma --namespace $WS/gamma/"
+fixture rt-direnv-unset
+printf 'allowed-unset\n' >"$FMT_LOGS/direnv-mode"
+fm retire alpha gamma
+try "retire succeeds when her .envrc does not set the agent" "rc=$RC out=$OUT" rc_is 0
+try "retire reaps under her directory name" "$(watch_log)" \
+    file_has "$FMT_LOGS/watch.argv" "--reap --all-buses --agent gamma --namespace $WS/gamma/"
+
+fixture rm-direnv-rc2
+printf 'rc2\n' >"$FMT_LOGS/direnv-mode"
+config_sha=$(sha "$CFG/alpha.conf")
+fm remove alpha gamma
+try "an exit status other than 0 or 1 refuses" "rc=$RC out=$OUT" rc_nonzero
+try "the refusal names the status" "$OUT" has "exited 2"
+try "the config is untouched" "" same "$(sha "$CFG/alpha.conf")" "$config_sha"
+
+# A blocked .envrc refuses with direnv's own reason; the directory name is
+# never the fallback.
 fixture rm-direnv-fails
-: >"$FMT_LOGS/direnv-fails"
+printf 'blocked\n' >"$FMT_LOGS/direnv-mode"
 config_sha=$(sha "$CFG/alpha.conf")
 fm remove alpha gamma
 try "remove refuses when direnv will not load her environment" "rc=$RC out=$OUT" rc_nonzero
