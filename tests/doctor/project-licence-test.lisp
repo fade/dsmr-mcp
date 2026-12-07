@@ -283,9 +283,10 @@ owner chose for it.~%"))
 declared contributing or forked, leave every tracked file byte-identical and
 create no licence-named file.
 
-The debt run branches on the linter being installed: present, the baseline is
-written and must carry no licence text; absent, the run must say the debt was
-not enumerated."
+A contributing repository gets no baseline at all. For a fork the debt run
+branches on the linter being installed: present, the baseline is written and
+must carry no licence text; absent, the run must say the debt was not
+enumerated."
   (dolist (disposition '(:contributing :forked))
     (with-fixture-template ()
       (with-temp-git-repo (root :origin-url +third-party-origin-url+
@@ -301,19 +302,24 @@ not enumerated."
                                                    :disposition disposition)))
             (true (report-changed repair)
                   "the repair wrote something, so the comparison is about a run"))
-          (let ((debt (normalise-repository root :policy :record-as-debt)))
-            (if (gate-scanner-available-p (linter-path))
-                (let ((baseline (merge-pathnames ".gate-baseline.md" root)))
-                  (when (eq disposition :contributing)
-                    (is eq :created (getf (report-debt-baseline debt) :action-taken)
-                        "with the linter installed the baseline is written"))
-                  (when (probe-file baseline)
-                    (is equal '() (%licence-markers-in
-                                   (uiop:read-file-string baseline))
-                        "the baseline carries no licence text")))
-                (is eq :not-enumerated
-                    (getf (report-debt-baseline debt) :action-taken)
-                    "with no linter installed the debt is not enumerated")))
+          (let ((debt (normalise-repository root :policy :record-as-debt))
+                (baseline (merge-pathnames ".gate-baseline.md" root)))
+            (cond
+              ((eq disposition :contributing)
+               (false (report-debt-baseline debt)
+                      "a contributing repository records no baseline")
+               (false (probe-file baseline) "and none is on disk"))
+              ((gate-scanner-available-p (linter-path))
+               (true (probe-file baseline)
+                     "with the linter installed the baseline is written")
+               (when (probe-file baseline)
+                 (is equal '() (%licence-markers-in
+                                (uiop:read-file-string baseline))
+                     "the baseline carries no licence text")))
+              (t
+               (is eq :not-enumerated
+                   (getf (report-debt-baseline debt) :action-taken)
+                   "with no linter installed the debt is not enumerated"))))
           (is equal '() (%changed-tracked-files before root)
               "~(~A~): every tracked file is byte-identical after both runs"
               disposition)

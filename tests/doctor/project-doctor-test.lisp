@@ -567,14 +567,14 @@ Absent before and present after, in one test. An existence assertion that was
 never observed failing cannot tell a document that was written from a report
 saying one was, and recording debt means nothing without the difference.
 
-The same test asserts the file is neither tracked nor visible in the
-maintainer's status. Present, excluded and invisible is the whole two-mode
-requirement in one place.
+The repository is ours: a contributing repository keeps no baseline at all,
+which a-contributing-repository-gets-no-gate-baseline covers. The run stages
+nothing, so the file is present and untracked.
 
 Takes an explicit branch when no linter is installed rather than relying on a
 skip form to end the test."
   (with-fixture-template ()
-    (with-temp-git-repo (root :origin-url +third-party-origin-url+
+    (with-temp-git-repo (root :origin-url +ours-origin-url+
                               :initial-file "README.md" :initial-content "x")
       (%foreign-fixture root)
       (fixture-commit-file root "src/violating.lisp" +violating-source+)
@@ -583,23 +583,21 @@ skip form to end the test."
                "precondition: no baseline exists before the run")
         (if (not (gate-scanner-available-p (linter-path)))
             (let ((report (normalise-repository root :policy :record-as-debt
-                                                     :disposition :contributing)))
+                                                     :disposition :ours)))
               (is eq :not-enumerated
                   (getf (report-debt-baseline report) :action-taken)
                   "with no linter installed the debt is not enumerated")
               (false (probe-file baseline)
                      "and nothing is written"))
             (let ((report (normalise-repository root :policy :record-as-debt
-                                                     :disposition :contributing)))
+                                                     :disposition :ours)))
               (is eq :created (getf (report-debt-baseline report) :action-taken)
                   "the run says it created the baseline")
               (true (probe-file baseline)
                     "and the file is on disk, which is the part a report cannot fake")
               (false (member ".gate-baseline.md" (git-tracked-files root)
                              :test #'string=)
-                     "it is not tracked in a repository we do not own")
-              (is equal '() (git-status-porcelain root)
-                  "and it is invisible to the maintainer")
+                     "the run stages nothing")
               (true (report-recorded-debt report)
                     "the run reports what it froze")))))))
 
@@ -609,19 +607,19 @@ skip form to end the test."
 A baseline rendered from a template rather than from a scan would satisfy every
 existence assertion in this file while naming no repository at all."
   (with-fixture-template ()
-    (with-temp-git-repo (root :origin-url +third-party-origin-url+
+    (with-temp-git-repo (root :origin-url +ours-origin-url+
                               :initial-file "README.md" :initial-content "x")
       (%foreign-fixture root)
       (fixture-commit-file root "src/violating.lisp" +violating-source+)
       (if (not (gate-scanner-available-p (linter-path)))
           (with-no-linter (root)
             (let ((report (normalise-repository root :policy :record-as-debt
-                                                     :disposition :contributing)))
+                                                     :disposition :ours)))
               (is eq :not-enumerated
                   (getf (report-debt-baseline report) :action-taken)
                   "with no linter installed there is nothing to name")))
           (let* ((report (normalise-repository root :policy :record-as-debt
-                                                    :disposition :contributing))
+                                                    :disposition :ours))
                  (text (uiop:read-file-string
                         (merge-pathnames ".gate-baseline.md" root))))
             (true (plusp (getf (report-debt-baseline report) :site-count))
@@ -638,19 +636,19 @@ A baseline is what was true when the gate went in. Rewriting it on a later run
 destroys the record it exists to be, and makes that run report a change where
 there was none."
   (with-fixture-template ()
-    (with-temp-git-repo (root :origin-url +third-party-origin-url+
+    (with-temp-git-repo (root :origin-url +ours-origin-url+
                               :initial-file "README.md" :initial-content "x")
       (%foreign-fixture root)
       (fixture-commit-file root "src/violating.lisp" +violating-source+)
       (if (not (gate-scanner-available-p (linter-path)))
           (let ((report (normalise-repository root :policy :record-as-debt
-                                                   :disposition :contributing)))
+                                                   :disposition :ours)))
             (is eq :not-enumerated
                 (getf (report-debt-baseline report) :action-taken)
                 "with no linter installed there is no baseline to leave alone"))
           (let ((baseline (merge-pathnames ".gate-baseline.md" root)))
             (normalise-repository root :policy :record-as-debt
-                                       :disposition :contributing)
+                                       :disposition :ours)
             (let ((written (file-write-date baseline))
                   (text (uiop:read-file-string baseline)))
               (let ((second (normalise-repository root :policy :record-as-debt)))
@@ -674,7 +672,7 @@ while being a false record of a repository nobody scanned, and once written it
 is indistinguishable from an honest empty one. So the scanner is made genuinely
 unreachable, and the run must write nothing and name the reason."
   (with-fixture-template ()
-    (with-temp-git-repo (root :origin-url +third-party-origin-url+
+    (with-temp-git-repo (root :origin-url +ours-origin-url+
                               :initial-file "README.md" :initial-content "x")
       (%foreign-fixture root)
       (fixture-commit-file root "src/violating.lisp" +violating-source+)
@@ -682,7 +680,7 @@ unreachable, and the run must write nothing and name the reason."
         (false (gate-scanner-available-p (linter-path))
                "precondition: the bound path holds no linter")
         (let ((report (normalise-repository root :policy :record-as-debt
-                                                 :disposition :contributing)))
+                                                 :disposition :ours)))
           (is eq :not-enumerated
               (getf (report-debt-baseline report) :action-taken)
               "the run says the debt was not enumerated")
@@ -692,6 +690,69 @@ unreachable, and the run must write nothing and name the reason."
                            (search "not enumerated" (getf entry :reason)))
                          (report-unresolved report))
                 "an unresolved finding names the reason"))))))
+
+;;; ---------------------------------------------------------------------------
+;;; The baseline per disposition
+;;; ---------------------------------------------------------------------------
+
+(define-test a-contributing-repository-gets-no-gate-baseline
+  "A contributing repository is not held to a frozen gate baseline. An
+assessment reports no finding for it, a repair leaves nothing about it
+unresolved and writes none, and recording debt writes none either.
+
+Lint sites are present, so a run that recorded a baseline would have sites to
+put in it. The control below shows the same fixture carries the finding when
+the repository is ours or forked."
+  (with-fixture-template ()
+    (with-temp-git-repo (root :origin-url +third-party-origin-url+
+                              :initial-file "README.md" :initial-content "x")
+      (%foreign-fixture root)
+      (fixture-commit-file root "src/violating.lisp" +violating-source+)
+      (let ((baseline (merge-pathnames ".gate-baseline.md" root))
+            (assessed (normalise-repository root :disposition :contributing)))
+        (true (report-unresolved assessed)
+              "precondition: the assessment found something")
+        (false (member :gate-baseline (%unresolved-keys assessed))
+               "the assessment reports no baseline finding")
+        (let ((repair (normalise-repository root :policy :repair
+                                                 :disposition :contributing)))
+          (if (configured-hooks-supported-p root)
+              (is equal '() (report-unresolved repair)
+                  "the repair leaves nothing unresolved")
+              (true (every (lambda (key) (eq key :pre-commit))
+                           (%unresolved-keys repair))
+                    "the repair leaves only the gate this git cannot run"))
+          (false (member :gate-baseline (%changed-items repair))
+                 "the repair reports no baseline")
+          (false (report-debt-baseline repair) "and records none")
+          (false (probe-file baseline) "and none is on disk"))))
+    (with-temp-git-repo (root :origin-url +third-party-origin-url+
+                              :initial-file "README.md" :initial-content "x")
+      (%foreign-fixture root)
+      (fixture-commit-file root "src/violating.lisp" +violating-source+)
+      (let ((debt (normalise-repository root :policy :record-as-debt
+                                             :disposition :contributing)))
+        (true (report-recorded-debt debt)
+              "precondition: the run recorded debt")
+        (false (report-debt-baseline debt)
+               "recording debt reports no baseline")
+        (false (probe-file (merge-pathnames ".gate-baseline.md" root))
+               "and none is on disk")))))
+
+(define-test the-gate-baseline-is-still-assessed-for-ours
+  "CONTROL for the test above. The same fixture assessed as ours or forked
+carries the baseline finding, so the contributing case passes because that
+disposition is exempt, not because the item vanished everywhere."
+  (dolist (disposition '(:ours :forked))
+    (with-fixture-template ()
+      (with-temp-git-repo (root :origin-url +ours-origin-url+
+                                :initial-file "README.md" :initial-content "x")
+        (%foreign-fixture root)
+        (fixture-commit-file root "src/violating.lisp" +violating-source+)
+        (let ((assessed (normalise-repository root :disposition disposition)))
+          (true (member :gate-baseline (%unresolved-keys assessed))
+                "~(~A~): the assessment reports the baseline finding"
+                disposition))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; CONTROL 8: a repair writes our apparatus and nothing else

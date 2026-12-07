@@ -76,6 +76,7 @@
                 #:record-disposition
                 #:check-disposition-recordable
                 #:disposition-gate-profile
+                #:disposition-profile
                 #:disposition-warnings
                 #:project-disposition-not-recordable
                 #:disposition-not-recordable-path
@@ -722,42 +723,50 @@ none.
 
 An absent linter writes nothing at all and says so. A document asserting zero
 sites and a document nobody managed to populate are indistinguishable once
-written, and the written one is believed."
+written, and the written one is believed.
+
+Under a contributing DISPOSITION nothing is recorded and both values are NIL,
+whatever the catalogue assesses: a frozen baseline is never left in a repository
+we only contribute to."
   (let ((item (catalog-item :gate-baseline catalog)))
-    (if (null item)
-        (values (list :path nil :site-count nil :action-taken :not-enumerated)
-                "the catalogue declares no frozen baseline, so there is nowhere to record debt")
-        (let ((destination (%item-destination item root bindings)))
-          (if (probe-file destination)
-              (values (list :path destination
-                            :site-count nil
-                            :action-taken :already-present)
-                      nil)
-              (handler-case
-                  (let* ((sites (collect-debt-sites root))
-                         (content (render-debt-baseline
-                                   :repo-name (%repo-name root)
-                                   :disposition disposition
-                                   :severity severity
-                                   :sites sites)))
-                    (if dry-run
-                        (values (list :path destination
-                                      :site-count (length sites)
-                                      :action-taken :would-create)
-                                nil)
-                        (progn
-                          (%write-repair destination content jail)
-                          (values (list :path destination
-                                        :site-count (length sites)
-                                        :action-taken :created)
-                                  nil))))
-                (gate-scanner-unavailable-error (condition)
-                  (values (list :path destination
-                                :site-count nil
-                                :action-taken :not-enumerated)
-                          (format nil
-                                  "the gate was installed but the debt was not enumerated: no scanner at ~A"
-                                  (gate-scanner-unavailable-path condition))))))))))
+    (cond
+      ((eq :foreign (disposition-profile disposition))
+       (values nil nil))
+      ((null item)
+       (values (list :path nil :site-count nil :action-taken :not-enumerated)
+               "the catalogue declares no frozen baseline, so there is nowhere to record debt"))
+      (t
+       (let ((destination (%item-destination item root bindings)))
+         (if (probe-file destination)
+             (values (list :path destination
+                           :site-count nil
+                           :action-taken :already-present)
+                     nil)
+             (handler-case
+                 (let* ((sites (collect-debt-sites root))
+                        (content (render-debt-baseline
+                                  :repo-name (%repo-name root)
+                                  :disposition disposition
+                                  :severity severity
+                                  :sites sites)))
+                   (if dry-run
+                       (values (list :path destination
+                                     :site-count (length sites)
+                                     :action-taken :would-create)
+                               nil)
+                       (progn
+                         (%write-repair destination content jail)
+                         (values (list :path destination
+                                       :site-count (length sites)
+                                       :action-taken :created)
+                                 nil))))
+               (gate-scanner-unavailable-error (condition)
+                 (values (list :path destination
+                               :site-count nil
+                               :action-taken :not-enumerated)
+                         (format nil
+                                 "the gate was installed but the debt was not enumerated: no scanner at ~A"
+                                 (gate-scanner-unavailable-path condition)))))))))))
 
 (defun %file-mode (path)
   "Return PATH's permission bits, or NIL when they cannot be read."

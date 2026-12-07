@@ -48,6 +48,7 @@
                 #:*assessed-tiers*
                 #:assessed-tiers-for-profile
                 #:*apparatus-assessed-profiles*
+                #:*profile-exempt-items*
                 #:item-assessed-p
                 #:apparatus-paths-for-profile
                 #:unknown-profile-error)
@@ -230,14 +231,22 @@ Both halves matter. That no tier of theirs is assessed is what keeps us out of
 their layout; that every apparatus item is assessed is what still lets the tool
 do the job it was pointed at the repository for. A rule written on the tier
 instead of on the flag would satisfy the first half and silently drop the three
-apparatus items that sit in the convenience tier."
+apparatus items that sit in the convenience tier.
+
+The items *PROFILE-EXEMPT-ITEMS* lists for the foreign profile are the one
+exception, and they are not assessed."
   (is equal '() (assessed-tiers-for-profile :foreign)
       "no tier of the project's own structure is assessed")
-  (dolist (item *shape-catalog*)
-    (is eq (and (shape-item-apparatus-p item) t)
-        (item-assessed-p item :foreign)
-        "~S is assessed under the foreign profile exactly when it is ours."
-        (shape-item-key item)))
+  (let ((exempt (cdr (assoc :foreign *profile-exempt-items*))))
+    (true (member :gate-baseline exempt)
+          "the frozen baseline is exempt under the foreign profile")
+    (dolist (item *shape-catalog*)
+      (is eq (and (shape-item-apparatus-p item)
+                  (not (member (shape-item-key item) exempt))
+                  t)
+          (item-assessed-p item :foreign)
+          "~S is assessed under the foreign profile exactly when it is ours and not exempt."
+          (shape-item-key item))))
   (true (find :convenience (apparatus-items) :key #'shape-item-tier)
         "and some of our apparatus is in the convenience tier, which is what a
 tier-based rule would have dropped"))
