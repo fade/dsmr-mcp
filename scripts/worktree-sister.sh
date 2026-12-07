@@ -24,6 +24,9 @@ set -euo pipefail
 PROGNAME=${0##*/}
 SELF_DIR=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
 SCRATCH_ROOT=${DSMR_SCRATCH_ROOT:-$HOME/SourceCode/lisp-scratch}
+# Ignored paths teardown may delete: compiled Lisp and the CI cache. Any other
+# ignored file refuses.
+REGENERABLE_RE='(\.fasl$|^\.fasls/|^\.ci-cache/)'
 RESERVED=(default cursors watch roster members bus.wal broker.lock submit.ipc pub.ipc . ..)
 WORKSPACE=${LISP_WORKSPACE:-$HOME/SourceCode/lisp}
 WORKSPACE=${WORKSPACE%/}
@@ -502,8 +505,17 @@ cmd_teardown() {
         dirty=$(git -C "$wt" status --porcelain --untracked-files=all 2>/dev/null || true)
         [[ -z $dirty ]] ||
             soft+=("$wt holds uncommitted or untracked files: $(head -3 <<<"$dirty" | tr '\n' ' ')")
-        ignored=$(git -C "$wt" ls-files --others --ignored --exclude-standard 2>/dev/null |
-                  grep -vxE '\.planning|\.envrc' || true)
+        local ignored_all precious
+        ignored_all=$(git -C "$wt" ls-files --others --ignored --exclude-standard 2>/dev/null |
+                      grep -vxE '\.planning|\.envrc' || true)
+        ignored=$(grep -E "$REGENERABLE_RE" <<<"$ignored_all" || true)
+        precious=$(grep -vE "$REGENERABLE_RE" <<<"$ignored_all" | grep -v '^$' || true)
+        if [[ -n $precious ]]; then
+            local n_precious more=""
+            n_precious=$(grep -c '' <<<"$precious")
+            ((n_precious > 5)) && more=" (and $((n_precious - 5)) more)"
+            soft+=("$wt holds $n_precious ignored file(s) that are not regenerable caches: $(head -5 <<<"$precious" | paste -sd' ')$more")
+        fi
         local unpushed
         unpushed=$(git -C "$wt" rev-list --count HEAD --not --remotes 2>/dev/null || echo unknown)
         [[ $unpushed == 0 ]] ||

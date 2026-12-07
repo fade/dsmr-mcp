@@ -159,6 +159,7 @@ not_logged()   { ! logged "$@"; }
 empty_log()    { [[ ! -s $G/logs/$1 ]]; }
 same()         { [[ $1 == "$2" ]]; }
 has()          { [[ $1 == *"$2"* ]]; }
+not_has()      { [[ $1 != *"$2"* ]]; }
 field()        { awk -v k="$2:" '$1 == k { print $2; exit }' "$1"; }
 
 # Evaluate the worktree's .envrc in a clean environment holding a foreign
@@ -586,11 +587,42 @@ try "the removal prints the ignored-files note naming the cache file" "$OUT" \
 try "the worktree is gone" "$OUT" gone
 
 sister manyignored
-printf 'cache-*\n' >>"$(git -C "$WT" rev-parse --path-format=absolute --git-path info/exclude)"
-for i in 1 2 3 4 5 6 7; do printf 'x\n' >"$WT/cache-$i"; done
+printf '*.fasl\n' >>"$(git -C "$WT" rev-parse --path-format=absolute --git-path info/exclude)"
+for i in 1 2 3 4 5 6 7; do printf 'x\n' >"$WT/cache-$i.fasl"; done
 td repo-integration
-try "seven ignored files are removed without --force" "rc=$RC out=$OUT" same "$RC" 0
+try "seven ignored fasls are removed without --force" "rc=$RC out=$OUT" same "$RC" 0
 try "the note lists five and counts the rest" "$OUT" has "$OUT" "(and 2 more)"
+
+# Ignored files that are not regenerable caches refuse, and nothing is deleted.
+# The patterns stand for the excludes file (a handoff file, .claude/) and the
+# common info/exclude (a research directory) that every worktree shares.
+sister precious
+EXCL=$(git -C "$WT" rev-parse --path-format=absolute --git-path info/exclude)
+printf 'CONTEXT-HANDOFF.md\n.claude/\ndocs/research/\n.ci-cache/\n' >>"$EXCL"
+printf 'handoff\n' >"$WT/CONTEXT-HANDOFF.md"
+mkdir -p "$WT/.claude" "$WT/docs/research" "$WT/.ci-cache"
+printf '{}\n' >"$WT/.claude/settings.local.json"
+printf 'notes\n' >"$WT/docs/research/notes.txt"
+printf 'fasl\n' >"$WT/.ci-cache/x.fasl"
+refused_td "ignored files that are not caches" repo-integration
+try "the refusal names the handoff file" "$OUT" has "$OUT" "CONTEXT-HANDOFF.md"
+try "the refusal names the settings file" "$OUT" has "$OUT" ".claude/settings.local.json"
+try "the refusal names the research file" "$OUT" has "$OUT" "docs/research/notes.txt"
+try "the handoff file is still there" "" test -s "$WT/CONTEXT-HANDOFF.md"
+try "the settings file is still there" "" test -s "$WT/.claude/settings.local.json"
+try "the research file is still there" "" test -s "$WT/docs/research/notes.txt"
+try "the cache is still there" "" test -s "$WT/.ci-cache/x.fasl"
+td -n repo-integration
+try "a dry run refuses the same files" "rc=$RC out=$OUT" same "$RC" 1
+td --force repo-integration
+try "--force removes a worktree holding ignored files that are not caches" "rc=$RC out=$OUT" same "$RC" 0
+
+sister sixprecious
+EXCL=$(git -C "$WT" rev-parse --path-format=absolute --git-path info/exclude)
+printf 'keep-*\n' >>"$EXCL"
+for i in 1 2 3 4 5 6 7; do printf 'x\n' >"$WT/keep-$i"; done
+refused_td "seven ignored files that are not caches" repo-integration
+try "the refusal names at most five" "$OUT" not_has "$OUT" "keep-6"
 
 # Control: an ignored cache beside an untracked file still refuses.
 sister ignoredanduntracked
