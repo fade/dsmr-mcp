@@ -520,8 +520,11 @@ _fc_add_exclude_locked() {
     mapfile -t lines <"$file"
     lines+=("exclude $name")
     # The exclude line alone names a repository the fleet skips, not a member;
-    # the disabled-member line is the record that she was one.
-    [[ -z $entry ]] || lines+=("# member $entry")
+    # the disabled-member line is the record that she was one. A second one is
+    # never written beside a line that already names her.
+    if [[ -n $entry ]] && ! _fc_names_disabled "$file" "$FC_VALIDATE_WS" "$entry"; then
+        lines+=("# member $entry")
+    fi
     fc_mktmp "$file" || return 1
     tmp=$FC_TMP
     if ! fc_write_lines "$tmp" "${lines[@]}"; then
@@ -531,4 +534,69 @@ _fc_add_exclude_locked() {
     fi
     fc_replace "$file" "$tmp" _fc_validate_config 0 || return 1
     FC_RESULT=excluded
+}
+
+# _fc_names_disabled FILE WORKSPACE ENTRY: succeed when FILE holds a disabled
+# member line that resolves to the directory ENTRY names. Sets no FC_ result.
+_fc_names_disabled() {
+    local file=$1 ws=$2 entry=$3 target line
+    target=$(fc_resolve_entry "$entry" "$ws") || return 1
+    target=$(readlink -m -- "$target")
+    while IFS= read -r line || [[ -n $line ]]; do
+        _fc_classify "$line" "$ws" "$target"
+        [[ $_FC_KIND != disabled ]] || return 0
+    done <"$file"
+    return 1
+}
+
+# fc_remove_exclude FILE WORKSPACE NAME ENTRY: delete the "exclude NAME" line
+# and every disabled-member line that resolves to the directory ENTRY names, in
+# one write, so the scan starts her again. Sets FC_RESULT to removed, or to
+# "already absent" when the file held neither and was not touched.
+fc_remove_exclude() {
+    local file=$1 ws=$2 name=$3 entry=$4 rc=0
+    FC_VALIDATE_WS=$ws
+    fc_lock "$file" || return 1
+    _fc_remove_exclude_locked "$file" "$ws" "$name" "$entry" || rc=$?
+    fc_unlock
+    return "$rc"
+}
+
+_fc_remove_exclude_locked() {
+    local file=$1 ws=$2 name=$3 entry=$4 target raw line dropped=0 tmp
+    local -a lines out fields
+    target=$(fc_resolve_entry "$entry" "$ws") || {
+        printf '%s: %s\n' "${FC_PROG:-fleet-config.sh}" "$target" >&2
+        return 1
+    }
+    target=$(readlink -m -- "$target")
+    mapfile -t lines <"$file"
+    out=()
+    for raw in "${lines[@]}"; do
+        _fc_classify "$raw" "$ws" "$target"
+        if [[ $_FC_KIND == disabled ]]; then
+            dropped=$((dropped + 1))
+            continue
+        fi
+        line=${raw%%#*}
+        read -ra fields <<<"$line"
+        if ((${#fields[@]} == 2)) && [[ ${fields[0]} == exclude && ${fields[1]} == "$name" ]]; then
+            dropped=$((dropped + 1))
+            continue
+        fi
+        out+=("$raw")
+    done
+    if ((!dropped)); then
+        FC_RESULT="already absent"
+        return 0
+    fi
+    fc_mktmp "$file" || return 1
+    tmp=$FC_TMP
+    if ! fc_write_lines "$tmp" ${out[@]+"${out[@]}"}; then
+        printf '%s: %s: cannot write the edited copy; the file is unchanged\n' "${FC_PROG:-fleet-config.sh}" "$file" >&2
+        rm -f -- "$tmp"
+        return 1
+    fi
+    fc_replace "$file" "$tmp" _fc_validate_config "$dropped" || return 1
+    FC_RESULT=removed
 }

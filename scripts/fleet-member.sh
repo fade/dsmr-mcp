@@ -56,7 +56,10 @@ REPO is a name under $WORKSPACE, an absolute path, or a ~/ path.
 
   add   put REPO in the config and the fleet's map, set its bus tag, run the
         host check, and start its tab alone. Ends "started, not announced":
-        she is up when RESUMED arrives from her.
+        she is up when RESUMED arrives from her. For a scanned member that
+        remove excluded, add deletes her exclude line and her "# member" line
+        in one write and reports that the scan starts her again; it starts
+        no tab itself.
 
   remove  comment her config line and mark her watch parked on every bus; the
           watcher stays. The map row stays, since a disabled member is still a
@@ -67,7 +70,8 @@ REPO is a name under $WORKSPACE, an absolute path, or a ~/ path.
           stays a disabled member. An exclude line alone is not membership:
           a repository with only that, and no map row, is refused. Safe to
           run again after a failure: a disabled member goes straight to the
-          park.
+          park. A member already removed is reported as such, nothing is
+          written, and the park is checked again.
 
   retire  run after her LEAVE: reap whatever watcher remains, then delete her
           config line and map row (a scanned member gets an exclude line
@@ -401,10 +405,23 @@ cmd_add() {
     load_fleet "$M_LEADER"
     resolve_repo "$M_REPO"
     is_sister_dir "$REPO_DIR" || fail "$REPO_DIR is not a sister (it lacks .git or .planning); adopt it first"
-    refuse_scanned
 
     local name=$REPO_NAME bus=$FC_BUS entry assign launcher="" preflight line out rc=0 skip logdir
     entry=$(config_entry)
+    # A scanned member that remove excluded: one write deletes the exclude line
+    # and her disabled line, and the scan starts her again.
+    fc_member_state "$FLEET_CONFIG" "$WORKSPACE" "$entry"
+    scan_state
+    if [[ $SCAN_KIND == excluded && $FC_STATE == disabled ]]; then
+        if ((M_DRY)); then
+            printf 'would config %s exclude and disabled lines deleted from %s: the scan starts her again (it scans %s)\n' "$name" "$FLEET_CONFIG" "$FC_DIR"
+            return 0
+        fi
+        fc_remove_exclude "$FLEET_CONFIG" "$WORKSPACE" "$name" "$entry" || exit 1
+        printf 'config %s exclude and disabled lines %s: the scan starts her again (it scans %s)\n' "$name" "$FC_RESULT" "$FC_DIR"
+        return 0
+    fi
+    refuse_scanned
 
     if [[ -n $FC_MAP ]]; then
         [[ -f $FC_MAP ]] || fail "map file missing: $FC_MAP"
@@ -600,25 +617,40 @@ cmd_remove() {
     fi
     resolve_identity
 
+    # Excluded and disabled: she was removed already, and nothing is written.
+    local removed=0
+    [[ $FC_STATE == disabled && $SCAN_KIND == excluded ]] && removed=1
+
     if ((M_DRY)); then
-        case $FC_STATE in
-            active) printf 'would config %s disabled in %s\n' "$name" "$FLEET_CONFIG" ;;
-            disabled) printf 'would config %s already disabled in %s\n' "$name" "$FLEET_CONFIG" ;;
-        esac
-        [[ $SCAN_KIND != member ]] || printf 'would config %s excluded from the scan of %s in %s\n' "$name" "$FC_DIR" "$FLEET_CONFIG"
+        if ((removed)); then
+            printf 'would config %s already removed in %s\n' "$name" "$FLEET_CONFIG"
+        else
+            case $FC_STATE in
+                active) printf 'would config %s disabled in %s\n' "$name" "$FLEET_CONFIG" ;;
+                disabled) printf 'would config %s already disabled in %s\n' "$name" "$FLEET_CONFIG" ;;
+            esac
+            [[ $SCAN_KIND != member ]] || printf 'would config %s excluded from the scan of %s in %s\n' "$name" "$FC_DIR" "$FLEET_CONFIG"
+        fi
         printf 'would park %s: %s --all-buses --agent %s --namespace %s\n' "$name" "$WATCH --park" "$AGENT" "$NAMESPACE"
         printf 'would check %s: %s --check-live --bus %s\n' "$name" "$WATCH" "$FC_BUS"
         return 0
     fi
 
-    if [[ $FC_STATE != absent ]]; then
-        fc_set_member_state "$FLEET_CONFIG" "$WORKSPACE" "$entry" disabled || exit 1
-        printf 'config %s %s\n' "$name" "$FC_RESULT"
-    fi
-    exclude_from_scan "$name" "$entry"
     how='config line commented'
-    if [[ $FC_STATE == absent ]]; then
-        if [[ $SCAN_KIND == none ]]; then how='no config line to comment'; else how='excluded from the scan'; fi
+    if ((removed)); then
+        printf 'config %s already removed\n' "$name"
+        how='already removed'
+    else
+        if [[ $FC_STATE != absent ]]; then
+            fc_set_member_state "$FLEET_CONFIG" "$WORKSPACE" "$entry" disabled || exit 1
+            printf 'config %s %s\n' "$name" "$FC_RESULT"
+        fi
+        exclude_from_scan "$name" "$entry"
+        if [[ $FC_STATE == absent ]]; then
+            if [[ $SCAN_KIND == none ]]; then how='no config line to comment'; else how='excluded from the scan'; fi
+        elif [[ $SCAN_KIND == member ]]; then
+            how='excluded from the scan'
+        fi
     fi
 
     park_out=$("$WATCH" --park --all-buses --agent "$AGENT" --namespace "$NAMESPACE" 2>&1) || rc=$?

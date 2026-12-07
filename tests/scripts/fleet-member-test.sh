@@ -514,6 +514,47 @@ fm check alpha
 try "check after retire reports no only-map for her" "$OUT" lacks "only-map gamma"
 try "check after retire reports no only-config for her" "$OUT" lacks "only-config gamma"
 
+note "the way back for a removed scanned member"
+scan_fixture rt-roundtrip
+fm remove alpha gamma
+try "remove writes the exclude and member lines" "rc=$RC out=$OUT" rc_is 0
+fm add alpha gamma --dry-run
+try "add --dry-run exits 0 for an excluded disabled member" "rc=$RC out=$OUT" rc_is 0
+try "add --dry-run says the scan starts her" "$OUT" has "the scan starts her again"
+try "add --dry-run leaves the exclude line" "$(cat "$CFG/alpha.conf")" file_has "$CFG/alpha.conf" "exclude gamma"
+fm add alpha gamma --no-launch
+try "add exits 0 for an excluded disabled member" "rc=$RC out=$OUT" rc_is 0
+try "add reports that the scan starts her again" "$OUT" has "the scan starts her again"
+try "add deletes the exclude line" "$(cat "$CFG/alpha.conf")" file_lacks "$CFG/alpha.conf" "exclude gamma"
+try "add deletes the member line" "$(cat "$CFG/alpha.conf")" file_lacks "$CFG/alpha.conf" "# member gamma"
+fm list alpha
+try "list shows her as scanned" "$OUT" has "scanned   gamma"
+try "list does not show her disabled" "$OUT" lacks "disabled  gamma"
+fm check alpha
+try "check reports no drift line for her after the round trip" "$OUT" lacks " gamma"
+fm remove alpha gamma
+try "the second remove exits 0" "rc=$RC out=$OUT" rc_is 0
+try "the second remove writes one exclude line" "" same "$(grep -c '^exclude gamma$' "$CFG/alpha.conf")" 1
+try "the second remove writes one member line" "" same "$(grep -c '^# member gamma$' "$CFG/alpha.conf")" 1
+config_sha=$(sha "$CFG/alpha.conf")
+: >"$FMT_LOGS/watch.argv"
+fm remove alpha gamma
+try "the third remove exits 0" "rc=$RC out=$OUT" rc_is 0
+try "a remove of a removed member writes nothing" "" same "$(sha "$CFG/alpha.conf")" "$config_sha"
+try "it reports that she is already removed" "$OUT" has "config gamma already removed"
+try "it does not call her config line commented" "$OUT" lacks "config line commented"
+try "it still proves the park" "$(watch_log)" file_has "$FMT_LOGS/watch.argv" "--check-live"
+try "it ends removed" "$OUT" last_line_is "removed: gamma (already removed, watch parked on alpha)"
+
+# A member line left beside no exclude line (the exclude was deleted by hand)
+# must not be written twice.
+scan_fixture rt-orphan-member
+printf '# member gamma\n' >>"$CFG/alpha.conf"
+fm remove alpha gamma
+try "remove with a leftover member line exits 0" "rc=$RC out=$OUT" rc_is 0
+try "the leftover member line is not duplicated" "" same "$(grep -c '^# member gamma$' "$CFG/alpha.conf")" 1
+try "the exclude line is written once" "" same "$(grep -c '^exclude gamma$' "$CFG/alpha.conf")" 1
+
 # An exclude line alone never makes a member: the scan skips her, and so does
 # the membership gate.
 note "an excluded repository that is not a member"
