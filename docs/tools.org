@@ -71,6 +71,9 @@ would seal the log, the log's head and generation and the sealed logs behind
 it, every recorded position with the ones that cannot be positions in the 
 current log flagged, and which identities are enrolled, which are per-process, 
 and which hold a position on a bus that never enrolled them. 
+For each watcher heartbeat it also reports the log the watcher reads, whether 
+that is this bus's own log, and whether the identity is parked, marked deaf, 
+or served by a running MCP server. 
 Read-only: nothing is published, no cursor is moved and no lock is taken. 
 Every classification comes back with the check that produced it, the nearest 
 wrong conclusion a reader might draw, how the value was obtained and what 

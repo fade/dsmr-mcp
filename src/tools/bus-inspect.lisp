@@ -149,15 +149,24 @@ string read at a glance is easy to skip."
            "kind" (getf row :kind)))
 
 (defun %beat-row (row)
-  "One identity's watch heartbeat rendered for the wire, with the log the beat
-   records and whether that log is this bus's own: \"yes\", \"no\" or
-   \"unknown\"."
-  (make-ht "agent_id" (getf row :id)
-           "status" (%word (getf row :status))
-           "age_seconds" (%or-null (getf row :age-seconds))
-           "pid" (%or-null (getf row :pid))
-           "wal" (%or-null (getf row :wal))
-           "armed_on_this_bus" (%word (or (getf row :armed-on-this-bus) :unknown))))
+  "One identity's watch heartbeat rendered for the wire, with the facts beside
+   it that bear on whether the identity can be heard:
+
+   wal: the log the beat records, or null.
+   armed_on_this_bus: \"yes\", \"no\" or \"unknown\".
+   parked: true while the identity's park marker exists.
+   deaf: the epoch its deafness marker records, \"unknown\", or null.
+   server: \"present\" while a hello names a running server, else \"absent\"."
+  (let ((deaf (getf row :deaf)))
+    (make-ht "agent_id" (getf row :id)
+             "status" (%word (getf row :status))
+             "age_seconds" (%or-null (getf row :age-seconds))
+             "pid" (%or-null (getf row :pid))
+             "wal" (%or-null (getf row :wal))
+             "armed_on_this_bus" (%word (or (getf row :armed-on-this-bus) :unknown))
+             "parked" (and (getf row :parked) t)
+             "deaf" (if (integerp deaf) deaf (%word deaf))
+             "server" (%word (or (getf row :server) :absent)))))
 
 (defun %rows (rows renderer)
   "ROWS rendered through RENDERER as a vector, so the encoder writes an array."
@@ -269,7 +278,8 @@ what the watch beats say.
 The watch directory is the one the heartbeat leaf derives for this bus by name,
 rather than the default taken from the bus root, so a named bus is asked about
 its own watchers instead of about whichever ones happen to sit under the root."
-  (let ((visibility (identity-visibility paths :watch-dir (default-watch-dir bus))))
+  (let ((visibility (identity-visibility paths :bus bus
+                                                   :watch-dir (default-watch-dir bus))))
     (make-ht
      "members"
      (let ((fact (getf visibility :members)))
@@ -341,6 +351,9 @@ would seal the log, the log's head and generation and the sealed logs behind \
 it, every recorded position with the ones that cannot be positions in the \
 current log flagged, and which identities are enrolled, which are per-process, \
 and which hold a position on a bus that never enrolled them. \
+For each watcher heartbeat it also reports the log the watcher reads, whether \
+that is this bus's own log, and whether the identity is parked, marked deaf, \
+or served by a running MCP server. \
 Read-only: nothing is published, no cursor is moved and no lock is taken. \
 Every classification comes back with the check that produced it, the nearest \
 wrong conclusion a reader might draw, how the value was obtained and what \
