@@ -43,6 +43,7 @@
            #:remove-beat
            #:beat-status
            #:beat-liveness
+           #:read-beat
            #:watch-self-id
            #:hello-path
            #:write-hello
@@ -76,13 +77,20 @@
   (merge-pathnames (concatenate 'string (envelope:encode-id self-id) ".beat")
                    (uiop:ensure-directory-pathname watch-dir)))
 
-(defun write-beat (path &key mode baseline poll-ms)
+(defun write-beat (path &key mode baseline poll-ms wal bus)
   "Refresh the heartbeat at PATH: rewrite it with a single readable diagnostic
    plist and let its MTIME advance. Called at the top of every poll, so a live
    watch keeps the file within one poll interval of now.
 
-   Wrapped in IGNORE-ERRORS deliberately: a beat-write failure — a full disk, a
-   vanished directory — must never take the watcher down, and must never leak a
+   WAL is the write-ahead log the watch reads, recorded as its native namestring
+   under :WAL, and BUS the bus it resolved, recorded under :BUS with `default`
+   for the unnamed bus. Both are written only when WAL is given; a beat without
+   them reads as one whose log is unknown. The beat's path follows the resolved
+   bus while an explicit --wal may name another bus's log, so only these fields
+   say which log the watch is following.
+
+   Wrapped in IGNORE-ERRORS deliberately: a beat-write failure, a full disk or a
+   vanished directory, must never take the watcher down, and must never leak a
    line onto *standard-output*, where it would be read as a wake signal. A
    dropped beat costs one poll of liveness resolution; an unhandled error would
    cost the watch."
@@ -91,11 +99,20 @@
    (with-open-file (out path :direction :output
                              :if-exists :supersede
                              :if-does-not-exist :create)
-     (prin1 (list :pid (sb-posix:getpid)
-                  :mode mode
-                  :baseline baseline
-                  :poll-ms poll-ms)
-            out)))
+     ;; Not readably: a non-simple string would print as #A syntax, which the
+     ;; state-file reader refuses.
+     (with-standard-io-syntax
+       (setf *print-readably* nil)
+       (prin1 (list* :pid (sb-posix:getpid)
+                     :mode mode
+                     :baseline baseline
+                     :poll-ms poll-ms
+                     (and wal
+                          (list :wal (coerce (uiop:native-namestring wal)
+                                             'simple-string)
+                                :bus (coerce (or bus "default")
+                                             'simple-string))))
+              out))))
   (values))
 
 (defun remove-beat (path)
@@ -131,6 +148,16 @@
               (pid (ignore-errors
                     (getf (first (inert-read:read-state-file path)) :pid))))
           (values (beat-status age window-seconds) age pid)))))
+
+(defun read-beat (path)
+  "The plist of the heartbeat at PATH, or NIL when the file is absent, cannot be
+   read, or holds anything but a plist. Never signals. A beat written before
+   :WAL and :BUS were recorded reads without them."
+  (ignore-errors
+   (let ((datum (first (inert-read:read-state-file path))))
+     (and (consp datum)
+          (evenp (length datum))
+          datum))))
 
 ;;; The server hello: a file an MCP server writes beside its identity's beat when
 ;;; it comes up addressable, so a probe can tell a live watcher with a server

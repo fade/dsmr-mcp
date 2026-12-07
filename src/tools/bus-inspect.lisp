@@ -149,11 +149,15 @@ string read at a glance is easy to skip."
            "kind" (getf row :kind)))
 
 (defun %beat-row (row)
-  "One enrolled identity's watch heartbeat rendered for the wire."
+  "One identity's watch heartbeat rendered for the wire, with the log the beat
+   records and whether that log is this bus's own: \"yes\", \"no\" or
+   \"unknown\"."
   (make-ht "agent_id" (getf row :id)
            "status" (%word (getf row :status))
            "age_seconds" (%or-null (getf row :age-seconds))
-           "pid" (%or-null (getf row :pid))))
+           "pid" (%or-null (getf row :pid))
+           "wal" (%or-null (getf row :wal))
+           "armed_on_this_bus" (%word (or (getf row :armed-on-this-bus) :unknown))))
 
 (defun %rows (rows renderer)
   "ROWS rendered through RENDERER as a vector, so the encoder writes an array."

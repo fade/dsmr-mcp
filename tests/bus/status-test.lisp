@@ -530,3 +530,69 @@
         (dolist (p processes)
           (ignore-errors (uiop:terminate-process p))
           (ignore-errors (uiop:wait-process p)))))))
+
+;;; ------------------------------------------------- which log a watcher reads
+
+(defun beat-on-log (paths id log)
+  "Write a live beat for ID under this bus's watch directory recording LOG as
+   the log it reads, and return the row the aggregator reports for ID."
+  (let ((watch-dir (merge-pathnames "watch/" (broker:bus-paths-root paths))))
+    (heartbeat:write-beat (heartbeat:beat-path id watch-dir)
+                          :mode :event :baseline 0 :poll-ms 250
+                          :wal log :bus "probe-bus")
+    (beat-row (getf (getf (status:identity-visibility paths :watch-dir watch-dir)
+                          :watch-beat)
+                    :value)
+              id)))
+
+(define-test a-beat-on-this-bus-log-reads-armed
+  "A watcher reading this bus's own log reads armed on this bus, and the row
+   names the log it recorded."
+  (with-scratch-bus (paths)
+    (let ((log (broker:bus-paths-wal paths)))
+      (publish-records log 1)
+      (setf (cursor:cursor-value (subscriber-for paths "probe/own-log")) 1)
+      (let ((row (beat-on-log paths "probe/own-log" log)))
+        (is eq :live (getf row :status))
+        (is equal (uiop:native-namestring log) (getf row :wal))
+        (is eq :yes (getf row :armed-on-this-bus))))))
+
+(define-test a-beat-on-a-foreign-log-reads-not-armed
+  "The control for the armed answer: a watcher beating under this bus's watch
+   directory while reading another bus's log reads not armed. A comparison that
+   always answered yes fails here."
+  (with-scratch-bus (paths)
+    (let* ((log (broker:bus-paths-wal paths))
+           (foreign (merge-pathnames "elsewhere/bus.wal"
+                                     (broker:bus-paths-root paths))))
+      (publish-records log 1)
+      (ensure-directories-exist foreign)
+      (publish-records foreign 1)
+      (setf (cursor:cursor-value (subscriber-for paths "probe/foreign-log")) 1)
+      (let ((row (beat-on-log paths "probe/foreign-log" foreign)))
+        (is eq :live (getf row :status)
+            "the beat is live, so liveness alone would read as fine")
+        (is equal (uiop:native-namestring foreign) (getf row :wal))
+        (is eq :no (getf row :armed-on-this-bus))))))
+
+(define-test a-beat-without-a-log-field-reads-unknown
+  "A beat written before the log was recorded carries no log, and the answer is
+   unknown rather than either claim."
+  (with-scratch-bus (paths)
+    (let ((watch-dir (merge-pathnames "watch/" (broker:bus-paths-root paths))))
+      (setf (cursor:cursor-value (subscriber-for paths "probe/old-beat")) 0)
+      ;; The plist an older watcher writes, planted as written.
+      (let ((path (heartbeat:beat-path "probe/old-beat" watch-dir)))
+        (ensure-directories-exist path)
+        (with-open-file (out path :direction :output :if-exists :supersede)
+          (prin1 (list :pid (sb-posix:getpid) :mode :event :baseline 0
+                       :poll-ms 250)
+                 out)))
+      (let ((row (beat-row (getf (getf (status:identity-visibility
+                                        paths :watch-dir watch-dir)
+                                       :watch-beat)
+                                 :value)
+                           "probe/old-beat")))
+        (is eq :live (getf row :status))
+        (is eq nil (getf row :wal))
+        (is eq :unknown (getf row :armed-on-this-bus))))))

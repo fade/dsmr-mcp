@@ -679,6 +679,25 @@
             (when (stringp id) (push id ids))))))
     (sort (remove-duplicates ids :test #'string=) #'string<)))
 
+(defun %armed-on-log (recorded log)
+  "Whether the log RECORDED in a beat is LOG: :YES when the two name the same
+   file, :NO when they differ, :UNKNOWN when RECORDED is not a string. Files
+   that exist are compared by truename, so two spellings of one path agree;
+   otherwise the native namestrings are compared. Never signals."
+  (if (not (stringp recorded))
+      :unknown
+      (or (ignore-errors
+           (let* ((mine (uiop:parse-native-namestring recorded))
+                  (a (probe-file mine))
+                  (b (probe-file log)))
+             (if (if (and a b)
+                     (equal (uiop:native-namestring a) (uiop:native-namestring b))
+                     (string= (uiop:native-namestring mine)
+                              (uiop:native-namestring log)))
+                 :yes
+                 :no)))
+          :unknown)))
+
 (defun identity-visibility (paths &key
                                     (watch-dir (merge-pathnames
                                                 "watch/" (broker:bus-paths-root paths)))
@@ -749,12 +768,19 @@
                                             "stable-without-enrollment"))))
           (beats
             (loop for id in (%watched-identities entries files)
-                  collect (multiple-value-bind (status age pid)
-                              (heartbeat:beat-liveness
-                               (heartbeat:beat-path id watch-dir)
-                               heartbeat:+default-live-window-seconds+)
-                            (list :id id :status status
-                                  :age-seconds age :pid pid)))))
+                  collect (let ((beat-path (heartbeat:beat-path id watch-dir)))
+                            (multiple-value-bind (status age pid)
+                                (heartbeat:beat-liveness
+                                 beat-path heartbeat:+default-live-window-seconds+)
+                              (let ((wal (and (not (eq status :dead))
+                                              (getf (heartbeat:read-beat beat-path)
+                                                    :wal))))
+                                (list :id id :status status
+                                      :age-seconds age :pid pid
+                                      :wal (and (stringp wal) wal)
+                                      :armed-on-this-bus
+                                      (%armed-on-log
+                                       wal (broker:bus-paths-wal paths)))))))))
       (list
        :members
        (%fact members

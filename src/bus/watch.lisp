@@ -3798,7 +3798,8 @@ detached watcher, its pid file.
                      (%deaf-sample)
                      (when beat-path
                        (heartbeat:write-beat beat-path :mode mode :baseline baseline
-                                                       :poll-ms poll-ms))))
+                                                       :poll-ms poll-ms
+                                                       :wal wal-path :bus bus))))
               (unwind-protect
                    (cond
                      ((opt-detached-child-p opts)
