@@ -705,6 +705,52 @@ check-worktree-sister:
 	       echo "run 'make install-worktree-sister' to deploy this tree, or port the other way first"; fi; \
 	done
 
+## install-adopt-repo: publish the repository adoption script with the libraries and hooks it reaches for.
+##
+##   adopt-repo.sh goes to $(BINDIR). planning-bucket.sh and release-paths.sh go
+##   to $(LIBDIR), and the four commit hooks to $(LIBDIR)/githooks, which is
+##   where the installed script looks for them (BINDIR is assumed to be
+##   $$(PREFIX)/bin). The leader deploys it after review. Every file is written
+##   under a temporary name and moved into place.
+install-adopt-repo:
+	@set -e; \
+	mkdir -p "$(BINDIR)" "$(LIBDIR)/githooks"; \
+	for lib in planning-bucket.sh release-paths.sh; do \
+	  cp "scripts/$$lib" "$(LIBDIR)/.$$lib.tmp"; \
+	  chmod 644 "$(LIBDIR)/.$$lib.tmp"; \
+	  mv -f "$(LIBDIR)/.$$lib.tmp" "$(LIBDIR)/$$lib"; \
+	  echo "installed $(LIBDIR)/$$lib"; \
+	done; \
+	for hook in dsmr-workproduct-lint.sh dsmr-shell-lint.sh commit-msg pre-commit; do \
+	  cp "scripts/githooks/$$hook" "$(LIBDIR)/githooks/.$$hook.tmp"; \
+	  chmod 755 "$(LIBDIR)/githooks/.$$hook.tmp"; \
+	  mv -f "$(LIBDIR)/githooks/.$$hook.tmp" "$(LIBDIR)/githooks/$$hook"; \
+	  echo "installed $(LIBDIR)/githooks/$$hook"; \
+	done; \
+	cp scripts/adopt-repo.sh "$(BINDIR)/.adopt-repo.sh.tmp"; \
+	chmod 755 "$(BINDIR)/.adopt-repo.sh.tmp"; \
+	mv -f "$(BINDIR)/.adopt-repo.sh.tmp" "$(BINDIR)/adopt-repo.sh"; \
+	echo "installed $(BINDIR)/adopt-repo.sh"
+
+## check-adopt-repo: report whether the deployed adoption script, libraries and hooks match this tree.
+##
+##   Never edits. A DIFFERS line may mean the deployed copy is the newer one;
+##   read the diff before deploying over it.
+check-adopt-repo:
+	@for pair in "scripts/adopt-repo.sh:$(BINDIR)/adopt-repo.sh" \
+	             "scripts/planning-bucket.sh:$(LIBDIR)/planning-bucket.sh" \
+	             "scripts/release-paths.sh:$(LIBDIR)/release-paths.sh" \
+	             "scripts/githooks/dsmr-workproduct-lint.sh:$(LIBDIR)/githooks/dsmr-workproduct-lint.sh" \
+	             "scripts/githooks/dsmr-shell-lint.sh:$(LIBDIR)/githooks/dsmr-shell-lint.sh" \
+	             "scripts/githooks/commit-msg:$(LIBDIR)/githooks/commit-msg" \
+	             "scripts/githooks/pre-commit:$(LIBDIR)/githooks/pre-commit"; do \
+	  src=$${pair%%:*}; dst=$${pair#*:}; \
+	  if [ ! -f "$$dst" ]; then echo "NOT DEPLOYED: $$dst"; \
+	  elif cmp -s "$$src" "$$dst"; then echo "match: $$dst"; \
+	  else echo "DIFFERS: $$dst"; diff -u "$$dst" "$$src" | head -40; \
+	       echo "run 'make install-adopt-repo' to deploy this tree, or port the other way first"; fi; \
+	done
+
 ## install-fleet-member: publish the fleet membership script and its config library onto PATH.
 ##
 ##   A leader runs fleet-member.sh by name to add, remove, or retire a sister

@@ -14,6 +14,7 @@ set -uo pipefail
 
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 SCRIPT=${ADOPT_SCRIPT:-$REPO_ROOT/scripts/adopt-repo.sh}
+REPORT_FIXTURE=$REPO_ROOT/tests/exclude/fixtures/exclude-record/report.out
 PLAN=.planning
 # Captured before HOME is replaced.
 GSD_TOOLS=$HOME/.claude/gsd-core/bin/gsd-tools.cjs
@@ -318,6 +319,69 @@ if [[ -n $REAL_SBCL ]]; then
 else
     skip "prove-load cases: no sbcl on PATH"
 fi
+
+note "lists"
+# The stub stands in for sbcl with the release core. It records its argv and the
+# compare environment, copies the files that environment names, and replays the
+# report recorded from the real entry (tests/exclude/fixtures/exclude-record).
+STUB=$WORK/stub/sbcl
+mkdir -p "$WORK/stub"
+cat >"$STUB" <<'EOF'
+#!/usr/bin/env bash
+log=$STUB_LOG
+printf '%s\n' "$@" >"$log.argv"
+printf '%s\n' "${DSMR_EXCLUDE_COMPARE-unset}" >"$log.compare"
+n=0
+IFS=: read -r -a files <<<"${DSMR_EXCLUDE_COMPARE:-}"
+for f in "${files[@]}"; do
+    n=$((n + 1))
+    cp -- "$f" "$log.file$n"
+done
+case ${STUB_STATUS:-0} in
+    0) cat -- "$STUB_REPORT" ;;
+    *) printf '%s\n' "$STUB_MESSAGE" >&2 ;;
+esac
+exit "${STUB_STATUS:-0}"
+EOF
+chmod 755 "$STUB"
+printf 'global-one/\nglobal-two\n' >"$WORK/global-excludes"
+git config --global core.excludesFile "$WORK/global-excludes"
+printf 'module.exports = { AI_PATTERNS: ["hook-alpha/", "hook-beta.md"] };\n' >"$WORK/hook-module.js"
+export STUB_LOG=$WORK/stublog STUB_REPORT=$REPORT_FIXTURE
+export SBCL=$STUB DSMR_CORE=$WORK/fake.core DSMR_GIT_EXCLUSION_JS=$WORK/hook-module.js
+R=$(mkrepo listsrepo ours)
+adopt lists --repo "$R"
+try "lists exits 0 on the recorded report" "$(report)" test "$RC" -eq 0
+try "lists output equals the recorded report byte for byte" "" cmp -s "$REPORT_FIXTURE" "$OUT"
+try "the entry was given the core" "$(cat "$STUB_LOG.argv" 2>&1)" has_all "$STUB_LOG.argv" "--core" "$WORK/fake.core"
+try "the entry is exclude-record-main" "" has "$STUB_LOG.argv" "exclude-record-main"
+try "the entry runs without user or system init" "" has_all "$STUB_LOG.argv" "--no-userinit" "--no-sysinit"
+try "DSMR_EXCLUDE_COMPARE names the global excludes file first" "$(cat "$STUB_LOG.compare")" \
+    test "$(cut -d: -f1 "$STUB_LOG.compare")" = "$WORK/global-excludes"
+try "DSMR_EXCLUDE_COMPARE names a second file" "$(cat "$STUB_LOG.compare")" \
+    test "$(awk -F: '{print NF}' "$STUB_LOG.compare")" -eq 2
+try "the global excludes file reached the entry intact" "" cmp -s "$WORK/global-excludes" "$STUB_LOG.file1"
+try "the session hook patterns reached the entry one per line" "$(cat "$STUB_LOG.file2" 2>&1)" \
+    test "$(cat "$STUB_LOG.file2")" = "$(printf 'hook-alpha/\nhook-beta.md')"
+try "the hook pattern file is removed afterwards" "" \
+    test ! -e "$(cut -d: -f2 "$STUB_LOG.compare")"
+
+STUB_STATUS=2 STUB_MESSAGE="section missing: planted" adopt lists --repo "$R"
+try "an entry status of 2 is the script's 2 with the message" "$(report)" rc_has 2 "$ERR" "section missing: planted"
+STUB_STATUS=3 STUB_MESSAGE="stub says none" adopt lists --repo "$R"
+try "an entry status of 3 is the script's 3 naming the record variable" "$(report)" rc_has 3 "$ERR" "DSMR_EXCLUDE_RECORD"
+STUB_STATUS=9 STUB_MESSAGE="stub crash" adopt lists --repo "$R"
+try "any other entry status is a failure" "$(report)" rc_has 1 "$ERR" "exited 9"
+
+DSMR_GIT_EXCLUSION_JS=$WORK/absent.js adopt lists --repo "$R"
+try "an absent hook module is skipped with a note" "$(report)" rc_has 0 "$ERR" "absent.js"
+try "then only the global excludes file is compared" "$(cat "$STUB_LOG.compare")" \
+    test "$(cat "$STUB_LOG.compare")" = "$WORK/global-excludes"
+git config --global --unset core.excludesFile
+adopt lists --repo "$R"
+try "with no global excludes file the hook list alone is compared" "$(cat "$STUB_LOG.compare")" \
+    test "$(awk -F: '{print NF}' "$STUB_LOG.compare")" -eq 1
+unset SBCL DSMR_CORE DSMR_GIT_EXCLUSION_JS STUB_LOG STUB_REPORT
 
 printf '\n%s passed, %s failed\n' "$PASSED" "$FAILED"
 [[ $FAILED -eq 0 ]]
