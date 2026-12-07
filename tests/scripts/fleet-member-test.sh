@@ -488,10 +488,54 @@ try "the report names the exclude" "$OUT" has "config gamma excluded from the sc
 try "she is parked" "$(watch_log)" file_has "$FMT_LOGS/watch.argv" "--park --all-buses --agent gamma"
 try "the refusal text is gone" "$OUT" lacks "not an active member"
 fm list alpha
-try "list shows her excluded" "$OUT" has "excluded  gamma"
+try "list shows her disabled, as a member of record" "$OUT" has "disabled  gamma"
+try "list does not also show her excluded" "$OUT" lacks "excluded  gamma"
+try "the config records her as a disabled member" "$(cat "$CFG/alpha.conf")" file_has "$CFG/alpha.conf" "# member gamma"
+fm check alpha
+try "check reports no only-map for the removed scanned member" "$OUT" lacks "only-map gamma"
+try "check reports no only-config for her" "$OUT" lacks "only-config gamma"
 fm remove alpha gamma
 try "a rerun on the excluded member parks again and exits 0" "rc=$RC out=$OUT" rc_is 0
 try "the exclude line is not repeated" "" same "$(grep -c '^exclude gamma$' "$CFG/alpha.conf")" 1
+try "the member line is not repeated" "" same "$(grep -c '^# member gamma$' "$CFG/alpha.conf")" 1
+fm retire alpha gamma
+try "retire after remove exits 0" "rc=$RC out=$OUT" rc_is 0
+try "retire deletes the member line" "$(cat "$CFG/alpha.conf")" file_lacks "$CFG/alpha.conf" "# member gamma"
+try "retire keeps the exclude line" "$(cat "$CFG/alpha.conf")" file_has "$CFG/alpha.conf" "exclude gamma"
+try "retire deletes the map row" "$(cat "$MAP")" file_lacks "$MAP" "=gamma="
+fm check alpha
+try "check after retire reports no only-map for her" "$OUT" lacks "only-map gamma"
+try "check after retire reports no only-config for her" "$OUT" lacks "only-config gamma"
+
+# An exclude line alone never makes a member: the scan skips her, and so does
+# the membership gate.
+note "an excluded repository that is not a member"
+fixture rm-excluded-nonmember
+mkdir -p "$G/scanned"
+mk_sister "$G/scanned/bridge"
+printf 'bus alpha\ndir %s\nscan yes\nexclude bridge\n' "$G/scanned" >"$CFG/alpha.conf"
+config_sha=$(sha "$CFG/alpha.conf")
+fm retire alpha "$G/scanned/bridge" --dry-run
+try "retire --dry-run refuses an excluded non-member" "rc=$RC out=$OUT" rc_nonzero
+try "the refusal says she is not a member" "$OUT" has "not a member of alpha"
+try "the dry run did not plan a reap" "$OUT" lacks "would reap"
+fm retire alpha "$G/scanned/bridge"
+try "retire refuses an excluded non-member" "rc=$RC out=$OUT" rc_nonzero
+fm remove alpha "$G/scanned/bridge" --dry-run
+try "remove --dry-run refuses an excluded non-member" "rc=$RC out=$OUT" rc_nonzero
+fm remove alpha "$G/scanned/bridge"
+try "remove refuses an excluded non-member" "rc=$RC out=$OUT" rc_nonzero
+try "the config is untouched" "" same "$(sha "$CFG/alpha.conf")" "$config_sha"
+try "the watcher was never called" "$(watch_log)" absent "$FMT_LOGS/watch.argv"
+fm list alpha
+try "list still shows her excluded" "$OUT" has "excluded  bridge"
+
+# A map row is membership of record even beside an exclude line.
+fixture rt-excluded-mapped
+printf 'bus alpha\ndir %s\nscan yes\nmap %s\nexclude gamma\n' "$WS" "$MAP" >"$CFG/alpha.conf"
+fm retire alpha gamma
+try "retire passes the gate for an excluded repository with a map row" "rc=$RC out=$OUT" rc_is 0
+try "her map row is gone" "$(cat "$MAP")" file_lacks "$MAP" "=gamma="
 
 scan_fixture rt-scanned
 fm retire alpha gamma

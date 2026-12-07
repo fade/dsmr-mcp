@@ -488,21 +488,23 @@ _fc_set_member_locked() {
     FC_RESULT=$state
 }
 
-# fc_add_exclude FILE WORKSPACE NAME: append an "exclude NAME" directive so the
-# fleet's scan leaves the repository NAME out. Sets FC_RESULT to excluded, or to
+# fc_add_exclude FILE WORKSPACE NAME [ENTRY]: append an "exclude NAME" directive
+# so the fleet's scan leaves the repository NAME out. With ENTRY (the token
+# that resolves to her directory) it appends "# member ENTRY" in the same write,
+# so she stays a disabled member of record. Sets FC_RESULT to excluded, or to
 # "already excluded" when the file names NAME and was not touched. Fails when
 # the file does not scan: exclude needs scan yes.
 fc_add_exclude() {
-    local file=$1 ws=$2 name=$3 rc=0
+    local file=$1 ws=$2 name=$3 entry=${4:-} rc=0
     FC_VALIDATE_WS=$ws
     fc_lock "$file" || return 1
-    _fc_add_exclude_locked "$file" "$name" || rc=$?
+    _fc_add_exclude_locked "$file" "$name" "$entry" || rc=$?
     fc_unlock
     return "$rc"
 }
 
 _fc_add_exclude_locked() {
-    local file=$1 name=$2 x tmp
+    local file=$1 name=$2 entry=${3:-} x tmp
     local -a lines
     fc_read "$file" "$FC_VALIDATE_WS" || return 1
     ((FC_SCAN)) || {
@@ -517,6 +519,9 @@ _fc_add_exclude_locked() {
     done
     mapfile -t lines <"$file"
     lines+=("exclude $name")
+    # The exclude line alone names a repository the fleet skips, not a member;
+    # the disabled-member line is the record that she was one.
+    [[ -z $entry ]] || lines+=("# member $entry")
     fc_mktmp "$file" || return 1
     tmp=$FC_TMP
     if ! fc_write_lines "$tmp" "${lines[@]}"; then

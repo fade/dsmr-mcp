@@ -202,8 +202,10 @@ the deployed copy. =sisters.sh= with no argument lists the configured fleets.
   repository name, an absolute path, or a =~/= path. A one-word comment such as
   =#TODO= therefore reads as a disabled member; =fleet-member.sh list= and
   =check= report one that names no directory as =unresolvable-disabled=.
-  For a member that the fleet's scan starts, =remove= and =retire= write an
-  =exclude NAME= line instead.
+  For a member that the fleet's scan starts, =remove= writes an =exclude NAME=
+  line and a =# member NAME= line, and =retire= writes the =exclude NAME= line
+  alone. An =exclude NAME= line with no =# member NAME= line and no map row does
+  not make a member: =remove= and =retire= refuse that repository.
 - A line holding two fields whose first is a directive key is a setting.
 - A =#= anywhere else starts a comment that runs to the end of the line. Prose
   comments put a space after the =#=. Blank lines are ignored.

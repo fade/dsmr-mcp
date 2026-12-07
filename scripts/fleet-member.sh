@@ -63,14 +63,19 @@ REPO is a name under $WORKSPACE, an absolute path, or a ~/ path.
           member of record. Succeeds when the fleet's bus reads parked=1, or
           when no watcher was running. Never reaps and never disenrolls.
           A member the fleet's scan starts has no line to comment: remove
-          writes an "exclude NAME" line instead. Safe to run again after a
-          failure: a disabled or excluded member goes straight to the park.
+          writes an "exclude NAME" line and a "# member NAME" line, so she
+          stays a disabled member. An exclude line alone is not membership:
+          a repository with only that, and no map row, is refused. Safe to
+          run again after a failure: a disabled member goes straight to the
+          park.
 
   retire  run after her LEAVE: reap whatever watcher remains, then delete her
-          config line and map row (a scanned member gets an exclude line).
-          Prints the disenroll the leader's skill must do on the bus roster.
-          A failed reap changes nothing, and running retire again repeats
-          it. It runs for a repository in the config, the map, or the scan.
+          config line and map row (a scanned member gets an exclude line
+          and no member line). Prints the disenroll the leader's skill must
+          do on the bus roster. A failed reap changes nothing, and running
+          retire again repeats it. It runs for a repository in the config,
+          the map, or the scan; an excluded repository with none of those
+          is refused.
 
   Neither touches her repository or her planning directory.
 
@@ -232,12 +237,13 @@ scan_state() {
     return 0
 }
 
-# exclude_from_scan NAME: when the scan starts her, write an exclude line and
-# report it; an excluded repository is reported as already excluded.
+# exclude_from_scan NAME [ENTRY]: when the scan starts her, write an exclude
+# line and report it, with a "# member ENTRY" line beside it when ENTRY is
+# given; an excluded repository is reported as already excluded.
 exclude_from_scan() {
     case $SCAN_KIND in
         member)
-            fc_add_exclude "$FLEET_CONFIG" "$WORKSPACE" "$1" || exit 1
+            fc_add_exclude "$FLEET_CONFIG" "$WORKSPACE" "$1" "${2:-}" || exit 1
             printf 'config %s %s from the scan of %s\n' "$1" "$FC_RESULT" "$FC_DIR"
             ;;
         excluded) printf 'config %s already excluded from the scan of %s\n' "$1" "$FC_DIR" ;;
@@ -319,6 +325,15 @@ map_scan() {
             MAP_BAD+=("${lines[i]}")
         fi
     done
+}
+
+# map_has_row NAME: succeed when the last map_scan found a row for NAME.
+map_has_row() {
+    local i
+    for i in "${MAP_NAMES[@]}"; do
+        [[ $i != "$1" ]] || return 0
+    done
+    return 1
 }
 
 # _map_validate FILE: succeed when FILE still has its Members table.
@@ -565,13 +580,19 @@ cmd_remove() {
     parse_args remove "$@"
     load_fleet "$M_LEADER"
     resolve_repo "$M_REPO"
-    local name=$REPO_NAME entry park_out live_out live line rc=0 buses='' none=0 how
+    local name=$REPO_NAME entry park_out live_out live line rc=0 buses='' none=0 how in_map=0
     entry=$(config_entry)
     fc_member_state "$FLEET_CONFIG" "$WORKSPACE" "$entry"
     scan_state
-    # A rerun after a partial failure finds her disabled or excluded already.
-    if [[ $FC_STATE == absent && $SCAN_KIND == none ]]; then
-        fail "$name is not a member of $M_LEADER (the config names no line for her and the scan does not start her)"
+    if [[ -n $FC_MAP ]]; then
+        [[ -f $FC_MAP ]] || fail "map file missing: $FC_MAP"
+        map_scan "$FC_MAP" || fail "$FC_MAP: no table under a \"* Members\" heading"
+        ! map_has_row "$name" || in_map=1
+    fi
+    # Members: a config line (active, or the disabled form a rerun finds), a
+    # map row, or a repository the scan starts. An exclude line alone is not.
+    if [[ $FC_STATE == absent && $SCAN_KIND != member ]] && ((!in_map)); then
+        fail "$name is not a member of $M_LEADER (the config names no line for her, the map has no row for her, and the scan does not start her)"
     fi
     resolve_identity
 
@@ -590,9 +611,11 @@ cmd_remove() {
         fc_set_member_state "$FLEET_CONFIG" "$WORKSPACE" "$entry" disabled || exit 1
         printf 'config %s %s\n' "$name" "$FC_RESULT"
     fi
-    exclude_from_scan "$name"
+    exclude_from_scan "$name" "$entry"
     how='config line commented'
-    [[ $FC_STATE != absent ]] || how='excluded from the scan'
+    if [[ $FC_STATE == absent ]]; then
+        if [[ $SCAN_KIND == none ]]; then how='no config line to comment'; else how='excluded from the scan'; fi
+    fi
 
     park_out=$("$WATCH" --park --all-buses --agent "$AGENT" --namespace "$NAMESPACE" 2>&1) || rc=$?
     while IFS= read -r line; do
@@ -622,18 +645,17 @@ cmd_retire() {
     parse_args retire "$@"
     load_fleet "$M_LEADER"
     resolve_repo "$M_REPO"
-    local name=$REPO_NAME entry reap_out line bad='' good=0 rc=0 in_map=0 i
+    local name=$REPO_NAME entry reap_out line bad='' good=0 rc=0 in_map=0
     entry=$(config_entry)
     fc_member_state "$FLEET_CONFIG" "$WORKSPACE" "$entry"
     if [[ -n $FC_MAP ]]; then
         [[ -f $FC_MAP ]] || fail "map file missing: $FC_MAP"
         map_scan "$FC_MAP" || fail "$FC_MAP: no table under a \"* Members\" heading"
-        for i in "${MAP_NAMES[@]}"; do
-            [[ $i != "$name" ]] || in_map=1
-        done
+        ! map_has_row "$name" || in_map=1
     fi
     scan_state
-    if [[ $FC_STATE == absent && $SCAN_KIND == none ]] && ((!in_map)); then
+    # An exclude line alone is not membership.
+    if [[ $FC_STATE == absent && $SCAN_KIND != member ]] && ((!in_map)); then
         fail "$name is not a member of $M_LEADER (in neither $FLEET_CONFIG nor its map, and the scan does not start her); nothing retired"
     fi
     resolve_identity
@@ -737,6 +759,8 @@ collect_members() {
             is_sister_dir "$d" || continue
             name=${d##*/}
             if [[ -n ${excluded[$name]-} ]]; then
+                # Excluded with a disabled-member line: listed once, as disabled.
+                [[ -z ${MEM_STATE[$name]-} ]] || continue
                 EXCL_NAMES+=("$name")
                 EXCL_PATH[$name]=$d
             elif [[ -z ${MEM_STATE[$name]-} ]]; then

@@ -838,11 +838,12 @@ retires it. The steps below are what it runs.
 
    Any other answer exits 1. The config line stays commented out, the watch is
    not parked, and the message prints the park command to run by hand. Run
-   =remove= again to retry the park: a member that is already disabled or
-   excluded goes straight to the park. A member that the fleet's scan starts has
-   no line to comment, so =remove= writes an =exclude NAME= line instead.
-   =remove= refuses a repository that the config, the map, and the scan do not
-   name.
+   =remove= again to retry the park: a member that is already disabled goes
+   straight to the park. A member that the fleet's scan starts has no line to
+   comment, so =remove= writes an =exclude NAME= line and a =# member NAME= line,
+   which keeps her a disabled member of record. =remove= refuses a repository
+   that the config, the map, and the scan do not name, including one that has
+   only an =exclude NAME= line.
 
 A parked watcher raises no deafness alarm while the sister is down.
 =/launch-sister= brings the sister back, and its =fleet-member.sh add=
@@ -863,7 +864,8 @@ uncomments the config line.
    It reaps any watcher that remains with =dsmr-bus-watch --reap --all-buses=,
    then deletes the sister's config line, active or commented out, and its map
    row. A member that the fleet's scan starts gets an =exclude NAME= line
-   instead of a deleted line. A failed reap changes neither file, so running
+   instead of a deleted line, and a repository with only an =exclude NAME= line
+   and no map row is refused. A failed reap changes neither file, so running
    =retire= again repeats the reap. =reap alpha none bus=*= is the usual answer, since the sister
    reaped its own watcher on =LEAVE=; a =reaped= line means a watcher remained
    and is now stopped. Success ends with:
