@@ -1,0 +1,9 @@
+direnv exec path /usr/bin/direnv
+DIRENV_CONFIG @SCRATCH@/conf/direnv
+bash_path /usr/bin/bash
+disable_stdin false
+warn_timeout 5s
+whitelist.prefix []
+whitelist.exact map[]
+No .envrc or .env loaded
+No .envrc or .env found

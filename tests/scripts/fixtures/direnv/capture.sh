@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # Record the answers of `direnv exec DIR printenv DSMR_BUS_AGENT` and of
-# `direnv status --json` run in DIR, for the states fleet-member.sh tells
-# apart, into the directory named by $1.
+# `direnv status` run in DIR, for the states fleet-member.sh tells apart, into
+# the directory named by $1.
 #
 #   tests/scripts/fixtures/direnv/capture.sh tests/scripts/fixtures/direnv
 #
 # Output: NAME.out (stdout), NAME.err (stderr), NAME.rc (exit status) of the
-# exec, and NAME.status (the status JSON), for allowed-set, allowed-unset,
-# blocked, failed-long, failed-noeol, and denied. The scratch directory in the paths on
-# stderr and in the status is replaced by @DIR@ for the repository and
-# @SCRATCH@ for the rest.
+# exec, and NAME.status (the status text), for allowed-set, allowed-unset,
+# blocked, failed-long, failed-noeol, and denied; and none.status, the status
+# in a directory with no .envrc. The scratch directory in the paths on stderr
+# and in the status is replaced by @DIR@ for the repository and @SCRATCH@ for
+# the rest.
 
 set -euo pipefail
 
@@ -55,7 +56,7 @@ capture() {
     printf '%s\n' "$rc" >"$out/$name.rc"
     sed "s|$scratch/$dir|@DIR@|g" "$out/$name.err.raw" >"$out/$name.err"
     rm -f -- "$out/$name.err.raw"
-    (cd -- "$scratch/$dir" && direnv status --json) | sed -e "s|$scratch/$dir|@DIR@|g" -e "s|$scratch|@SCRATCH@|g" >"$out/$name.status"
+    (cd -- "$scratch/$dir" && direnv status) | sed -e "s|$scratch/$dir|@DIR@|g" -e "s|$scratch|@SCRATCH@|g" >"$out/$name.status"
 }
 capture set allowed-set
 capture unset allowed-unset
@@ -63,3 +64,5 @@ capture blocked blocked
 capture long failed-long
 capture denied denied
 capture noeol failed-noeol
+mkdir -p -- "$scratch/none"
+(cd -- "$scratch/none" && direnv status) | sed -e "s|$scratch/none|@DIR@|g" -e "s|$scratch|@SCRATCH@|g" >"$out/none.status"

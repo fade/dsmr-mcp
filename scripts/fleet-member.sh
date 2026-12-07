@@ -553,25 +553,24 @@ _map_remove_locked() {
 # ("live ... parked=1", "dead ...").
 WATCH=${DSMR_BUS_WATCH:-dsmr-bus-watch}
 
-# envrc_allowed: fail unless direnv's status for REPO_DIR reports no .envrc, or
-# one that is allowed. The status JSON carries foundRC.allowed: 0 allowed,
-# 1 not allowed, 2 denied.
+# envrc_allowed: fail unless REPO_DIR has no .envrc, or direnv's status text
+# reports its "Found RC allowed N" as 0 (1 is not allowed, 2 denied), as
+# preflight.sh reads it. Only the Found RC block is read: "Loaded RC" is the
+# caller's own.
 envrc_allowed() {
-    local json
-    json=$(cd -- "$REPO_DIR" && direnv status --json 2>/dev/null) ||
+    local status n raw
+    [[ -e $REPO_DIR/.envrc ]] || return 0
+    status=$(cd -- "$REPO_DIR" && direnv status 2>/dev/null) ||
         fail "direnv status failed in $REPO_DIR, so her bus identity is unknown and nothing was changed"
-    json=$(printf '%s' "$json" | tr -d '\n')
-    if [[ $json =~ \"foundRC\":[[:space:]]*null ]]; then
-        return 0
-    fi
-    if [[ $json =~ \"foundRC\":[[:space:]]*\{[^\}]*\"allowed\":[[:space:]]*([0-9]+) ]]; then
-        case ${BASH_REMATCH[1]} in
-            0) return 0 ;;
-            2) fail "direnv reports the .envrc of $REPO_DIR as denied, so her bus identity is unknown and nothing was changed; run direnv allow $REPO_DIR, then retry" ;;
-            *) fail "direnv reports the .envrc of $REPO_DIR as not allowed, so her bus identity is unknown and nothing was changed; run direnv allow $REPO_DIR, then retry" ;;
-        esac
-    fi
-    fail "direnv status for $REPO_DIR names no allowed state, so her bus identity is unknown and nothing was changed"
+    n=$(awk '/^Found RC allowed / { print $4; exit }' <<<"$status")
+    case $n in
+        0) return 0 ;;
+        2) fail "direnv reports the .envrc of $REPO_DIR as denied, so her bus identity is unknown and nothing was changed; run direnv allow $REPO_DIR, then retry" ;;
+        1) fail "direnv reports the .envrc of $REPO_DIR as not allowed, so her bus identity is unknown and nothing was changed; run direnv allow $REPO_DIR, then retry" ;;
+    esac
+    raw=$(grep -m1 '^Found RC' <<<"$status" || true)
+    [[ -n $raw ]] || raw=$(tail -n 1 <<<"$status")
+    fail "direnv status for $REPO_DIR names no allowed state (${raw:-no output}), so her bus identity is unknown and nothing was changed"
 }
 
 # resolve_identity: set AGENT and NAMESPACE to the identity her watcher runs

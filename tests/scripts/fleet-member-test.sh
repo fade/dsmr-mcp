@@ -87,9 +87,10 @@ case $1 in
         exit "$(cat "$fx/$mode.rc")"
         ;;
     status)
-        # `direnv status --json` in the recorded state's repository; rc2 has
-        # no recording and prints no status.
-        mode=$(cat "$FMT_LOGS/direnv-mode" 2>/dev/null || echo allowed-set)
+        # `direnv status` in the recorded state's repository; rc2 has no
+        # recording and prints no status. $FMT_LOGS/status-mode names another
+        # recording to answer with (none: a directory with no .envrc).
+        mode=$(cat "$FMT_LOGS/status-mode" 2>/dev/null || cat "$FMT_LOGS/direnv-mode" 2>/dev/null || echo allowed-set)
         [[ -f $FMT_FIXTURES/direnv/$mode.status ]] || exit 1
         sed -e "s|@DIR@|$PWD|g" -e "s|@SCRATCH@|$FMT_LOGS|g" "$FMT_FIXTURES/direnv/$mode.status"
         ;;
@@ -411,7 +412,7 @@ try "the report ends removed" "$OUT" \
 try "her map row stays" "$(cat "$MAP")" file_has "$MAP" "=gamma="
 try "her repository is untouched" "$(snapshot "$WS/gamma")" same "$(snapshot "$WS/gamma")" "$before"
 try "direnv was only asked for her agent and her .envrc's status" "$(cat "$FMT_LOGS/direnv.log")" \
-    same "$(sort -u "$FMT_LOGS/direnv.log")" "exec $WS/gamma printenv DSMR_BUS_AGENT"$'\n'"status --json"
+    same "$(sort -u "$FMT_LOGS/direnv.log")" "exec $WS/gamma printenv DSMR_BUS_AGENT"$'\n'"status"
 try "a backup of the config exists" "backups=$(backups alpha.conf)" test "$(backups alpha.conf)" -ge 1
 
 fixture rm-agent
@@ -676,6 +677,27 @@ for verb in remove retire; do
     try "$verb refuses an error line that follows unterminated output" "rc=$RC out=$OUT" rc_nonzero
     try "the config is untouched" "" same "$(sha "$CFG/alpha.conf")" "$config_sha"
 done
+
+# A status that finds no .envrc for a directory that has one names no allowed
+# state: refuse, quoting the line the status gave.
+fixture rm-status-unreadable
+printf 'none\n' >"$FMT_LOGS/status-mode"
+config_sha=$(sha "$CFG/alpha.conf")
+fm remove alpha gamma
+try "remove refuses a status that names no allowed state" "rc=$RC out=$OUT" rc_nonzero
+try "the refusal quotes the status line" "$OUT" has "No .envrc or .env found"
+try "the config is untouched" "" same "$(sha "$CFG/alpha.conf")" "$config_sha"
+
+# A repository with no .envrc needs no status check: direnv exits 1 and the
+# directory name is her agent.
+fixture rm-no-envrc
+rm -f "$WS/gamma/.envrc"
+printf 'allowed-unset\n' >"$FMT_LOGS/direnv-mode"
+printf 'none\n' >"$FMT_LOGS/status-mode"
+fm remove alpha gamma --dry-run
+try "a repository with no .envrc is not refused" "rc=$RC out=$OUT" rc_is 0
+try "her agent is her directory name" "$OUT" has "--agent gamma"
+try "no status was asked for" "$(cat "$FMT_LOGS/direnv.log")" file_lacks "$FMT_LOGS/direnv.log" "status"
 
 # A denied .envrc exits 1 with nothing on stderr: only direnv's status says so.
 for verb in remove retire; do

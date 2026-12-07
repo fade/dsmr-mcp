@@ -1,13 +1,14 @@
-{
-  "config": {
-    "ConfigDir": "@SCRATCH@/conf/direnv",
-    "SelfPath": "/usr/bin/direnv"
-  },
-  "state": {
-    "foundRC": {
-      "allowed": 0,
-      "path": "@DIR@/.envrc"
-    },
-    "loadedRC": null
-  }
-}
+direnv exec path /usr/bin/direnv
+DIRENV_CONFIG @SCRATCH@/conf/direnv
+bash_path /usr/bin/bash
+disable_stdin false
+warn_timeout 5s
+whitelist.prefix []
+whitelist.exact map[]
+No .envrc or .env loaded
+Found RC path @DIR@/.envrc
+Found watch: ".envrc" - 2026-12-07T00:15:05-05:00
+Found watch: "../data/direnv/allow/9568db717afbbddef39512821cf52fb3d403f9daac83bb5bd9b929e296c702c2" - 2026-12-07T00:15:05-05:00
+Found watch: "../data/direnv/deny/71f05120fa4d3b46a48b2c987dcd2a22e9b88aa1e6e9fa3cbf5abfc35b757c6f" - 1969-12-31T19:00:00-05:00
+Found RC allowed 0
+Found RC allowPath @SCRATCH@/data/direnv/allow/9568db717afbbddef39512821cf52fb3d403f9daac83bb5bd9b929e296c702c2
