@@ -249,8 +249,6 @@ Call fs-set-project-root first.")))))
                  (relative    (getf res :relative-path))
                  (files       (getf res :files))
                  (git-init-p  (getf res :git-initialised))
-                 (abs-asd     (namestring
-                               (merge-pathnames (format nil "~A.asd" name) target-dir)))
                  (registration (getf res :registration))
                  (next-steps  (vector
                                ;; Where the new system can be loaded. A project
@@ -258,12 +256,14 @@ Call fs-set-project-root first.")))))
                                ;; in a fresh process on this host; one outside
                                ;; every tree resolves only in a process that has
                                ;; its directory as a tree. The scaffold never
-                               ;; registers it in this image.
+                               ;; registers it in this image. An image that read
+                               ;; its source registry before the .asd existed
+                               ;; misses it until that registry is cleared.
                                (if (eq registration :source-registry)
                                    (format nil
-                                           "Registered with ASDF: ~S resolves on the source registry. ~
-In an image that started before this scaffold: (asdf:load-asd ~S)"
-                                           name abs-asd)
+                                           "On the ASDF source registry: a fresh process on this host finds ~S. ~
+In an image that started before this scaffold: (asdf:clear-source-registry), then load it."
+                                           name)
                                    (format nil
                                            "Not registered: ~S sits outside every configured ~
 ASDF source-registry tree. A hermetic worker rooted at ~A, or a fresh SBCL with ~

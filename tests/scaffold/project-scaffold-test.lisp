@@ -631,3 +631,71 @@ SBCL with it as its tree, finds it. No part of the reply advises load-asd."
              (false (search "(asdf:load-asd" text)
                     "reply still advises load-asd: ~A" text))
         (ignore-errors (asdf:clear-system name))))))
+
+;;; --- an image that started before the scaffold -------------------------------
+
+(defun %late-registration-answers (tree)
+  "Run the late-registration experiment in a child SBCL whose only source
+registry is a :TREE over the empty directory TREE. Return the child's three
+FIND-SYSTEM answers for late-probe, each T or NIL: before late-probe.asd
+exists, after it is written under TREE, and after (asdf:clear-source-registry).
+Signals an error when the child exits non-zero or prints fewer than three
+answers."
+  (let* ((asd (namestring (merge-pathnames "late-probe.asd" tree)))
+         (ask "(format t \"late-probe ~S~%\" (and (asdf:find-system \"late-probe\" nil) t))")
+         (forms (list "(require :asdf)"
+                      ask
+                      (format nil "(with-open-file (o ~S :direction :output) (write-line ~S o))"
+                              asd "(asdf:defsystem \"late-probe\")")
+                      ask
+                      "(asdf:clear-source-registry)"
+                      ask))
+         (environment
+           (cons (format nil "CL_SOURCE_REGISTRY=(:source-registry (:tree ~S) :ignore-inherited-configuration)"
+                         (namestring tree))
+                 (remove-if (lambda (entry)
+                              (uiop:string-prefix-p "CL_SOURCE_REGISTRY=" entry))
+                            (sb-ext:posix-environ))))
+         (output (make-string-output-stream))
+         (process (sb-ext:run-program
+                   sb-ext:*runtime-pathname*
+                   (list* "--noinform" "--non-interactive" "--no-userinit" "--no-sysinit"
+                          (loop for form in forms append (list "--eval" form)))
+                   :environment environment :output output :error nil :wait t))
+         (answers (loop for line in (uiop:split-string (get-output-stream-string output)
+                                                       :separator '(#\Newline))
+                        when (uiop:string-prefix-p "late-probe " line)
+                          collect (string= "T" (string-trim " " (subseq line 11))))))
+    (unless (and (zerop (sb-ext:process-exit-code process)) (= 3 (length answers)))
+      (error "Late-registration child exited ~D with answers ~S; check that ~A runs."
+             (sb-ext:process-exit-code process) answers sb-ext:*runtime-pathname*))
+    answers))
+
+(define-test an-image-started-earlier-finds-the-project-after-the-measured-step
+  "In an image whose source registry was read before the .asd existed,
+FIND-SYSTEM misses the new system until (asdf:clear-source-registry) runs, and
+finds it after. The reply for a project on the source registry gives exactly
+that step."
+  (with-temp-project-root (session root)
+    (is equal '(nil nil t) (%late-registration-answers root)
+        "find-system answers before the .asd, after it, and after clearing the source registry")))
+
+(define-test the-registered-reply-carries-the-measured-step
+  "For a project on a configured tree the first next step tells an image that
+started before the scaffold to clear its source registry, and no part of the
+reply advises load-asd."
+  (with-temp-project-root (session root)
+    (let ((name "registered-verb-proj"))
+      (unwind-protect
+           (with-cl-source-registry ((format nil "~A/:~@[~A~]"
+                                             (namestring root)
+                                             (uiop:getenv "CL_SOURCE_REGISTRY")))
+             (let* ((payload (%call-scaffold root "name" name "license" "MIT"))
+                    (step (aref (gethash "next_steps" payload) 0))
+                    (text (%content-text payload)))
+               (true (search "started before this scaffold: (asdf:clear-source-registry)"
+                             step)
+                     "next step does not give the measured step: ~A" step)
+               (false (search "(asdf:load-asd" text)
+                      "reply still advises load-asd: ~A" text)))
+        (ignore-errors (asdf:clear-system name))))))
