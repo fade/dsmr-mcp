@@ -454,6 +454,12 @@ parsed=$(bash -c 'source "$1"; fc_read "$2" "$3" || exit 1; printf "%s\n" "${FC_
 [[ $parsed = "lone|2|$T/ws3/hive/orbweaver|0" ]] || fail "disabled member" "library parse: $parsed"
 pass "a disabled member is not started"
 
+# Case 27b: the usage text gives the disabled form the writers emit.
+run --help
+grep -qF -- '# member NAME' "$T/out" || fail "usage" "help does not name the '# member NAME' form: $(grep -n 'comment' "$T/out")"
+grep -qF -- 'only #NAME' "$T/out" && fail "usage" "help still names #NAME as the disabled form"
+pass "the usage text names the disabled-member form"
+
 # Case 28: install and check, every destination under the scratch directory.
 # The installed wrapper finds the library under ../lib/dsmr-mcp; a lone copy
 # names both places it looked.

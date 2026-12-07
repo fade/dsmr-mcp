@@ -77,7 +77,9 @@ two fields is a setting:
   bus TAG           the fleet's bus, for the membership scripts
   map PATH          the fleet's map file, for the membership scripts
 
-A # starts a comment. A line holding only #NAME leaves that member out.
+A # starts a comment. A line "# member NAME" is a disabled member: it is left
+out of the start, and stays a member of record. An older line holding only
+#NAME is read the same way.
 USAGE_EOF
 }
 
