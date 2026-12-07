@@ -689,6 +689,21 @@ try "it is unlisted-registration" "$OUT" has "unlisted-registration iota"
 try "every unlisted registration on the bus is named" "$OUT" has "unlisted-registration zeta"
 try "a registration on another bus is never unlisted" "$OUT" lacks "unlisted-registration beta"
 
+note "check: a worktree sister needs no map row"
+check_fixture check-worktree "$REGISTERED" "$REGISTERED"
+git -C "$WS/kappa" worktree add -q "$G/wt-kappa" -b side
+printf '%s\n' "$G/wt-kappa" >>"$CFG/alpha.conf"
+fm check alpha
+try "a config line naming a worktree path is not drift" "rc=$RC out=$OUT" rc_is 0
+try "no only-config line names it" "$OUT" lacks "only-config"
+mkdir -p "$G/elsewhere"
+mk_sister "$G/elsewhere/plainrepo"
+printf '%s\n' "$G/elsewhere/plainrepo" >>"$CFG/alpha.conf"
+fm check alpha
+try "an absolute path to a repository that is not a worktree still needs a row" "rc=$RC out=$OUT" rc_is 1
+try "it is only-config" "$OUT" has "only-config plainrepo"
+try "the worktree is still not named" "$OUT" lacks "only-config wt-kappa"
+
 note "check: a name with an underscore, and another fleet's bus"
 check_fixture check-underscore "$REGISTERED sys_one" "$REGISTERED sys_one"
 fm check alpha

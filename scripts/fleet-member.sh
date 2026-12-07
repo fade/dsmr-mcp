@@ -81,7 +81,8 @@ REPO is a name under $WORKSPACE, an absolute path, or a ~/ path.
           registrations on the fleet's bus. Prints only-config, only-map,
           unlisted-registration, unreadable-map-row (a Members row whose repo
           cell lacks =name= markup), and the note not-registered. Exits 1 on
-          any line but the note.
+          any line but the note. A config line naming a linked worktree by
+          absolute path needs no map row.
 
   --no-launch   record her and tag her, but open no tab
   --dry-run     print every step as "would ..." and change nothing
@@ -683,12 +684,13 @@ cmd_retire() {
 # disabled, or scanned), MEM_PATH, and EXCL_NAMES and EXCL_PATH for the
 # repositories of a scan that are excluded.
 MEM_NAMES=() EXCL_NAMES=()
-declare -A MEM_STATE=() MEM_PATH=() EXCL_PATH=()
+declare -A MEM_STATE=() MEM_PATH=() EXCL_PATH=() MEM_WORKTREE=()
 collect_members() {
     local i r d name x
     local -A excluded=()
     MEM_NAMES=()
     EXCL_NAMES=()
+    MEM_WORKTREE=()
     MEM_STATE=()
     MEM_PATH=()
     EXCL_PATH=()
@@ -703,6 +705,9 @@ collect_members() {
         MEM_NAMES+=("$name")
         MEM_STATE[$name]=active
         MEM_PATH[$name]=$r
+        # A linked worktree has .git as a file; worktree-sister.sh adds its path
+        # to the config and gives it no map row.
+        if [[ ${FC_ENTRIES[i]} == /* && -f $r/.git ]]; then MEM_WORKTREE[$name]=1; fi
     done
     for i in "${!FC_DISABLED[@]}"; do
         r=$(fc_resolve_entry "${FC_DISABLED[i]}" "$WORKSPACE") || {
@@ -793,7 +798,7 @@ cmd_check() {
 
     if ((have_map)); then
         for n in "${MEM_NAMES[@]}"; do
-            [[ -n ${in_map[$n]-} ]] || lines_out+=("only-config $n")
+            [[ -n ${in_map[$n]-} || -n ${MEM_WORKTREE[$n]-} ]] || lines_out+=("only-config $n")
         done
         for n in "${MAP_NAMES[@]}"; do
             [[ -n ${MEM_STATE[$n]-} ]] || lines_out+=("only-map $n")
