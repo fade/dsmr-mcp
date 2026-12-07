@@ -516,6 +516,29 @@ EOF
     try "the config stays mode 600 after the retry" "$(mode_of "$CFG")" test "$(mode_of "$CFG")" = 600
     unset WRAP_REAL_JQ WRAP_LOG WRAP_FLAG WRAP_TARGET
 
+    # A chmod wrapper changes the config once, in the window between the last
+    # identity check and the rename: the first chmod --reference of the run.
+    R=$(mkrepo trustwindow ours)
+    CFG=$WORK/cfg-window/.claude.json
+    mkconfig "$CFG" "$R"
+    mkdir -p "$WORK/wrapc"
+    cat >"$WORK/wrapc/chmod" <<'EOF'
+#!/usr/bin/env bash
+if [[ $1 == --reference=* && ! -e $WRAPC_FLAG ]]; then
+    : >"$WRAPC_FLAG"
+    "$WRAPC_REAL_JQ" '. + {lateChange: "kept"}' "$WRAPC_TARGET" >"$WRAPC_TARGET.new" && mv -f "$WRAPC_TARGET.new" "$WRAPC_TARGET"
+fi
+exec /usr/bin/chmod "$@"
+EOF
+    chmod 755 "$WORK/wrapc/chmod"
+    export WRAPC_REAL_JQ=$REAL_JQ WRAPC_FLAG=$WORK/wrapc.flag WRAPC_TARGET=$CFG
+    rm -f "$WRAPC_FLAG"
+    PATH=$WORK/wrapc:$PATH adopt trust --repo "$R" --claude-config "$CFG"
+    try "trust succeeds after a change just before the rename" "$(report)" rc_has 0 "$OUT" "trust $R set"
+    try "the late change survived (no lost update)" "" test "$(jq -r '.lateChange' "$CFG")" = kept
+    try "the flag is true after the retry" "" test "$(flag_of "$CFG" "$R")" = true
+    unset WRAPC_REAL_JQ WRAPC_FLAG WRAPC_TARGET
+
     # A config that is a symlink stays a symlink; its target is rewritten.
     R=$(mkrepo trustlink ours)
     mkdir -p "$WORK/cfg-link-real" "$WORK/cfg-link"

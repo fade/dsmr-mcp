@@ -75,6 +75,10 @@ Subcommands:
   trust               set R's folder trust in the Claude Code config. Ours or forked
                       only. Backs the file up at mode 600, changes one value, and
                       prints no content.   [--claude-config FILE]
+                      Nothing locks the file against a running session. trust
+                      compares the file's inode, size, time, and hash just before
+                      the rename and retries up to three times; a write landing
+                      between that comparison and the rename is still lost.
   gitignore           on a new branch, remove the given lines from the tracked
                       .gitignore as one commit. Ours or forked only; each line must
                       already be in the local exclude. Never pushes.
@@ -436,8 +440,8 @@ cmd_lists() {
     esac
 }
 
-# Print FILE's identity: inode, size, and modification time.
-file_identity() { stat -c '%i %s %y' -- "$1"; }
+# Print FILE's identity: inode, size, modification time, and content hash.
+file_identity() { stat -c '%i %s %y' -- "$1"; sha256sum -- "$1"; }
 
 # Succeed when NEW differs from OLD only in KEY's trust flag: both parse, and
 # the documents agree outside KEY's entry and on the entry's other keys.
@@ -495,12 +499,17 @@ cmd_trust() {
         fi
         [[ $vok -eq 0 ]] || refuse "the new config differs from $file outside the trust flag; $file is unchanged (backup $bak)"
         chmod --reference="$file" -- "$tmp"
+        # The last check sits directly before the rename; nothing locks the file.
+        if [[ $(file_identity "$file") != "$id0" ]]; then
+            rm -f -- "$tmp"
+            continue
+        fi
+        mv -f -- "$tmp" "$file"
         built=1
         break
     done
     umask "$old_umask"
     ((built)) || refuse "$file changed during every rewrite attempt; it is being written continuously, retry later (backup $bak)"
-    mv -f -- "$tmp" "$file"
     [[ $(trust_state "$file") == yes ]] ||
         refuse "the re-read of $file does not show the trust flag set; restore it from $bak"
     printf 'trust %s set\n' "$key"
