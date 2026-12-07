@@ -36,6 +36,20 @@ window — and the permission preflight in Step 3 can occupy a whole turn on its
 ⇒ **If a task arrives before you have finished this file, arm first and answer second.** A dispatch
 you can hear is worth more than a preflight you have completed.
 
+### Then check that your session has its bus verbs
+
+Once armed, look for `bus-publish` and `bus-roster` in your tool list. Your session's MCP server
+provides them, and without them you cannot announce, enroll or answer. When they are missing:
+
+1. Write `BLOCKED.md` in your `.planning`: what, the MCP bus verbs are absent from this session;
+   why, you cannot announce, enroll or answer; what unblocks it, the operator runs `/mcp` in this
+   tab or restarts the session.
+2. Park your watch with the command Step 7 names, and arm no `--wake` listener, since you have no
+   `bus-receive` to drain what it would wake you for:
+   `~/.local/bin/dsmr-bus-watch --park --all-buses --agent <your-name> --namespace <absolute-project-root>/`
+3. Stop. ⛔ Do not announce by any other route: a sister without verbs has none. Your leader's probe
+   of your watch reads `parked=1 verbs=absent`, and your `BLOCKED.md` says why.
+
 ### A worktree sister keeps her records in her own directory
 
 A **worktree sister** runs in a git worktree under lisp-scratch that `worktree-sister.sh create`
@@ -52,7 +66,10 @@ S=.planning${DSMR_WORKTREE_SISTER:+/sisters/$DSMR_WORKTREE_SISTER}
 ```
 
 For every other sister `$S` is `.planning` and nothing changes. For a worktree sister it is her own
-directory, `sisters/<name>` inside the bucket. Each Bash call starts a fresh shell, so the line is
+directory, `sisters/<name>` inside the bucket. Her `.planning` already resolves there too, and her
+view links the shared `sisters` entry, so `$S` reaches the same directory by a longer path; it stays
+because it names her directory whether `.planning` points at her view or at the bucket. Each Bash
+call starts a fresh shell, so the line is
 repeated in each snippet; never carry `$S` from one call to the next. Within this file and
 **fleet-restart**, every mention of the repo's `PARK.md` or `BLOCKED.md` means `$S/PARK.md` and
 `$S/BLOCKED.md` for her. `STATE.md`, `ROADMAP.md` and the rest of the bucket stay shared on
@@ -138,6 +155,20 @@ four-line STATE.md pointing at the real record is a complete answer, not a gap t
 
 ⛔ **If STATE.md is MISSING, say so and stop — do not reconstruct one from memory.** An invented
 roadmap is worse than an absent one.
+
+⛔ **No GSD state, no code work.** A repository whose `.planning` is missing, is not a symlink, or
+holds no `STATE.md` has not been adopted, and you do no code work in it:
+
+```bash
+P=.planning; [ -L "$P" ] && [ -f "$P/STATE.md" ] && echo ADOPTED || echo NOT-ADOPTED
+```
+
+On `NOT-ADOPTED`, write `BLOCKED.md` naming the repository as not adopted and the way to adopt it:
+your leader runs `/launch-sister` for it, or `adopt-repo.sh link` then `adopt-repo.sh gsd` with
+`--repo` naming it. Send your leader the one `BLOCKED` line and park. When `.planning` is missing or
+is a real directory there is nowhere of yours to write the file, so the block goes on the bus alone,
+as in "When you cannot write your own `BLOCKED.md`" below. A `STATE.md` of either form above is
+adopted state.
 
 ⚠ **If it is PRESENT but STALE, that is the more dangerous case and it is on you to notice:** absence
 is visible, misleading presence is not. A record that reads as current state will sequence work onto
@@ -394,6 +425,11 @@ arrived. If Step 0 was skipped, arm now, before this line goes out.
 RESUMED <repo> @<short-sha>
 ```
 Add, only if applicable: `BLOCKED <repo>: <n> — see .planning/BLOCKED.md`
+
+The announcement counts only when `bus-publish`'s reply carries a sequence number in its `seq`
+field; note that number. A reply with `seq` null, or an error, is an outbound failure: write
+`BLOCKED.md` saying the announcement did not publish and what the reply said, and do not retry it by
+another route.
 
 **A worktree sister names herself, not the repository:** `RESUMED <name> @<short-sha>`, and her
 block line points at `$S/BLOCKED.md`. Before announcing, after arming, she enrolls on her bus from
@@ -710,7 +746,10 @@ watcher answers dead, so the order below matters. On `LEAVE`, in order:
 2. Commit and push her branch. It is her own repository's feature branch, an internal act, and
    teardown refuses a worktree holding commits on no remote.
 3. Write `$S/PARK.md` in the **fleet-restart** schema, with `repo:` holding her name and `sha` from
-   `git rev-parse HEAD`.
+   `git rev-parse HEAD`. It holds exactly one `sha:` at column 0: when she keeps an earlier block
+   as history, its `sha:` lines are demoted in the same write (to `previous-sha:`, for example).
+   Then she checks, and treats a failure as a block:
+   `test "$(grep -c '^sha:' "$S/PARK.md")" -eq 1`
 4. Stop her watcher:
    `~/.local/bin/dsmr-bus-watch --reap --all-buses --agent <name> --namespace <absolute-worktree-root>/`
    with her literal name and the worktree's own path. Note its exit status.
@@ -732,3 +771,47 @@ it. End the turn.
 
 ⛔ **`LEFT` before the reap is a defect.** `LEFT` is her statement that she has gone; written while
 her watcher still runs, it is false, and teardown reads it as evidence.
+
+### Leaving the fleet: a full-repo sister answering LEAVE
+
+A sister whose session is rooted at her own repository is retired the same way. Her leader's
+**retire-sister** `--retire` sends `LEAVE` to her by name, then removes her config line and map row,
+reaps whatever she left running, and disenrolls her. For her, `$S` is `.planning`. On `LEAVE`, in
+order:
+
+1. Finish the atomic unit in hand; start nothing new.
+2. Commit.
+3. Write `$S/PARK.md` in the **fleet-restart** schema, `sha` from `git rev-parse HEAD`, with exactly
+   one `sha:` at column 0: demote an earlier block's `sha:` lines in the same write, as in the
+   worktree block, then check, and treat a failure as a block:
+   `test "$(grep -c '^sha:' "$S/PARK.md")" -eq 1`
+4. Stop her watcher:
+   `~/.local/bin/dsmr-bus-watch --reap --all-buses --agent <name> --namespace <absolute-project-root>/`
+   with her literal name and her repository's own path. Note its exit status.
+5. Reply to her leader by name: `LEAVING <name> @<short-sha>`, or
+   `LEAVING <name> @<short-sha> (reap exit 1: <what it printed>)` when the reap failed. This is the
+   last thing she publishes.
+6. Run `bus-leave`.
+7. When the reap exited 0, write `LEFT` with the snippet in the worktree block, then stop. When it
+   did not, write `$S/BLOCKED.md` instead, leave `LEFT` unwritten, and stop.
+
+The worktree block's two warnings apply unchanged: `LEFT` before the reap is a defect, and after
+`LEFT` she does not run `--detach`, whatever a Stop hook wake says.
+
+### Parking on the leader's instruction
+
+When her leader sends `PARK` to her by name, she is being removed: **retire-sister** by default
+comments out her config line so the next bring-up skips her, and keeps her enrolled with her watcher
+running. She parks by the **fleet-restart** Phase 1 procedure and nothing else:
+
+1. Finish the atomic unit in hand, or commit a WIP commit. Never park on a dirty tree.
+2. Write `$S/PARK.md` (her own directory for a worktree sister, `.planning` otherwise) in the
+   fleet-restart schema, with exactly one `sha:` at column 0, demoted and checked as in the leave
+   blocks above.
+3. Mark the park and leave the detached watcher running, since a park does not reap:
+   `~/.local/bin/dsmr-bus-watch --park --all-buses --agent <name> --namespace <absolute-project-root>/`
+4. Reply to her leader by name: `PARKED <name> @<short-sha>`. Then stop.
+
+She stays enrolled and joined, runs no `bus-leave`, and writes no `LEFT`. She comes back through
+`/worker` when the operator relaunches her. ⛔ **A park and a leave never combine: REMOVE parks,
+RETIRE leaves.** No instruction parks a watcher that a leave has reaped.

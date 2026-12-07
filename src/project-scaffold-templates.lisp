@@ -529,7 +529,6 @@ Copyright (c) {{year}} {{copyright}}.
 bin/
 *.log
 *.pid
-.dsmr-slynk.port
 "
   "Template for the generated project's .gitignore.")
 

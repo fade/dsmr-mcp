@@ -1,0 +1,38 @@
+# git ls-files --others --exclude-from=.git/info/exclude
+# Seeded into every new repo via init.templateDir (git config --global).
+#
+# AI/planning tooling artifacts — kept out of the repo locally, never tracked.
+.planning/
+.planning
+.opencode/
+.opencode
+.claude/
+.claude
+.agent-shell/
+.agent-shell
+graphify-out/
+graphify-out
+AGENTS.md
+OPENCODE.md
+CLAUDE.md
+CONTEXT-HANDOFF.md
+
+# AI-tooling (dsmr-mcp / agent prompts) — local only, never published
+.envrc
+prompts/
+# opencode-ai-artifacts
+# claude-code-runtime
+**/.claude/scheduled_tasks.lock
+**/.claude/scheduled_tasks.json
+**/.claude/routines/.state/
+**/.claude/worktrees/
+**/.claude/checkpoints/
+**/.claude/mailbox/
+**/.claude/agent-registry.json
+**/.claude/agent-memory-local
+**/.claude/first-run
+**/.claude/assistant-daemon-state.json
+
+# project-local state, never tracked
+/neutral-build/
+neutral-notes/

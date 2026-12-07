@@ -202,6 +202,34 @@ reports into a neighbouring fleet without carrying that fleet's traffic
 everywhere else. That is opt-in by definition, and the cost of the traffic it
 does carry was chosen.
 
+Each beat the watcher writes records the log it reads and the bus it resolved,
+as =:wal= and =:bus=. The beat file sits under the watch directory of the bus
+the watcher resolved, while an explicit =--wal= can name another bus's log, so
+only the recorded log says which log the watcher follows. A beat written by an
+older watcher, or by a writer that records no log, carries neither field.
+
+The =bus-inspect= verb reports, under =identities=, a =watch_beat= row for every
+identity the bus holds a record of: the roster's entries together with the
+stable cursor holders. Each row carries the beat's =status=, =age_seconds= and
+=pid=, and these fields beside them:
+
+| Field               | Value                                   | Establishes                                                                   |
+|---------------------+-----------------------------------------+-------------------------------------------------------------------------------|
+| =wal=               | the log the beat records, or null       | Which log the watcher reads                                                    |
+| =armed_on_this_bus= | =yes=, =no=, or =unknown=               | Whether that log is this bus's own. =unknown= for a beat that records no log   |
+| =parked=            | true or false                           | Whether the identity's park marker exists                                      |
+| =deaf=              | an epoch, =unknown=, or null            | When the mail the watcher's deafness alarm stands for was written; =unknown= for a marker that cannot be read |
+| =server=            | =present= or =absent=                   | Whether a server hello for the identity names its writer, running             |
+
+None of these says that the agent can hear. A live watcher armed on this bus,
+unparked and not marked deaf, can still go unheard: only the =readers= field of
+=--check-live= says whether anything follows what the watcher writes. The beat
+also cannot detect a watcher whose recycle interval is missing, so a watch that
+has gone deaf without an alarm can go on beating. =server=present= says that the
+process that wrote the hello is running, not that its session has loaded its
+tools. A live beat is weaker evidence than it reads as; a dead one is the
+stronger answer.
+
 ** What the roster holds, and what it does not
 
 Each bus has a roster held by its own broker under its own root: who is
@@ -422,6 +450,36 @@ wrong bus is readable rather than invisible.
 
 =default= is unambiguous: it can only ever mean the shared bus, because the bus
 refuses =default= as a name.
+
+A =live=, =stale= or =dead= answer carries more fields after =bus==, always in
+this order. =readers= is on every answer; each of the others appears only when
+it applies. Read them as space-separated fields,
+never by position:
+
+| Field                     | Appears                              | Means                                                                                                      |
+|---------------------------+--------------------------------------+------------------------------------------------------------------------------------------------------------|
+| =readers=N=               | on every answer                      | How many processes other than the watcher hold its log open. =readers=0= on a live answer: the watcher listens and nothing follows what it writes |
+| =readers=unknown=         | in place of =readers=N=              | The host has no =/proc= to count readers from                                                               |
+| =parked=1=                | while the identity is parked         | The agent marked its watch parked; the deafness alarm stays quiet while it is down                          |
+| =deaf=EPOCH=              | while the deafness alarm stands      | Mail went unheard; the epoch is when it was written. =deaf=unknown= for a marker that cannot be read        |
+| =verbs=absent=            | on a live answer only                | No running MCP server for this identity has written its hello, so the session cannot publish                |
+
+=verbs=absent= says nothing about whether the session's tool list loaded; the
+session checks that for itself. A server writes its hello when it starts with a
+bus agent set and removes it when it exits. Each server process keeps its own
+hello under the state home, whichever bus it started on, so the field reads the
+same on every bus the session joins, and one server exiting leaves another
+server's hello in place. A server that has exited, or is a zombie, does not
+count, and neither does a later process that took its pid: the hello records
+the server's start time, which must still match. On a host without =/proc= the
+pid alone decides. A starting server removes every hello for its identity that
+fails this check, including one an older release left beside the beat. A
+session whose server started on a release that predates the hello
+reads =verbs=absent= until it restarts. A fully heard answer, for an example bus =my-fleet=, reads:
+
+#+begin_example
+live pid=4242 age_s=3 bus=my-fleet readers=1
+#+end_example
 
 ** Names the bus will refuse
 

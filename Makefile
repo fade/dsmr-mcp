@@ -46,10 +46,11 @@ WORKER_CORE_IMAGE ?= $(WORKER_CORE)
 
 .PHONY: bridge bus-watch bus-host bus-sources bus-binaries install-bus-watch install-bus-host install-host-unit check-host-unit test test-integration core core-server core-verify core-worker core-verify-worker core-sources test-core test-warm \
         install-skills check-skills install-agents check-agents install-harness check-harness install-sisters check-sisters \
-        preflight check-preflight self-test-preflight check-release install-hooks check-hooks test-hooks test-restart-session install-restart-session check-restart-session test-sister-stall-check test-sisters-fleet-members test-routing-probe test-memory-store-path \
+        preflight check-preflight self-test-preflight check-release install-hooks check-hooks test-hooks test-restart-session install-restart-session check-restart-session test-sister-stall-check test-sisters-fleet-members test-fleet-member test-routing-probe test-memory-store-path \
         deploy rollback register test-leaf qlot-lock test-build \
         test-worktree-sister install-worktree-sister check-worktree-sister test-lisp-edit-guard test-notification-filter \
-        install-worktree-permissions check-worktree-permissions
+        install-worktree-permissions check-worktree-permissions install-fleet-member check-fleet-member \
+        test-adopt-repo install-adopt-repo check-adopt-repo
 
 PREFIX ?= $(HOME)/.local
 BINDIR ?= $(PREFIX)/bin
@@ -475,9 +476,14 @@ install-hooks:
 ## test-hooks: drive real commits through the hooks in a scratch repository.
 ##
 ##   Each blocking rule has a commit it must refuse and one it must accept, so a
-##   lint that refuses everything fails, as does one that refuses nothing.
+##   lint that refuses everything fails, as does one that refuses nothing. It
+##   also runs the planning-path exemption suite, then its red controls, which
+##   break one mechanism at a time in a scratch copy of the hooks and require
+##   the cases that depend on it to fail.
 test-hooks:
 	@bash tests/githooks/workproduct-style-test.sh
+	@bash tests/githooks/workproduct-planning-exempt-test.sh
+	@bash tests/githooks/workproduct-planning-exempt-test.sh --red-controls
 
 ## test-lisp-edit-guard: drive the Lisp edit guard with recorded PreToolUse input.
 ##
@@ -526,6 +532,15 @@ test-sister-stall-check:
 test-sisters-fleet-members:
 	@bash tests/scripts/sisters-fleet-members-test.sh
 
+## test-fleet-member: check fleet-member.sh adds, removes, retires, lists, and checks members in scratch fleets.
+##
+##   Runs the real bus tag script against scratch repositories with a scratch
+##   config and map. direnv, the launcher, the host check, and the bus watcher
+##   are stubs; the watcher stub replays the recorded park cycle. Nothing
+##   reaches kitty, a session, a bus, or the operator's configuration.
+test-fleet-member:
+	@$(TEST_UNSET_DSMR) bash tests/scripts/fleet-member-test.sh
+
 ## test-routing-probe: check the routing probe readers against recorded sessions.
 ##
 ##   Needs ROUTING_PROBE_RECORDED, the directory holding the recorded sessions
@@ -551,6 +566,15 @@ test-memory-store-path:
 test-worktree-sister:
 	@$(TEST_UNSET_DSMR) bash tests/scripts/worktree-sister-test.sh
 
+## test-adopt-repo: drive every adopt-repo.sh subcommand in scratch repositories.
+##
+##   git, sbcl, and gsd-tools run for real under a scratch HOME, cache, and git
+##   configuration. The exclude report's core is a stub replaying the recorded
+##   report. The gsd cases skip when gsd-tools is absent, and the load cases
+##   when sbcl is.
+test-adopt-repo:
+	@$(TEST_UNSET_DSMR) bash tests/scripts/adopt-repo-test.sh
+
 ## check-hooks: report where a deployed hook differs from this tree.
 ##
 ##   Never edits. Checks the SHARED files across every repository in the
@@ -575,18 +599,24 @@ check-hooks:
 	else echo "run 'make install-hooks REPO=<path>' to deploy this tree, or port the other way first"; fi; \
 	exit $$status
 
-## install-sisters: publish the fleet bring-up wrapper onto PATH.
+## install-sisters: publish the fleet bring-up wrapper and its config library onto PATH.
 ##
 ##   The operator starts a fleet by name from his own shell, so the copy under
 ##   $(BINDIR) is the one that actually runs; this tree is where it is
-##   maintained. The fleet-level settings (directory, scanning, stagger, exclusions) are
-##   reviewed and versioned here. Each fleet's members live in the operator's
+##   maintained. The wrapper finds its config grammar, fleet-config.sh, beside
+##   itself in a checkout and under ../lib/dsmr-mcp once installed, so the
+##   library is deployed first, to $(LIBDIR). That lookup requires BINDIR to be
+##   $$(PREFIX)/bin. Each fleet's members and settings live in the operator's
 ##   file under $(FLEET_CONFIG_DIR), created from the shipped example only when
-##   absent so his edits are never replaced.
+##   absent so the operator's edits are never replaced.
 ##   Install atomically for the same reason as the watcher: a half-written
 ##   wrapper or member list brings up a partial fleet that looks like a whole one.
 install-sisters:
-	@mkdir -p "$(BINDIR)"
+	@mkdir -p "$(BINDIR)" "$(LIBDIR)"
+	@cp scripts/fleet-config.sh "$(LIBDIR)/.fleet-config.sh.tmp"
+	@chmod 644 "$(LIBDIR)/.fleet-config.sh.tmp"
+	@mv -f "$(LIBDIR)/.fleet-config.sh.tmp" "$(LIBDIR)/fleet-config.sh"
+	@echo "installed $(LIBDIR)/fleet-config.sh"
 	@cp scripts/sisters.sh "$(BINDIR)/.sisters.sh.tmp"
 	@chmod 755 "$(BINDIR)/.sisters.sh.tmp"
 	@mv -f "$(BINDIR)/.sisters.sh.tmp" "$(BINDIR)/sisters.sh"
@@ -607,33 +637,53 @@ install-sisters:
 	  fi; \
 	done
 
-## check-sisters: report whether the deployed wrapper matches this tree.
+## check-sisters: report whether the deployed wrapper and its library match this tree.
 ##
 ##   Never edits. The deployed copy is what a bring-up runs, so a tree edited
 ##   without a deploy is a fix nobody is getting; a deployed copy edited in
 ##   place is a fix this tree will overwrite. It also reports whether each
-##   fleet's member list exists.
+##   fleet's config exists, and prints a MIGRATE line for each setting the
+##   shipped example carries that the deployed config lacks: a config without
+##   its settings starts a different fleet. Adding them is the operator's edit.
 check-sisters:
-	@if [ ! -f "$(BINDIR)/sisters.sh" ]; then echo "NOT DEPLOYED: $(BINDIR)/sisters.sh"; \
-	elif cmp -s scripts/sisters.sh "$(BINDIR)/sisters.sh"; then echo "match: $(BINDIR)/sisters.sh"; \
-	else echo "DIFFERS: $(BINDIR)/sisters.sh"; diff -u "$(BINDIR)/sisters.sh" scripts/sisters.sh | head -40; \
-	     echo "run 'make install-sisters' to deploy this tree, or port the other way first"; fi
+	@for pair in "scripts/sisters.sh:$(BINDIR)/sisters.sh" \
+	             "scripts/fleet-config.sh:$(LIBDIR)/fleet-config.sh"; do \
+	  src=$${pair%%:*}; dst=$${pair#*:}; \
+	  if [ ! -f "$$dst" ]; then echo "NOT DEPLOYED: $$dst"; \
+	  elif cmp -s "$$src" "$$dst"; then echo "match: $$dst"; \
+	  else echo "DIFFERS: $$dst"; diff -u "$$dst" "$$src" | head -40; \
+	       echo "run 'make install-sisters' to deploy this tree, or port the other way first"; fi; \
+	done
 	@for ex in config/fleet/*.conf.example; do \
 	  [ -f "$$ex" ] || continue; \
 	  fleet=$$(basename "$$ex" .conf.example); \
 	  dest="$(FLEET_CONFIG_DIR)/$$fleet.conf"; \
-	  if [ -f "$$dest" ]; then echo "config: $$dest"; \
+	  if [ -f "$$dest" ]; then \
+	    echo "config: $$dest"; \
+	    for key in $$(sed -e 's/#.*//' "$$ex" | awk 'NF == 2 && !seen[$$1]++ {print $$1}'); do \
+	      sed -e 's/#.*//' "$$dest" | awk -v k="$$key" 'NF == 2 && $$1 == k {found = 1} END {exit !found}' \
+	        || echo "MIGRATE $$dest: lacks the $$key directive config/fleet/$$fleet.conf.example carries"; \
+	    done; \
 	  else echo "NO CONFIG: $$dest (sisters.sh $$fleet stops until it exists; make install-sisters creates it from config/fleet/$$fleet.conf.example)"; fi; \
 	done
 
-## install-worktree-sister: publish the worktree sister helper onto PATH.
+## install-worktree-sister: publish the worktree sister helper and its libraries onto PATH.
 ##
 ##   A leader runs it by name to give a branch its own worktree and sister, so
-##   the copy under $(BINDIR) is the one that runs. The leader deploys it after
-##   review. Install atomically: a half-written helper can leave a worktree
-##   with no registration, which teardown cannot find.
+##   the copy under $(BINDIR) is the one that runs. The helper finds
+##   fleet-config.sh and planning-bucket.sh under ../lib/dsmr-mcp once
+##   installed, so the libraries go to $(LIBDIR) first, and that lookup requires
+##   BINDIR to be $$(PREFIX)/bin. The leader deploys it after review. Install
+##   atomically: a half-written helper can leave a worktree with no
+##   registration, which teardown cannot find.
 install-worktree-sister:
-	@mkdir -p "$(BINDIR)"
+	@mkdir -p "$(BINDIR)" "$(LIBDIR)"
+	@for lib in fleet-config.sh planning-bucket.sh; do \
+	  cp "scripts/$$lib" "$(LIBDIR)/.$$lib.tmp" && \
+	  chmod 644 "$(LIBDIR)/.$$lib.tmp" && \
+	  mv -f "$(LIBDIR)/.$$lib.tmp" "$(LIBDIR)/$$lib" && \
+	  echo "installed $(LIBDIR)/$$lib" || exit 1; \
+	done
 	@cp scripts/worktree-sister.sh "$(BINDIR)/.worktree-sister.sh.tmp"
 	@chmod 755 "$(BINDIR)/.worktree-sister.sh.tmp"
 	@mv -f "$(BINDIR)/.worktree-sister.sh.tmp" "$(BINDIR)/worktree-sister.sh"
@@ -641,14 +691,100 @@ install-worktree-sister:
 	@command -v worktree-sister.sh >/dev/null 2>&1 \
 	  || echo "NOTE: $(BINDIR) is not on this shell's PATH, so 'worktree-sister.sh' will not resolve by name"
 
-## check-worktree-sister: report whether the deployed helper matches this tree.
+## check-worktree-sister: report whether the deployed helper and its libraries match this tree.
 ##
 ##   Never edits. A tree edited without a deploy is a fix nobody is getting.
 check-worktree-sister:
-	@if [ ! -f "$(BINDIR)/worktree-sister.sh" ]; then echo "NOT DEPLOYED: $(BINDIR)/worktree-sister.sh"; \
-	elif cmp -s scripts/worktree-sister.sh "$(BINDIR)/worktree-sister.sh"; then echo "match: $(BINDIR)/worktree-sister.sh"; \
-	else echo "DIFFERS: $(BINDIR)/worktree-sister.sh"; diff -u "$(BINDIR)/worktree-sister.sh" scripts/worktree-sister.sh | head -40; \
-	     echo "run 'make install-worktree-sister' to deploy this tree, or port the other way first"; fi
+	@for pair in "scripts/worktree-sister.sh:$(BINDIR)/worktree-sister.sh" \
+	             "scripts/fleet-config.sh:$(LIBDIR)/fleet-config.sh" \
+	             "scripts/planning-bucket.sh:$(LIBDIR)/planning-bucket.sh"; do \
+	  src=$${pair%%:*}; dst=$${pair#*:}; \
+	  if [ ! -f "$$dst" ]; then echo "NOT DEPLOYED: $$dst"; \
+	  elif cmp -s "$$src" "$$dst"; then echo "match: $$dst"; \
+	  else echo "DIFFERS: $$dst"; diff -u "$$dst" "$$src" | head -40; \
+	       echo "run 'make install-worktree-sister' to deploy this tree, or port the other way first"; fi; \
+	done
+
+## install-adopt-repo: publish the repository adoption script with the libraries and hooks it reaches for.
+##
+##   adopt-repo.sh goes to $(BINDIR). planning-bucket.sh and release-paths.sh go
+##   to $(LIBDIR), and the four commit hooks to $(LIBDIR)/githooks, which is
+##   where the installed script looks for them (BINDIR is assumed to be
+##   $$(PREFIX)/bin). The leader deploys it after review. Every file is written
+##   under a temporary name and moved into place.
+install-adopt-repo:
+	@set -e; \
+	mkdir -p "$(BINDIR)" "$(LIBDIR)/githooks"; \
+	for lib in planning-bucket.sh release-paths.sh; do \
+	  cp "scripts/$$lib" "$(LIBDIR)/.$$lib.tmp"; \
+	  chmod 644 "$(LIBDIR)/.$$lib.tmp"; \
+	  mv -f "$(LIBDIR)/.$$lib.tmp" "$(LIBDIR)/$$lib"; \
+	  echo "installed $(LIBDIR)/$$lib"; \
+	done; \
+	for hook in dsmr-workproduct-lint.sh dsmr-shell-lint.sh commit-msg pre-commit; do \
+	  cp "scripts/githooks/$$hook" "$(LIBDIR)/githooks/.$$hook.tmp"; \
+	  chmod 755 "$(LIBDIR)/githooks/.$$hook.tmp"; \
+	  mv -f "$(LIBDIR)/githooks/.$$hook.tmp" "$(LIBDIR)/githooks/$$hook"; \
+	  echo "installed $(LIBDIR)/githooks/$$hook"; \
+	done; \
+	cp scripts/adopt-repo.sh "$(BINDIR)/.adopt-repo.sh.tmp"; \
+	chmod 755 "$(BINDIR)/.adopt-repo.sh.tmp"; \
+	mv -f "$(BINDIR)/.adopt-repo.sh.tmp" "$(BINDIR)/adopt-repo.sh"; \
+	echo "installed $(BINDIR)/adopt-repo.sh"
+
+## check-adopt-repo: report whether the deployed adoption script, libraries, and hooks match this tree.
+##
+##   Never edits. A DIFFERS line may mean the deployed copy is the newer one;
+##   read the diff before deploying over it.
+check-adopt-repo:
+	@for pair in "scripts/adopt-repo.sh:$(BINDIR)/adopt-repo.sh" \
+	             "scripts/planning-bucket.sh:$(LIBDIR)/planning-bucket.sh" \
+	             "scripts/release-paths.sh:$(LIBDIR)/release-paths.sh" \
+	             "scripts/githooks/dsmr-workproduct-lint.sh:$(LIBDIR)/githooks/dsmr-workproduct-lint.sh" \
+	             "scripts/githooks/dsmr-shell-lint.sh:$(LIBDIR)/githooks/dsmr-shell-lint.sh" \
+	             "scripts/githooks/commit-msg:$(LIBDIR)/githooks/commit-msg" \
+	             "scripts/githooks/pre-commit:$(LIBDIR)/githooks/pre-commit"; do \
+	  src=$${pair%%:*}; dst=$${pair#*:}; \
+	  if [ ! -f "$$dst" ]; then echo "NOT DEPLOYED: $$dst"; \
+	  elif cmp -s "$$src" "$$dst"; then echo "match: $$dst"; \
+	  else echo "DIFFERS: $$dst"; diff -u "$$dst" "$$src" | head -40; \
+	       echo "run 'make install-adopt-repo' to deploy this tree, or port the other way first"; fi; \
+	done
+
+## install-fleet-member: publish the fleet membership script and its config library onto PATH.
+##
+##   A leader runs fleet-member.sh by name to add, remove, or retire a sister
+##   on a running fleet, so the copy under $(BINDIR) is the one that runs. The
+##   script finds fleet-config.sh under ../lib/dsmr-mcp once installed, so the
+##   library goes to $(LIBDIR), and that lookup requires BINDIR to be
+##   $$(PREFIX)/bin. The leader deploys after review. Install atomically: a
+##   half-written script can leave a fleet's config and map out of step.
+install-fleet-member:
+	@mkdir -p "$(BINDIR)" "$(LIBDIR)"
+	@cp scripts/fleet-config.sh "$(LIBDIR)/.fleet-config.sh.tmp"
+	@chmod 644 "$(LIBDIR)/.fleet-config.sh.tmp"
+	@mv -f "$(LIBDIR)/.fleet-config.sh.tmp" "$(LIBDIR)/fleet-config.sh"
+	@echo "installed $(LIBDIR)/fleet-config.sh"
+	@cp scripts/fleet-member.sh "$(BINDIR)/.fleet-member.sh.tmp"
+	@chmod 755 "$(BINDIR)/.fleet-member.sh.tmp"
+	@mv -f "$(BINDIR)/.fleet-member.sh.tmp" "$(BINDIR)/fleet-member.sh"
+	@echo "installed $(BINDIR)/fleet-member.sh"
+	@command -v fleet-member.sh >/dev/null 2>&1 \
+	  || echo "NOTE: $(BINDIR) is not on this shell's PATH, so 'fleet-member.sh' will not resolve by name"
+
+## check-fleet-member: report whether the deployed script and library match this tree.
+##
+##   Never edits. A tree edited without a deploy is a fix nobody is getting; a
+##   deployed copy edited in place is a fix this tree will overwrite.
+check-fleet-member:
+	@for pair in "scripts/fleet-member.sh:$(BINDIR)/fleet-member.sh" \
+	             "scripts/fleet-config.sh:$(LIBDIR)/fleet-config.sh"; do \
+	  src=$${pair%%:*}; dst=$${pair#*:}; \
+	  if [ ! -f "$$dst" ]; then echo "NOT DEPLOYED: $$dst"; \
+	  elif cmp -s "$$src" "$$dst"; then echo "match: $$dst"; \
+	  else echo "DIFFERS: $$dst"; diff -u "$$dst" "$$src" | head -40; \
+	       echo "run 'make install-fleet-member' to deploy this tree, or port the other way first"; fi; \
+	done
 
 ## install-restart-session: publish the in-place session restart and the sister stall check onto PATH.
 ##

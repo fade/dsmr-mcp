@@ -49,7 +49,8 @@
                     (#:broker #:dsmr-mcp/src/bus/broker)
                     (#:cursor #:dsmr-mcp/src/bus/cursor)
                     (#:wal #:dsmr-mcp/src/bus/wal)
-                    (#:archive #:dsmr-mcp/src/bus/archive))
+                    (#:archive #:dsmr-mcp/src/bus/archive)
+                    (#:heartbeat #:dsmr-mcp/src/bus/heartbeat))
   (:import-from #:dsmr-mcp/src/tools/base
                 #:tool-handle)
   (:import-from #:dsmr-mcp/src/tools/status-fields
@@ -326,6 +327,54 @@
       (is string= "cursor-above-head" (gethash "stranded_reason" row))
       (is = 1 (field-value answer "cursors" "stranded_count")
           "the count says one position cannot be a position in this log"))))
+
+(define-test the-beat-row-carries-park-deafness-and-server
+  "Each watch_beat row carries the log the beat records, whether that log is
+   this bus's own, the park and deafness markers, and the server hello. Two
+   identities on one bus: one with every marker planted and a live beat on this
+   bus's log, one with nothing, so each field is seen in both states."
+  (with-scratch-bus (paths session)
+    (let* ((log (broker:bus-paths-wal paths))
+           (watch-dir (heartbeat:default-watch-dir nil))
+           (marked "probe/marked")
+           (bare "probe/bare"))
+      (dolist (id (list marked bare))
+        (setf (cursor:cursor-value
+               (cursor:make-subscriber id log (broker:cursor-path-for paths id)))
+              0))
+      (heartbeat:write-beat (heartbeat:beat-path marked watch-dir)
+                            :mode :stream :baseline 0 :poll-ms 250
+                            :wal log :bus nil)
+      (let ((parked (heartbeat:watcher-state-path nil marked "parked"))
+            (deaf (heartbeat:watcher-state-path nil marked "deaf")))
+        (ensure-directories-exist parked)
+        (with-open-file (out parked :direction :output :if-exists :supersede))
+        (with-open-file (out deaf :direction :output :if-exists :supersede)
+          (format out "since=1700000000 agent=marked bus=default~%")))
+      (true (heartbeat:write-hello (heartbeat:hello-path marked watch-dir)
+                                   :bus nil :agent "marked"))
+      (let* ((answer (answer (inspect-result session)))
+             (rows (coerce (field-value answer "identities" "watch_beat") 'list))
+             (find-row (lambda (id)
+                         (find id rows :key (lambda (r) (gethash "agent_id" r))
+                                       :test #'string=)))
+             (full (funcall find-row marked))
+             (none (funcall find-row bare)))
+        (true (and full none) "both identities have a row")
+        (is string= "live" (gethash "status" full))
+        (is string= (uiop:native-namestring log) (gethash "wal" full))
+        (is string= "yes" (gethash "armed_on_this_bus" full))
+        (is eq t (gethash "parked" full))
+        (is eql 1700000000 (gethash "deaf" full))
+        (is string= "present" (gethash "server" full))
+        (is string= "dead" (gethash "status" none))
+        (is eq 'null (gethash "wal" none))
+        (is string= "unknown" (gethash "armed_on_this_bus" none))
+        (is eq nil (gethash "parked" none))
+        (is eq 'null (gethash "deaf" none))
+        (is string= "absent" (gethash "server" none))
+        (is equal '() (field-contract-violations answer)
+            "rows carrying every new field still conform")))))
 
 (define-test the-log-fields-move-when-the-log-is-replaced
   "The head and the generation are read rather than assumed. Sealing the log

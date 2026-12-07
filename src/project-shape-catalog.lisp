@@ -74,8 +74,10 @@
            #:*assessed-tiers*
            #:assessed-tiers-for-profile
            #:*apparatus-assessed-profiles*
+           #:*profile-exempt-items*
            #:item-assessed-p
            #:apparatus-paths-for-profile
+           #:runtime-local-paths
            #:unknown-profile-error
            #:unknown-profile-error-profile))
 
@@ -375,6 +377,18 @@ that never asked for it. The flag tracks the one thing the answer turns on.
 A DEFVAR for the same reason as the tier table: an override installed at runtime
 survives reloading the system.")
 
+(defvar *profile-exempt-items*
+  '((:foreign :gate-baseline))
+  "Each profile paired with the item keys it is never held to, whatever their
+tier or apparatus flag.
+
+A contributing repository keeps no frozen gate baseline: its gate never refuses
+a commit and appends every finding it shows to lisp-gate/findings.tsv, so a
+baseline there records nothing the log does not.
+
+A DEFVAR for the same reason as the tier table: an override installed at runtime
+survives reloading the system.")
+
 (defun item-assessed-p (item profile)
   "Return true when ITEM is something PROFILE is held to, else NIL.
 
@@ -384,11 +398,16 @@ to make about our own repositories and about nobody else's. The apparatus flag
 says whether the item is ours, and ours we install and look for wherever we work,
 because they are the reason the tool was pointed at the repository at all.
 
+An item *PROFILE-EXEMPT-ITEMS* lists for PROFILE is never assessed, whichever
+clause would hold it.
+
 Signals UNKNOWN-PROFILE-ERROR through the tier lookup for a profile with no
 entry, rather than answering NIL for every item and reporting a misspelled
 profile as a repository in perfect shape."
   (let ((tiers (assessed-tiers-for-profile profile)))
-    (and (or (member (shape-item-tier item) tiers)
+    (and (not (member (shape-item-key item)
+                      (cdr (assoc profile *profile-exempt-items*))))
+         (or (member (shape-item-tier item) tiers)
              (and (member profile *apparatus-assessed-profiles*)
                   (shape-item-apparatus-p item)))
          t)))
@@ -412,3 +431,9 @@ nothing, or worse, matching an unrelated file that happens to share the name."
                  (eq :excluded (item-disposition item profile))
                  (shape-item-path item))
         (push (shape-item-path item) excluded)))))
+
+(defun runtime-local-paths ()
+  "Return the worktree paths dsmr tooling writes at run time, which no profile
+tracks: the Slynk port file scripts/dev-boot.sh writes.
+Returns a fresh list."
+  (list ".dsmr-slynk.port"))

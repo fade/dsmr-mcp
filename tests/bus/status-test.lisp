@@ -41,7 +41,11 @@
                     (#:wal #:dsmr-mcp/src/bus/wal)
                     (#:archive #:dsmr-mcp/src/bus/archive)
                     (#:roster #:dsmr-mcp/src/bus/roster)
-                    (#:heartbeat #:dsmr-mcp/src/bus/heartbeat)))
+                    (#:heartbeat #:dsmr-mcp/src/bus/heartbeat)
+                    (#:hostfiles #:dsmr-mcp/src/bus/hostfiles))
+  ;; internal: the hello writer the MCP server calls at startup.
+  (:import-from #:dsmr-mcp/src/run
+                #:%write-server-hello))
 
 (in-package #:dsmr-mcp/tests/bus/status-test)
 
@@ -530,3 +534,271 @@
         (dolist (p processes)
           (ignore-errors (uiop:terminate-process p))
           (ignore-errors (uiop:wait-process p)))))))
+
+;;; ------------------------------------------------- which log a watcher reads
+
+(defun beat-on-log (paths id log)
+  "Write a live beat for ID under this bus's watch directory recording LOG as
+   the log it reads, and return the row the aggregator reports for ID."
+  (let ((watch-dir (merge-pathnames "watch/" (broker:bus-paths-root paths))))
+    (heartbeat:write-beat (heartbeat:beat-path id watch-dir)
+                          :mode :event :baseline 0 :poll-ms 250
+                          :wal log :bus "probe-bus")
+    (beat-row (getf (getf (status:identity-visibility paths :watch-dir watch-dir)
+                          :watch-beat)
+                    :value)
+              id)))
+
+(define-test a-beat-on-this-bus-log-reads-armed
+  "A watcher reading this bus's own log reads armed on this bus, and the row
+   names the log it recorded."
+  (with-scratch-bus (paths)
+    (let ((log (broker:bus-paths-wal paths)))
+      (publish-records log 1)
+      (setf (cursor:cursor-value (subscriber-for paths "probe/own-log")) 1)
+      (let ((row (beat-on-log paths "probe/own-log" log)))
+        (is eq :live (getf row :status))
+        (is equal (uiop:native-namestring log) (getf row :wal))
+        (is eq :yes (getf row :armed-on-this-bus))))))
+
+(define-test a-beat-on-a-foreign-log-reads-not-armed
+  "The control for the armed answer: a watcher beating under this bus's watch
+   directory while reading another bus's log reads not armed. A comparison that
+   always answered yes fails here."
+  (with-scratch-bus (paths)
+    (let* ((log (broker:bus-paths-wal paths))
+           (foreign (merge-pathnames "elsewhere/bus.wal"
+                                     (broker:bus-paths-root paths))))
+      (publish-records log 1)
+      (ensure-directories-exist foreign)
+      (publish-records foreign 1)
+      (setf (cursor:cursor-value (subscriber-for paths "probe/foreign-log")) 1)
+      (let ((row (beat-on-log paths "probe/foreign-log" foreign)))
+        (is eq :live (getf row :status)
+            "the beat is live, so liveness alone would read as fine")
+        (is equal (uiop:native-namestring foreign) (getf row :wal))
+        (is eq :no (getf row :armed-on-this-bus))))))
+
+(define-test a-beat-without-a-log-field-reads-unknown
+  "A beat written before the log was recorded carries no log, and the answer is
+   unknown rather than either claim."
+  (with-scratch-bus (paths)
+    (let ((watch-dir (merge-pathnames "watch/" (broker:bus-paths-root paths))))
+      (setf (cursor:cursor-value (subscriber-for paths "probe/old-beat")) 0)
+      ;; The plist an older watcher writes, planted as written.
+      (let ((path (heartbeat:beat-path "probe/old-beat" watch-dir)))
+        (ensure-directories-exist path)
+        (with-open-file (out path :direction :output :if-exists :supersede)
+          (prin1 (list :pid (sb-posix:getpid) :mode :event :baseline 0
+                       :poll-ms 250)
+                 out)))
+      (let ((row (beat-row (getf (getf (status:identity-visibility
+                                        paths :watch-dir watch-dir)
+                                       :watch-beat)
+                                 :value)
+                           "probe/old-beat")))
+        (is eq :live (getf row :status))
+        (is eq nil (getf row :wal))
+        (is eq :unknown (getf row :armed-on-this-bus))))))
+
+;;; ------------------------------------------- what else bears on hearing
+
+(defun call-with-state-home (thunk)
+  "Run THUNK with XDG_STATE_HOME set to a fresh empty directory, then restore
+   the inherited value and remove the directory. Park and deafness markers live
+   under the state home, never under a bus root."
+  (let ((previous (uiop:getenv "XDG_STATE_HOME"))
+        (dir (ensure-directories-exist
+              (merge-pathnames
+               (format nil "dsmr-status-state-~D-~D/"
+                       (sb-posix:getpid)
+                       (random 100000000 (make-random-state t)))
+               (uiop:temporary-directory)))))
+    (unwind-protect
+         (progn (sb-posix:setenv "XDG_STATE_HOME" (namestring dir) 1)
+                (funcall thunk))
+      (if previous
+          (sb-posix:setenv "XDG_STATE_HOME" previous 1)
+          (ignore-errors (sb-posix:unsetenv "XDG_STATE_HOME")))
+      (ignore-errors (uiop:delete-directory-tree dir :validate t)))))
+
+(defmacro with-state-home (() &body body)
+  `(call-with-state-home (lambda () ,@body)))
+
+(defun watcher-file (id type)
+  "The watcher state file of TYPE for ID on the probe bus, named the way the
+   watcher names it."
+  (hostfiles:watch-state-file (hostfiles:detach-stem "probe-bus" id) type))
+
+(defun plant-file (path text)
+  "Write TEXT to PATH, creating its directory."
+  (ensure-directories-exist path)
+  (with-open-file (out path :direction :output :if-exists :supersede
+                            :if-does-not-exist :create)
+    (write-string text out)))
+
+(defun probe-row (paths id)
+  "The beat row for ID with the bus read as the probe bus, after a live beat on
+   this bus's own log."
+  (let ((watch-dir (merge-pathnames "watch/" (broker:bus-paths-root paths))))
+    (heartbeat:write-beat (heartbeat:beat-path id watch-dir)
+                          :mode :event :baseline 0 :poll-ms 250
+                          :wal (broker:bus-paths-wal paths) :bus "probe-bus")
+    (beat-row (getf (getf (status:identity-visibility paths :watch-dir watch-dir
+                                                             :bus "probe-bus")
+                          :watch-beat)
+                    :value)
+              id)))
+
+(define-test a-parked-identity-reads-parked
+  "The park marker the watcher reads is what sets the field, in both
+   directions."
+  (with-state-home ()
+    (with-scratch-bus (paths)
+      (setf (cursor:cursor-value (subscriber-for paths "probe/parking")) 0)
+      (setf (cursor:cursor-value (subscriber-for paths "probe/other")) 0)
+      (is eq nil (getf (probe-row paths "probe/parking") :parked)
+          "no marker reads not parked")
+      (plant-file (watcher-file "probe/parking" "parked") "")
+      (is eq t (getf (probe-row paths "probe/parking") :parked)
+          "the marker reads parked")
+      (is eq nil (getf (probe-row paths "probe/other") :parked)
+          "and a marker for one identity parks no other"))))
+
+(define-test a-deaf-marker-is-reported-with-its-epoch
+  "A deafness marker reads as the epoch it records, an unreadable one as
+   unknown, and none as no deafness."
+  (with-state-home ()
+    (with-scratch-bus (paths)
+      (setf (cursor:cursor-value (subscriber-for paths "probe/deafened")) 0)
+      (is eq nil (getf (probe-row paths "probe/deafened") :deaf))
+      (plant-file (watcher-file "probe/deafened" "deaf")
+                  (format nil "since=1700000000 agent=probe bus=probe-bus~%"))
+      (is eql 1700000000 (getf (probe-row paths "probe/deafened") :deaf))
+      (plant-file (watcher-file "probe/deafened" "deaf") "garbled")
+      (is eq :unknown (getf (probe-row paths "probe/deafened") :deaf)
+          "a marker that cannot be read still reads as deaf"))))
+
+(defun start-foreign-lock-holder (path)
+  "Start another SBCL that takes the watcher lock on PATH and holds it, and
+   return its process once it says the lock is taken."
+  (let* ((form (format nil "(let ((fd (sb-posix:open ~S (logior sb-posix:o-creat sb-posix:o-rdwr) #o644))) (sb-posix:fcntl fd sb-posix:f-setlk (make-instance (quote sb-posix:flock) :type sb-posix:f-wrlck :whence sb-posix:seek-set :start 0 :len 0)) (write-line \"locked\") (finish-output) (sleep 60))"
+                       (uiop:native-namestring path)))
+         (process (sb-ext:run-program (uiop:native-namestring sb-ext:*runtime-pathname*)
+                                      (list "--noinform" "--no-sysinit" "--no-userinit"
+                                            "--non-interactive"
+                                            "--eval" "(require :sb-posix)"
+                                            "--eval" form)
+                                      :input nil :output :stream :error nil :wait nil)))
+    (let ((line (read-line (sb-ext:process-output process) nil "")))
+      (unless (string= line "locked")
+        (error "The lock holder did not start: ~S" line)))
+    process))
+
+(defun stop-process (process)
+  "End PROCESS and collect it."
+  (ignore-errors (sb-ext:process-kill process 9))
+  (ignore-errors (sb-ext:process-wait process))
+  (ignore-errors (sb-ext:process-close process)))
+
+(define-test a-watcher-under-the-name-only-stem-reads-its-markers
+  "A running watcher that keeps its files under the name-only stem has its park
+   and deafness markers read there, as --check-live reads them. With no watcher
+   running under that stem, its markers are not read."
+  (with-state-home ()
+    (with-scratch-bus (paths)
+      (let* ((id "probe/legacy")
+             (pid-file (hostfiles:watch-state-file "probe-bus--legacy" "pid")))
+        (setf (cursor:cursor-value (subscriber-for paths id)) 0)
+        (plant-file pid-file (format nil "1~%~A~%" id))
+        (plant-file (hostfiles:watch-state-file "probe-bus--legacy" "parked") "")
+        (plant-file (hostfiles:watch-state-file "probe-bus--legacy" "deaf")
+                    (format nil "since=1700000000 agent=legacy bus=probe-bus~%"))
+        (let ((holder (start-foreign-lock-holder pid-file)))
+          (unwind-protect
+               (let ((row (probe-row paths id)))
+                 (is eq t (getf row :parked) "the running watcher is parked")
+                 (is eql 1700000000 (getf row :deaf)))
+            (stop-process holder)))
+        (let ((row (probe-row paths id)))
+          (is eq nil (getf row :parked) "no watcher runs under that stem")
+          (is eq nil (getf row :deaf)))))))
+
+(define-test the-server-field-follows-the-hello
+  "The server field is present only while a hello for the identity names a
+   running process."
+  (with-scratch-bus (paths)
+    (let* ((id "probe/served")
+           (hello (heartbeat:hello-path
+                   id (merge-pathnames "watch/" (broker:bus-paths-root paths)))))
+      (setf (cursor:cursor-value (subscriber-for paths id)) 0)
+      (is eq :absent (getf (probe-row paths id) :server) "no hello")
+      (true (heartbeat:write-hello hello :bus "probe-bus" :agent "served"))
+      (is eq :present (getf (probe-row paths id) :server)
+          "a hello naming this running process")
+      (plant-file hello
+                  (format nil "(:pid ~D :bus \"probe-bus\" :agent \"served\" :written 0)"
+                          (sb-ext:process-pid
+                           (sb-ext:run-program "/bin/true" '() :wait t))))
+      (is eq :absent (getf (probe-row paths id) :server)
+          "a hello left by a server that has exited"))))
+
+(define-test the-server-field-holds-on-a-bus-the-server-did-not-start-on
+  "A hello written by a server that came up on another bus reads present here:
+   a session holds bus verbs on every bus it joins."
+  (with-state-home ()
+    (with-scratch-bus (paths)
+      (let ((id (heartbeat:watch-self-id "/tmp/status-hello/" "served")))
+        (setf (cursor:cursor-value (subscriber-for paths id)) 0)
+        (is eq :absent (getf (probe-row paths id) :server) "no hello")
+        (true (%write-server-hello "/tmp/status-hello/" "served" "elsewhere"))
+        (is eq :present (getf (probe-row paths id) :server)
+            "the hello of a server that started on another bus")))))
+
+(defun zombie-p (pid)
+  "True when /proc reports PID as a zombie."
+  (let ((stat (ignore-errors
+               (uiop:read-file-string (format nil "/proc/~D/stat" pid)))))
+    (and stat
+         (let ((close (position #\) stat :from-end t)))
+           (and close
+                (< (+ close 2) (length stat))
+                (char= (char stat (+ close 2)) #\Z))))))
+
+(defun call-with-zombie (thunk)
+  "Call THUNK with the pid of a zombie: a child that has exited under a parent
+   that never collects it. The parent is ended afterwards, and init collects
+   the zombie."
+  (let* ((process (sb-ext:run-program
+                   "/bin/sh" '("-c" "sleep 0.2 & echo $!; exec sleep 60")
+                   :output :stream :wait nil))
+         (pid (parse-integer (read-line (sb-ext:process-output process)))))
+    (unwind-protect
+         (progn
+           (loop repeat 100 until (zombie-p pid) do (sleep 0.05))
+           (funcall thunk pid))
+      (ignore-errors (sb-ext:process-kill process 9))
+      (ignore-errors (sb-ext:process-wait process))
+      (ignore-errors (sb-ext:process-close process)))))
+
+(define-test a-hello-naming-a-zombie-reads-absent
+  "A server that has exited and not been collected counts as exited, as the
+   watcher's --check-live counts it. The hello sits where earlier builds wrote
+   it, beside the beat."
+  (with-state-home ()
+    (with-scratch-bus (paths)
+      (let* ((id "probe/zombie")
+             (hello (heartbeat:hello-path
+                     id (merge-pathnames "watch/" (broker:bus-paths-root paths))))
+             (shape (format nil "(:pid ~~D :bus \"probe-bus\" :agent \"zombie\" :written ~D)"
+                            (get-universal-time))))
+        (setf (cursor:cursor-value (subscriber-for paths id)) 0)
+        (plant-file hello (format nil shape (sb-posix:getpid)))
+        (is eq :present (getf (probe-row paths id) :server)
+            "a hello naming this running process")
+        (call-with-zombie
+         (lambda (pid)
+           (true (zombie-p pid) "the fixture makes a zombie")
+           (plant-file hello (format nil shape pid))
+           (is eq :absent (getf (probe-row paths id) :server)
+               "a hello naming a zombie")))))))

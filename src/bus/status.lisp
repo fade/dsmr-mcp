@@ -679,7 +679,46 @@
             (when (stringp id) (push id ids))))))
     (sort (remove-duplicates ids :test #'string=) #'string<)))
 
+(defun %armed-on-log (recorded log)
+  "Whether the log RECORDED in a beat is LOG: :YES when the two name the same
+   file, :NO when they differ, :UNKNOWN when RECORDED is not a string. Files
+   that exist are compared by truename, so two spellings of one path agree;
+   otherwise the native namestrings are compared. Never signals."
+  (if (not (stringp recorded))
+      :unknown
+      (or (ignore-errors
+           (let* ((mine (uiop:parse-native-namestring recorded))
+                  (a (probe-file mine))
+                  (b (probe-file log)))
+             (if (if (and a b)
+                     (equal (uiop:native-namestring a) (uiop:native-namestring b))
+                     (string= (uiop:native-namestring mine)
+                              (uiop:native-namestring log)))
+                 :yes
+                 :no)))
+          :unknown)))
+
+(defun %hearing-facts (id bus watch-dir)
+  "What else bears on whether the watcher for ID on BUS can be heard, as a
+   plist: :PARKED, true while its park marker exists; :DEAF, the epoch its
+   deafness marker records, :UNKNOWN for a marker that cannot be read, or NIL
+   with none; and :SERVER, :PRESENT while a server hello for ID names a running
+   process and :ABSENT otherwise. The hello is read as the watcher's
+   --check-live reads it (HEARTBEAT:LIVE-SERVER-HELLO-P, with WATCH-DIR as the
+   per-bus location), so a zombie counts as exited. The markers are read at the
+   paths the watcher writes them to. Never signals."
+  (let* ((parked (ignore-errors
+                  (probe-file (heartbeat:watcher-state-path bus id "parked"))))
+         (deaf (ignore-errors (heartbeat:watcher-state-path bus id "deaf")))
+         (server (ignore-errors
+                  (heartbeat:live-server-hello-p id :legacy-dir watch-dir))))
+    (list :parked (and parked t)
+          :deaf (and deaf (ignore-errors (probe-file deaf))
+                     (heartbeat:marker-since deaf))
+          :server (if server :present :absent))))
+
 (defun identity-visibility (paths &key
+                                    bus
                                     (watch-dir (merge-pathnames
                                                 "watch/" (broker:bus-paths-root paths)))
                                     (fresh-window-seconds
@@ -696,7 +735,9 @@
 
    WATCH-DIR defaults to the watch directory under this bus's own root. A caller
    that knows the bus by name should pass the watch directory that leaf derives
-   for that name, rather than relying on the default agreeing with it.
+   for that name, rather than relying on the default agreeing with it. BUS
+   names the bus the park and deafness markers are read for, NIL for the
+   unnamed bus.
 
    Three bounds hold over everything returned here and are attached to the facts
    they belong to, because each has been trusted further than it goes:
@@ -709,10 +750,12 @@
    the wrong process is precisely the case the unenrolled list exists to make
    visible, so nothing here may claim to have ruled it out.
 
-   A watch beat establishes that a watcher wrote a file recently. It does not
-   establish that the watcher is armed on the right bus, and it cannot detect a
-   missing recycle interval at all. That bound is carried forward as the beat's
-   own limit rather than repaired here."
+   A watch beat establishes that a watcher wrote a file recently, and records
+   the log it reads. It does not establish that anything follows what the
+   watcher writes, and it cannot detect a missing recycle interval at all. Each
+   beat row therefore carries the log, whether it is this bus's own, the park
+   and deafness markers, and whether a server hello names a running process,
+   so the beat is never the only fact about an identity."
   (let* ((entries (or (ignore-errors (roster:members (broker:bus-paths-roster-dir paths)))
                       '()))
          (files (or (ignore-errors
@@ -749,12 +792,20 @@
                                             "stable-without-enrollment"))))
           (beats
             (loop for id in (%watched-identities entries files)
-                  collect (multiple-value-bind (status age pid)
-                              (heartbeat:beat-liveness
-                               (heartbeat:beat-path id watch-dir)
-                               heartbeat:+default-live-window-seconds+)
-                            (list :id id :status status
-                                  :age-seconds age :pid pid)))))
+                  collect (let ((beat-path (heartbeat:beat-path id watch-dir)))
+                            (multiple-value-bind (status age pid)
+                                (heartbeat:beat-liveness
+                                 beat-path heartbeat:+default-live-window-seconds+)
+                              (let ((wal (and (not (eq status :dead))
+                                              (getf (heartbeat:read-beat beat-path)
+                                                    :wal))))
+                                (list* :id id :status status
+                                       :age-seconds age :pid pid
+                                       :wal (and (stringp wal) wal)
+                                       :armed-on-this-bus
+                                       (%armed-on-log
+                                        wal (broker:bus-paths-wal paths))
+                                       (%hearing-facts id bus watch-dir))))))))
       (list
        :members
        (%fact members
@@ -775,7 +826,7 @@
        :watch-beat
        (%fact beats
               :establishes
-              "for every identity this bus holds a record of, which is its roster's entries together with the stable cursor holders, whether a watch heartbeat file exists for it under this bus's watch directory and how old it is. Both records are read because neither alone covers the bus: a fleet may arm its watches and go to work without anybody writing a roster, which is an ordinary convention, and asking the roster alone there returns nothing while an empty answer is byte-identical to every participant being dead. Cursors carrying an auto-generated ephemeral name are left out, so this list is shorter than the cursor inventory by that many: there is one per subagent session, and they would bury the names the question was about"
+              "for every identity this bus holds a record of, which is its roster's entries together with the stable cursor holders, whether a watch heartbeat file exists for it under this bus's watch directory, how old it is and which log it records, whether the identity is parked or marked deaf, and whether a server hello for it names a running process. Both records are read because neither alone covers the bus: a fleet may arm its watches and go to work without anybody writing a roster, which is an ordinary convention, and asking the roster alone there returns nothing while an empty answer is byte-identical to every participant being dead. Cursors carrying an auto-generated ephemeral name are left out, so this list is shorter than the cursor inventory by that many: there is one per subagent session, and they would bury the names the question was about"
               :does-not-establish
-              "it does not establish that the watcher is armed on THIS bus. The beat says a watcher wrote recently and nothing about which bus it is listening to, and it cannot detect a missing recycle interval at all, so a watch that has gone silently deaf can go on beating. A live beat is therefore weaker evidence than it reads as, and a dead one is the stronger of the two answers."
+              "it does not establish that anything is following what the watcher writes. The beat sits under this bus's watch directory whichever log the watcher reads, so each row names that log and whether it is this bus's own, or unknown for a beat that does not record it. A live watcher armed on this bus, unparked and not marked deaf can still go unheard; only the reader count --check-live reports answers that. The beat also cannot detect a missing recycle interval, so a watch that has gone silently deaf can go on beating. The server field says only that a process holding the hello is running, not that its session has loaded its tools. A live beat is therefore weaker evidence than it reads as, and a dead one is the stronger of the two answers."
               :basis "durable-record")))))

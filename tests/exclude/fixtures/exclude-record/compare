@@ -1,0 +1,16 @@
+# A fixture comparison list holding a different part of the record's pattern set.
+.planning/
+.planning
+.opencode/
+.opencode
+.claude/
+.claude
+.agent-shell/
+.agent-shell
+graphify-out/
+graphify-out
+AGENTS.md
+OPENCODE.md
+CLAUDE.md
+CONTEXT-HANDOFF.md
+.envrc

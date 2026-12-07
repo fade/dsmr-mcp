@@ -71,6 +71,9 @@ would seal the log, the log's head and generation and the sealed logs behind
 it, every recorded position with the ones that cannot be positions in the 
 current log flagged, and which identities are enrolled, which are per-process, 
 and which hold a position on a bus that never enrolled them. 
+For each watcher heartbeat it also reports the log the watcher reads, whether 
+that is this bus's own log, and whether the identity is parked, marked deaf, 
+or served by a running MCP server. 
 Read-only: nothing is published, no cursor is moved and no lock is taken. 
 Every classification comes back with the check that produced it, the nearest 
 wrong conclusion a reader might draw, how the value was obtained and what 
@@ -1309,7 +1312,24 @@ ours is, with our agent and lint files tracked, except that it keeps the
 licence it came with and no licence text is written. Under every disposition 
 the gate appends every finding it shows to 
 lisp-gate/findings.tsv under the git common directory, classed functional or style 
-from the linter's rule category.
+from the linter's rule category. A contributing repository gets no frozen lint 
+baseline under any policy; in ours and forked, a repair measures the lint sites 
+present and records them in .gate-baseline.md. A repair also gives the recorded .envrc every 
+managed declaration it lacks (bus identity, bus selector, direct addressing, the 
+Slynk pair) without changing a line already there, keeping the file's 
+permission bits, and names them in envrc. Whenever a run writes a .envrc, by 
+recording the disposition, creating the file, or adding declarations, envrc 
+carries next_step, the direnv allow command the changed file needs before 
+direnv loads it again. 
+Every run reports a tracked .gitignore that lists local tooling patterns, with 
+the lines to strip, in gitignore_leak, and never edits it; and reports in 
+not_in_record each pattern the local exclude carries that the pattern source of 
+record lacks. A comment between two pattern lines of the exclude record ends 
+its section, so the entries after it are not exported; not_in_record lists 
+each such comment in dropped, with its line, text, and entry count, and the 
+text names it too. The text content names each changed, recorded-as-debt, accepted 
+and unresolved item with its path, and each unresolved one with its reason and 
+the outcomes it admits.
 
 #+begin_src json
 {

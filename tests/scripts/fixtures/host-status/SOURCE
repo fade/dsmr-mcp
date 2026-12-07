@@ -1,0 +1,37 @@
+dsmr-bus-watch --host-status answers, recorded 2026-12-06T22:52Z on host kernel
+7.3.7-2-cachyos. Binary: ~/.local/bin/dsmr-bus-watch, resolving to the release
+built from commit e370a4b686c3ff13204e0ed669d964e1b22e1448 (binary mtime
+1796575042).
+
+not-installed.out
+  dsmr-bus-watch --host-status
+  Run with every DSMR_ variable unset and XDG_STATE_HOME set to a fresh mktemp
+  directory, where the host service's files do not exist. Exit 0. Byte-exact
+  stdout: one service line, with no status-age field.
+
+live.out
+  dsmr-bus-watch --host-status
+  Run read-only against the live host service. Exit 0. A neutralised copy of
+  the stdout; the raw capture was never written into the repository.
+  Neutralising replaced each repository path with /home/op/ws/<neutral> and
+  each agent and bus name with a neutral name (alpha, beta, gamma, and so on),
+  one consistent mapping for the whole file: each real name maps to one
+  neutral name. An agent and a bus that share a real name share the neutral
+  one, and a repository directory whose name differs from its agent's keeps
+  that difference (omicron/pi). The shared bus `default` is the watcher's own
+  name for the host-wide bus and was kept. Every line, field name, field
+  order, token shape, number, pid, and finding kind is as printed. The mapping
+  itself is not recorded anywhere in the repository.
+
+  Line kinds present: service (state=alive), memory (not described in
+  --help), bus (owner=host only), registration (state=serving only, one with
+  session=-), and finding.
+  Finding kinds present: enrolled-unregistered, registered-unenrolled. These
+  are the only two kinds the watcher defines, so no finding kind is missing.
+
+Not captured:
+  service state=stale and state=stopped;
+  a bus with owner=client or owner=none, or with incumbent and degraded-since
+  set;
+  registration state=lapsed and state=adopting;
+  the exit status 1 that a degraded or dead service gives.

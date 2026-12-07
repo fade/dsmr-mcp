@@ -49,6 +49,9 @@
                 #:report-exclude
                 #:report-debt-baseline
                 #:report-remote-added
+                #:report-envrc
+                #:report-gitignore-leak
+                #:report-not-in-record
                 #:report-head-sha-before
                 #:report-head-sha-after
                 #:verify-no-tracked-apparatus
@@ -57,6 +60,16 @@
                 #:gate-file-state)
   (:import-from #:dsmr-mcp/src/repo-classify
                 #:record-disposition)
+  (:import-from #:dsmr-mcp/src/envrc-vars
+                #:managed-variables
+                #:variable-name
+                #:declared-p
+                #:declared-values
+                #:ensure-managed-declarations)
+  (:import-from #:dsmr-mcp/src/slynk-port
+                #:derive-slynk-port)
+  (:import-from #:dsmr-mcp/src/fs
+                #:write-file-string-atomically)
   (:import-from #:dsmr-mcp/src/project-deviation
                 #:deviation-item
                 #:foreign-apparatus-tracked)
@@ -65,6 +78,7 @@
   (:import-from #:dsmr-mcp/src/project-shape-catalog
                 #:catalog-item
                 #:apparatus-paths-for-profile
+                #:runtime-local-paths
                 #:*assessed-tiers*
                 #:*apparatus-assessed-profiles*)
   (:import-from #:dsmr-mcp/src/project-exclude
@@ -390,7 +404,29 @@ here, and this is the only test in the file that would go red."
       (true (%has-pattern-p root ".gate-baseline.md")
             "the frozen baseline's path among them, before anything could write it")
       (false (probe-file (merge-pathnames ".mallet.lisp" root))
-             "and no apparatus file exists, which is what makes the order visible"))))
+             "and no apparatus file exists, which is what makes the order visible"))
+    ;; The managed .envrc declarations: git ignores .envrc at every write of it.
+    (with-temp-git-repo (root :origin-url +ours-origin-url+
+                              :initial-file "README.md" :initial-content "x")
+      (%foreign-fixture root)
+      (write-fixture-file root ".envrc" (format nil "export FOO=1~%"))
+      (flet ((ignored-p ()
+               (zerop (nth-value 2 (run-git (list "check-ignore" "-q" ".envrc")
+                                            :directory root
+                                            :error-on-failure nil)))))
+        (false (ignored-p) "precondition: git does not ignore .envrc")
+        (let* ((seen '())
+               (head (git-head-sha root))
+               (*repair-writer*
+                 (lambda (path content &rest options)
+                   (when (string= ".envrc" (file-namestring path))
+                     (push (ignored-p) seen))
+                   (apply #'write-file-string-atomically path content options))))
+          (normalise-repository root :policy :repair :disposition :ours)
+          (true seen "the managed declarations went through the repair writer")
+          (true (every #'identity seen)
+                "git ignored .envrc at every write of it: ~S" seen)
+          (is equal head (git-head-sha root) "HEAD did not move"))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; CONTROL 3: idempotence, with the first run observed changing something
@@ -532,14 +568,14 @@ Absent before and present after, in one test. An existence assertion that was
 never observed failing cannot tell a document that was written from a report
 saying one was, and recording debt means nothing without the difference.
 
-The same test asserts the file is neither tracked nor visible in the
-maintainer's status. Present, excluded and invisible is the whole two-mode
-requirement in one place.
+The repository is ours: a contributing repository keeps no baseline at all,
+which a-contributing-repository-gets-no-gate-baseline covers. The run stages
+nothing, so the file is present and untracked.
 
 Takes an explicit branch when no linter is installed rather than relying on a
 skip form to end the test."
   (with-fixture-template ()
-    (with-temp-git-repo (root :origin-url +third-party-origin-url+
+    (with-temp-git-repo (root :origin-url +ours-origin-url+
                               :initial-file "README.md" :initial-content "x")
       (%foreign-fixture root)
       (fixture-commit-file root "src/violating.lisp" +violating-source+)
@@ -548,23 +584,21 @@ skip form to end the test."
                "precondition: no baseline exists before the run")
         (if (not (gate-scanner-available-p (linter-path)))
             (let ((report (normalise-repository root :policy :record-as-debt
-                                                     :disposition :contributing)))
+                                                     :disposition :ours)))
               (is eq :not-enumerated
                   (getf (report-debt-baseline report) :action-taken)
                   "with no linter installed the debt is not enumerated")
               (false (probe-file baseline)
                      "and nothing is written"))
             (let ((report (normalise-repository root :policy :record-as-debt
-                                                     :disposition :contributing)))
+                                                     :disposition :ours)))
               (is eq :created (getf (report-debt-baseline report) :action-taken)
                   "the run says it created the baseline")
               (true (probe-file baseline)
                     "and the file is on disk, which is the part a report cannot fake")
               (false (member ".gate-baseline.md" (git-tracked-files root)
                              :test #'string=)
-                     "it is not tracked in a repository we do not own")
-              (is equal '() (git-status-porcelain root)
-                  "and it is invisible to the maintainer")
+                     "the run stages nothing")
               (true (report-recorded-debt report)
                     "the run reports what it froze")))))))
 
@@ -574,19 +608,19 @@ skip form to end the test."
 A baseline rendered from a template rather than from a scan would satisfy every
 existence assertion in this file while naming no repository at all."
   (with-fixture-template ()
-    (with-temp-git-repo (root :origin-url +third-party-origin-url+
+    (with-temp-git-repo (root :origin-url +ours-origin-url+
                               :initial-file "README.md" :initial-content "x")
       (%foreign-fixture root)
       (fixture-commit-file root "src/violating.lisp" +violating-source+)
       (if (not (gate-scanner-available-p (linter-path)))
           (with-no-linter (root)
             (let ((report (normalise-repository root :policy :record-as-debt
-                                                     :disposition :contributing)))
+                                                     :disposition :ours)))
               (is eq :not-enumerated
                   (getf (report-debt-baseline report) :action-taken)
                   "with no linter installed there is nothing to name")))
           (let* ((report (normalise-repository root :policy :record-as-debt
-                                                    :disposition :contributing))
+                                                    :disposition :ours))
                  (text (uiop:read-file-string
                         (merge-pathnames ".gate-baseline.md" root))))
             (true (plusp (getf (report-debt-baseline report) :site-count))
@@ -603,19 +637,19 @@ A baseline is what was true when the gate went in. Rewriting it on a later run
 destroys the record it exists to be, and makes that run report a change where
 there was none."
   (with-fixture-template ()
-    (with-temp-git-repo (root :origin-url +third-party-origin-url+
+    (with-temp-git-repo (root :origin-url +ours-origin-url+
                               :initial-file "README.md" :initial-content "x")
       (%foreign-fixture root)
       (fixture-commit-file root "src/violating.lisp" +violating-source+)
       (if (not (gate-scanner-available-p (linter-path)))
           (let ((report (normalise-repository root :policy :record-as-debt
-                                                   :disposition :contributing)))
+                                                   :disposition :ours)))
             (is eq :not-enumerated
                 (getf (report-debt-baseline report) :action-taken)
                 "with no linter installed there is no baseline to leave alone"))
           (let ((baseline (merge-pathnames ".gate-baseline.md" root)))
             (normalise-repository root :policy :record-as-debt
-                                       :disposition :contributing)
+                                       :disposition :ours)
             (let ((written (file-write-date baseline))
                   (text (uiop:read-file-string baseline)))
               (let ((second (normalise-repository root :policy :record-as-debt)))
@@ -639,7 +673,7 @@ while being a false record of a repository nobody scanned, and once written it
 is indistinguishable from an honest empty one. So the scanner is made genuinely
 unreachable, and the run must write nothing and name the reason."
   (with-fixture-template ()
-    (with-temp-git-repo (root :origin-url +third-party-origin-url+
+    (with-temp-git-repo (root :origin-url +ours-origin-url+
                               :initial-file "README.md" :initial-content "x")
       (%foreign-fixture root)
       (fixture-commit-file root "src/violating.lisp" +violating-source+)
@@ -647,7 +681,7 @@ unreachable, and the run must write nothing and name the reason."
         (false (gate-scanner-available-p (linter-path))
                "precondition: the bound path holds no linter")
         (let ((report (normalise-repository root :policy :record-as-debt
-                                                 :disposition :contributing)))
+                                                 :disposition :ours)))
           (is eq :not-enumerated
               (getf (report-debt-baseline report) :action-taken)
               "the run says the debt was not enumerated")
@@ -657,6 +691,184 @@ unreachable, and the run must write nothing and name the reason."
                            (search "not enumerated" (getf entry :reason)))
                          (report-unresolved report))
                 "an unresolved finding names the reason"))))))
+
+;;; ---------------------------------------------------------------------------
+;;; The baseline per disposition
+;;; ---------------------------------------------------------------------------
+
+(define-test a-contributing-repository-gets-no-gate-baseline
+  "A contributing repository is not held to a frozen gate baseline. An
+assessment reports no finding for it, a repair leaves nothing about it
+unresolved and writes none, and recording debt writes none either.
+
+Lint sites are present, so a run that recorded a baseline would have sites to
+put in it. The control below shows the same fixture carries the finding when
+the repository is ours or forked."
+  (with-fixture-template ()
+    (with-temp-git-repo (root :origin-url +third-party-origin-url+
+                              :initial-file "README.md" :initial-content "x")
+      (%foreign-fixture root)
+      (fixture-commit-file root "src/violating.lisp" +violating-source+)
+      (let ((baseline (merge-pathnames ".gate-baseline.md" root))
+            (assessed (normalise-repository root :disposition :contributing)))
+        (true (report-unresolved assessed)
+              "precondition: the assessment found something")
+        (false (member :gate-baseline (%unresolved-keys assessed))
+               "the assessment reports no baseline finding")
+        (let ((repair (normalise-repository root :policy :repair
+                                                 :disposition :contributing)))
+          (if (configured-hooks-supported-p root)
+              (is equal '() (report-unresolved repair)
+                  "the repair leaves nothing unresolved")
+              (true (every (lambda (key) (eq key :pre-commit))
+                           (%unresolved-keys repair))
+                    "the repair leaves only the gate this git cannot run"))
+          (false (member :gate-baseline (%changed-items repair))
+                 "the repair reports no baseline")
+          (false (report-debt-baseline repair) "and records none")
+          (false (probe-file baseline) "and none is on disk"))))
+    (with-temp-git-repo (root :origin-url +third-party-origin-url+
+                              :initial-file "README.md" :initial-content "x")
+      (%foreign-fixture root)
+      (fixture-commit-file root "src/violating.lisp" +violating-source+)
+      (let ((debt (normalise-repository root :policy :record-as-debt
+                                             :disposition :contributing)))
+        (true (report-recorded-debt debt)
+              "precondition: the run recorded debt")
+        (false (report-debt-baseline debt)
+               "recording debt reports no baseline")
+        (false (probe-file (merge-pathnames ".gate-baseline.md" root))
+               "and none is on disk")))))
+
+(define-test the-gate-baseline-is-still-assessed-for-ours
+  "CONTROL for the test above. The same fixture assessed as ours or forked
+carries the baseline finding, so the contributing case passes because that
+disposition is exempt, not because the item vanished everywhere."
+  (dolist (disposition '(:ours :forked))
+    (with-fixture-template ()
+      (with-temp-git-repo (root :origin-url +ours-origin-url+
+                                :initial-file "README.md" :initial-content "x")
+        (%foreign-fixture root)
+        (fixture-commit-file root "src/violating.lisp" +violating-source+)
+        (let ((assessed (normalise-repository root :disposition disposition)))
+          (true (member :gate-baseline (%unresolved-keys assessed))
+                "~(~A~): the assessment reports the baseline finding"
+                disposition))))))
+
+(defun %baseline-entry (entries)
+  "Return the first of ENTRIES about the frozen gate baseline, or NIL."
+  (find-if (lambda (entry)
+             (or (eq :gate-baseline (getf entry :item))
+                 (let* ((deviation (getf entry :deviation))
+                        (item (and deviation (deviation-item deviation))))
+                   (and item (eq :gate-baseline (shape-item-key item))))))
+           entries))
+
+(define-test repair-records-the-gate-baseline-for-ours-and-forked
+  "In a repository of ours or a fork, the baseline finding offers REPAIR and a
+repair performs it: the measured baseline is written, reported as a change and
+as the debt baseline, and nothing is left unresolved.
+
+Branches on the linter being installed: absent, the repair says the debt was
+not enumerated and writes nothing."
+  (dolist (disposition '(:ours :forked))
+    (with-fixture-template ()
+      (with-temp-git-repo (root :origin-url +ours-origin-url+
+                                :initial-file "README.md" :initial-content "x")
+        (%foreign-fixture root)
+        (fixture-commit-file root "src/violating.lisp" +violating-source+)
+        (let* ((baseline (merge-pathnames ".gate-baseline.md" root))
+               (finding (%baseline-entry
+                         (report-unresolved
+                          (normalise-repository root :disposition disposition)))))
+          (true finding "~(~A~): the assessment reports the baseline" disposition)
+          (true (member :repair (getf finding :restarts))
+                "~(~A~): and offers REPAIR among its outcomes" disposition)
+          (false (probe-file baseline) "precondition: no baseline exists")
+          (let* ((repair (normalise-repository root :policy :repair
+                                                    :disposition disposition))
+                 (change (%baseline-entry (report-changed repair))))
+            (if (gate-scanner-available-p (linter-path))
+                (progn
+                  (true (probe-file baseline)
+                        "~(~A~): the repair wrote the baseline" disposition)
+                  (when (probe-file baseline)
+                    (true (search "| src/violating.lisp:"
+                                  (uiop:read-file-string baseline))
+                          "holding the measured site"))
+                  (true change "the baseline is reported as a change")
+                  (is eq :created (getf change :action-taken))
+                  (is eq :created
+                      (getf (report-debt-baseline repair) :action-taken)
+                      "and as the debt baseline")
+                  (false (%baseline-entry (report-unresolved repair))
+                         "nothing about the baseline is unresolved")
+                  (if (configured-hooks-supported-p root)
+                      (is equal '() (report-unresolved repair)
+                          "~(~A~): the repair leaves nothing unresolved"
+                          disposition)
+                      (true (every (lambda (key) (eq key :pre-commit))
+                                   (%unresolved-keys repair))
+                            "only the gate this git cannot run is left")))
+                (progn
+                  (false (probe-file baseline) "no linter, no baseline")
+                  (is eq :not-enumerated
+                      (getf (report-debt-baseline repair) :action-taken)
+                      "the repair says the debt was not enumerated")))))))))
+
+(define-test a-dry-run-reports-the-baseline-it-would-record
+  "A dry repair of a repository of ours writes no baseline and reports the one it
+would record, with the sites it measured."
+  (with-fixture-template ()
+    (with-temp-git-repo (root :origin-url +ours-origin-url+
+                              :initial-file "README.md" :initial-content "x")
+      (%foreign-fixture root)
+      (fixture-commit-file root "src/violating.lisp" +violating-source+)
+      (let* ((baseline (merge-pathnames ".gate-baseline.md" root))
+             (dry (normalise-repository root :policy :repair :dry-run t
+                                             :disposition :ours))
+             (change (%baseline-entry (report-changed dry))))
+        (false (probe-file baseline) "a dry run writes no baseline")
+        (if (gate-scanner-available-p (linter-path))
+            (progn
+              (true change "the baseline it would record is reported")
+              (is eq :would-create (getf change :action-taken))
+              (is eq :would-create
+                  (getf (report-debt-baseline dry) :action-taken))
+              (true (plusp (or (getf (report-debt-baseline dry) :site-count) 0))
+                    "with the sites it measured"))
+            (is eq :not-enumerated
+                (getf (report-debt-baseline dry) :action-taken)
+                "with no linter installed the debt is not enumerated"))))))
+
+(define-test a-second-repair-leaves-the-baseline-alone
+  "A second repair finds the baseline already correct and leaves the file
+byte-identical. The first run is required to have written it."
+  (with-fixture-template ()
+    (with-temp-git-repo (root :origin-url +ours-origin-url+
+                              :initial-file "README.md" :initial-content "x")
+      (%foreign-fixture root)
+      (fixture-commit-file root "src/violating.lisp" +violating-source+)
+      (if (not (gate-scanner-available-p (linter-path)))
+          (let ((report (normalise-repository root :policy :repair
+                                                   :disposition :ours)))
+            (is eq :not-enumerated
+                (getf (report-debt-baseline report) :action-taken)
+                "with no linter installed there is no baseline to leave alone"))
+          (let ((baseline (merge-pathnames ".gate-baseline.md" root)))
+            (normalise-repository root :policy :repair :disposition :ours)
+            (true (probe-file baseline) "the first repair wrote the baseline")
+            (when (probe-file baseline)
+              (let ((written (file-write-date baseline))
+                    (octets (%octets baseline))
+                    (second (normalise-repository root :policy :repair)))
+                (false (%baseline-entry (report-changed second))
+                       "the second repair reports no baseline change")
+                (true (member :gate-baseline (report-already-correct second))
+                      "and finds it already correct")
+                (is = written (file-write-date baseline) "it was not rewritten")
+                (is equalp octets (%octets baseline)
+                    "and is byte-identical"))))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; CONTROL 8: a repair writes our apparatus and nothing else
@@ -1121,6 +1333,374 @@ same repository writes neither."
       (false (find-if (lambda (line) (search ".envrc" line))
                       (git-status-porcelain root))
              "and not in git status"))))
+
+(defun %envrc-file (root)
+  "Return the pathname of ROOT's .envrc."
+  (merge-pathnames ".envrc" (uiop:ensure-directory-pathname root)))
+
+(defun %managed-names ()
+  "Return the name of every managed .envrc variable, in table order."
+  (mapcar #'variable-name (managed-variables)))
+
+(define-test an-existing-envrc-gains-only-the-managed-lines-it-lacks
+  "A writing run keeps every existing line and adds each managed declaration the
+file lacks, once."
+  (with-fixture-template ()
+    (with-temp-git-repo (root :origin-url +ours-origin-url+
+                              :initial-file "README.md" :initial-content "x")
+      (%foreign-fixture root)
+      (let ((original (format nil "export FOO=1~%export DSMR_BUS_AGENT=custom~%")))
+        (write-fixture-file root ".envrc" original)
+        (let* ((report (normalise-repository root :policy :repair
+                                                  :disposition :ours))
+               (text (uiop:read-file-string (%envrc-file root)))
+               (entry (report-envrc report)))
+          (is string= original (subseq text 0 (min (length text)
+                                                    (length original)))
+              "the two existing lines are byte-identical and still first")
+          (is equal '("custom") (declared-values text "DSMR_BUS_AGENT")
+              "DSMR_BUS_AGENT is declared once, with the operator's value")
+          (dolist (name (%managed-names))
+            (true (declared-p text name) "~A is declared" name))
+          (true entry "the report names the step")
+          (is eq :updated (getf entry :action-taken))
+          (is equal (remove "DSMR_BUS_AGENT" (%managed-names) :test #'string=)
+              (getf entry :added)
+              "the names added are every managed variable but the one present")
+          (is equal (report-head-sha-before report) (report-head-sha-after report)
+              "HEAD did not move"))
+        (let ((again (normalise-repository root :policy :repair)))
+          (false (report-envrc again)
+                 "a second run finds nothing missing and reports no step"))))))
+
+(defun %mode-bits (path)
+  "Return PATH's permission bits."
+  (logand #o777 (sb-posix:stat-mode (sb-posix:stat (uiop:native-namestring path)))))
+
+(define-test a-repaired-envrc-keeps-its-mode-and-asks-for-direnv-allow
+  "A repair that edits .envrc has the file at its own permission bits as soon as
+it is in place, and the report says direnv must allow the changed file again."
+  (with-fixture-template ()
+    (with-temp-git-repo (root :origin-url +ours-origin-url+
+                              :initial-file "README.md" :initial-content "x")
+      (%foreign-fixture root)
+      (write-fixture-file root ".envrc" (format nil "export TOKEN=secret~%"))
+      (sb-posix:chmod (uiop:native-namestring (%envrc-file root)) #o600)
+      (let* ((seen '())
+             (*repair-writer*
+               (lambda (path content &rest options)
+                 (prog1 (apply #'write-file-string-atomically path content options)
+                   (when (string= ".envrc" (file-namestring path))
+                     (push (%mode-bits path) seen)))))
+             (report (normalise-repository root :policy :repair
+                                                :disposition :ours))
+             (entry (report-envrc report))
+             (next (or (getf entry :next-step) "")))
+        (is eq :updated (getf entry :action-taken))
+        (is equal '(#o600) seen
+            "the file was at #o600 the moment the write put it in place")
+        (is = #o600 (%mode-bits (%envrc-file root)))
+        (true (search "direnv allow" next) "the report names direnv allow: ~S" next)
+        (true (search (uiop:native-namestring (uiop:ensure-directory-pathname root))
+                      next)
+              "and the directory to allow: ~S" next)))))
+
+(defun %check-allow-step (report directory)
+  "Check that REPORT gives the direnv allow step for DIRECTORY."
+  (let ((next (or (getf (report-envrc report) :next-step) "")))
+    (true (search "direnv allow" next) "the report names direnv allow: ~S" next)
+    (true (search (uiop:native-namestring (uiop:ensure-directory-pathname directory))
+                  next)
+          "and the directory to allow: ~S" next)))
+
+(define-test a-recorded-disposition-asks-for-direnv-allow
+  "Recording the disposition changes .envrc, so the report gives the direnv allow
+step even when the file already carries every managed declaration, and under a
+policy that adds none."
+  (with-fixture-template ()
+    (dolist (policy '(:repair :accept))
+      (with-temp-git-repo (root :origin-url +ours-origin-url+
+                                :initial-file "README.md" :initial-content "x")
+        (%foreign-fixture root)
+        (write-fixture-file root ".envrc" (ensure-managed-declarations "" root))
+        (let ((report (normalise-repository root :policy policy
+                                                 :disposition :ours)))
+          (is eq :added (getf (report-disposition-recorded report) :action-taken)
+              "~A: the disposition joined the existing file" policy)
+          (%check-allow-step report root))))))
+
+(define-test a-created-envrc-asks-for-direnv-allow
+  "A repair that creates the catalogue .envrc in a linked worktree gives the
+direnv allow step for that worktree. The disposition and every managed
+declaration are already in the main worktree's .envrc, so no other write
+changes a .envrc."
+  (with-fixture-template ()
+    (with-temp-git-repo (root :origin-url +third-party-origin-url+
+                              :initial-file "README.md" :initial-content "x")
+      (%foreign-fixture root)
+      (with-linked-worktree (worktree root)
+        (record-disposition root :contributing)
+        (let* ((main (%envrc-file root))
+               (text (ensure-managed-declarations (uiop:read-file-string main)
+                                                  root)))
+          (write-fixture-file root ".envrc" text))
+        (let ((report (normalise-repository worktree :policy :repair)))
+          (true (find :envrc (report-changed report)
+                      :key (lambda (entry) (getf entry :item)))
+                "precondition: the repair created the worktree's .envrc")
+          (is eq :already-present
+              (getf (report-disposition-recorded report) :action-taken)
+              "precondition: the disposition was already recorded")
+          (%check-allow-step report worktree))))))
+
+(define-test a-kept-mode-write-holds-content-only-at-owner-bits
+  "With KEEP-MODE, the temporary file a write fills is owner-only, so the
+content of a #o600 file is never readable by others mid-write. The write is
+made to fail while its temporary file holds content, and the file is read then."
+  (let* ((dir (ensure-directories-exist
+               (merge-pathnames
+                (format nil "dsmr-kept-mode-~D-~D/" (sb-posix:getpid)
+                        (random 100000000 (make-random-state t)))
+                (uiop:temporary-directory))))
+         (path (merge-pathnames "secret.txt" dir))
+         (modes '()))
+    (unwind-protect
+         (progn
+           (with-open-file (out path :direction :output :if-does-not-exist :create)
+             (write-string "old" out))
+           (sb-posix:chmod (uiop:native-namestring path) #o600)
+           (handler-case
+               (handler-bind
+                   ((error (lambda (condition)
+                             (declare (ignore condition))
+                             (dolist (file (uiop:directory-files dir))
+                               (unless (equal (uiop:native-namestring file)
+                                              (uiop:native-namestring path))
+                                 (push (%mode-bits file) modes))))))
+                 (write-file-string-atomically
+                  path (format nil "new ~C" (code-char 9731))
+                  :keep-mode t :external-format :latin-1))
+             (error () nil))
+           (true modes "the write failed with its temporary file in place")
+           (true (every (lambda (mode) (zerop (logand mode #o077))) modes)
+                 "the temporary file was owner-only: ~{~O~^ ~}" modes)
+           (is string= "old" (uiop:read-file-string path)
+               "the file itself is untouched"))
+      (uiop:delete-directory-tree dir :validate t))))
+
+(define-test a-dry-run-names-the-envrc-lines-it-would-add
+  "A dry run leaves .envrc byte-identical and names every declaration a writing
+run would add."
+  (with-fixture-template ()
+    (with-temp-git-repo (root :origin-url +ours-origin-url+
+                              :initial-file "README.md" :initial-content "x")
+      (%foreign-fixture root)
+      (let ((original (format nil "export FOO=1~%")))
+        (write-fixture-file root ".envrc" original)
+        (let* ((report (normalise-repository root :policy :repair
+                                                  :disposition :ours
+                                                  :dry-run t))
+               (entry (report-envrc report)))
+          (is string= original (uiop:read-file-string (%envrc-file root))
+              "the dry run wrote nothing to .envrc")
+          (is eq :would-update (getf entry :action-taken))
+          (is equal (%managed-names) (getf entry :added)
+              "every managed variable would be added"))))))
+
+(define-test a-created-envrc-carries-the-derived-port
+  "A .envrc the run creates declares SLYNK_PORT once, defaulting to the port
+derived from the repository root, under either profile."
+  (dolist (disposition '(:contributing :ours))
+    (with-fixture-template ()
+      (with-temp-git-repo (root :origin-url +third-party-origin-url+
+                                :initial-file "README.md" :initial-content "x")
+        (%foreign-fixture root)
+        (false (probe-file (%envrc-file root)) "precondition: no .envrc")
+        (normalise-repository root :policy :repair :disposition disposition)
+        (let* ((text (uiop:read-file-string (%envrc-file root)))
+               (port (derive-slynk-port root))
+               (declared (declared-values text "SLYNK_PORT")))
+          (is = 1 (length declared)
+              "~(~A~): SLYNK_PORT is declared once" disposition)
+          (true (search (format nil ":-~D}" port) (or (first declared) ""))
+                "~(~A~): the default is the derived port ~D, found ~S"
+                disposition port (first declared))
+          (dolist (name (%managed-names))
+            (true (declared-p text name) "~(~A~): ~A is declared"
+                  disposition name)))))))
+
+(defun %leak-lines (report)
+  "Return the gitignore leak REPORT names as a list of (LINE TEXT)."
+  (mapcar (lambda (entry) (list (getf entry :line) (getf entry :text)))
+          (getf (report-gitignore-leak report) :lines)))
+
+(define-test a-tracked-gitignore-leak-is-reported-line-by-line
+  "Each line of a tracked .gitignore naming a pattern our tooling keeps local is
+reported with its 1-based number and text, with and without a trailing slash."
+  (with-fixture-template ()
+    (with-temp-git-repo (root :origin-url +ours-origin-url+
+                              :initial-file "README.md" :initial-content "x")
+      (%foreign-fixture root)
+      (fixture-commit-file root ".gitignore"
+                           (format nil "*.fasl~%.claude/~%CLAUDE.md~%.claude~%"))
+      (let ((report (normalise-repository root :disposition :ours)))
+        (is equal '((2 ".claude/") (3 "CLAUDE.md") (4 ".claude"))
+            (%leak-lines report))
+        (false (getf (report-gitignore-leak report) :whole-file)
+               "*.fasl would remain")
+        (true (search ".gitignore"
+                      (namestring (getf (report-gitignore-leak report) :path)))
+              "the finding names the file")))))
+
+(define-test a-gitignore-holding-only-our-patterns-is-reported-whole
+  "A tracked .gitignore whose every other line is blank or a comment is reported
+as whole."
+  (with-fixture-template (:patterns '(".planning" ".claude/"))
+    (with-temp-git-repo (root :origin-url +ours-origin-url+
+                              :initial-file "README.md" :initial-content "x")
+      (%foreign-fixture root)
+      (fixture-commit-file root ".gitignore"
+                           (format nil "# local tooling~%~%.planning~%.envrc~%"))
+      (let ((report (normalise-repository root :disposition :ours)))
+        (is equal '((3 ".planning") (4 ".envrc")) (%leak-lines report))
+        (true (getf (report-gitignore-leak report) :whole-file)
+              "nothing but comments and blank lines would remain")))))
+
+(define-test an-untracked-gitignore-is-not-a-leak
+  "An untracked .gitignore is no finding, nor is a tracked one naming none of
+our patterns."
+  (with-fixture-template ()
+    (with-temp-git-repo (root :origin-url +ours-origin-url+
+                              :initial-file "README.md" :initial-content "x")
+      (%foreign-fixture root)
+      (write-fixture-file root ".gitignore" (format nil ".claude/~%"))
+      (false (report-gitignore-leak (normalise-repository root :disposition :ours))
+             "an untracked .gitignore is not reported"))
+    (with-temp-git-repo (root :origin-url +ours-origin-url+
+                              :initial-file "README.md" :initial-content "x")
+      (%foreign-fixture root)
+      (fixture-commit-file root ".gitignore" (format nil "*.fasl~%/build/~%"))
+      (false (report-gitignore-leak (normalise-repository root :disposition :ours))
+             "a tracked .gitignore with none of our patterns is not reported"))))
+
+(define-test the-gitignore-is-never-edited-and-head-never-moves
+  "Under every disposition, in a dry run and a writing run, the leaking tracked
+.gitignore is byte-identical afterwards, HEAD is unchanged, and the finding is
+reported."
+  (dolist (disposition '(:ours :contributing :forked))
+    (dolist (dry-run '(t nil))
+      (with-fixture-template ()
+        (with-temp-git-repo (root :origin-url (if (eq disposition :ours)
+                                                  +ours-origin-url+
+                                                  +third-party-origin-url+)
+                                  :initial-file "README.md" :initial-content "x")
+          (%foreign-fixture root)
+          (fixture-commit-file root ".gitignore"
+                               (format nil "*.fasl~%.claude/~%CLAUDE.md~%"))
+          (let* ((path (merge-pathnames ".gitignore" root))
+                 (bytes (%octets path))
+                 (head (git-head-sha root))
+                 (report (normalise-repository root :policy :repair
+                                                    :disposition disposition
+                                                    :dry-run dry-run)))
+            (is equalp bytes (%octets path)
+                "~(~A~) dry-run ~A: .gitignore is byte-identical"
+                disposition dry-run)
+            (is equal head (git-head-sha root)
+                "~(~A~) dry-run ~A: HEAD did not move" disposition dry-run)
+            (is equal '((2 ".claude/") (3 "CLAUDE.md")) (%leak-lines report)
+                "~(~A~) dry-run ~A: the finding is reported"
+                disposition dry-run)))))))
+
+;;; ---------------------------------------------------------------------------
+;;; Runtime-local paths, and excluded paths the pattern source lacks
+;;; ---------------------------------------------------------------------------
+
+(defmacro with-exclude-record (() &body body)
+  "Run BODY with the exclude record fixture as the pattern source.
+Restores DSMR_EXCLUDE_RECORD and DSMR_EXCLUDE_RECORD_SECTIONS on exit."
+  (let ((saved (gensym "SAVED-")))
+    `(let ((,saved (list (uiop:getenv "DSMR_EXCLUDE_RECORD")
+                         (uiop:getenv "DSMR_EXCLUDE_RECORD_SECTIONS"))))
+       (unwind-protect
+            (progn
+              (setf (uiop:getenv "DSMR_EXCLUDE_RECORD")
+                    (namestring (asdf:system-relative-pathname
+                                 "dsmr-mcp"
+                                 "tests/exclude/fixtures/exclude-record/record"))
+                    (uiop:getenv "DSMR_EXCLUDE_RECORD_SECTIONS")
+                    "AI/planning tooling artifacts|AI-tooling (dsmr-mcp / agent prompts)|opencode-ai-artifacts|claude-code-runtime")
+              ,@body)
+         (setf (uiop:getenv "DSMR_EXCLUDE_RECORD") (or (first ,saved) "")
+               (uiop:getenv "DSMR_EXCLUDE_RECORD_SECTIONS")
+               (or (second ,saved) ""))))))
+
+(defun %not-in-record (report)
+  "Return the sorted patterns REPORT names as absent from the pattern source."
+  (sort (copy-list (getf (report-not-in-record report) :patterns)) #'string<))
+
+(define-test the-slynk-port-file-is-excluded-locally
+  "The runtime-local paths hold the Slynk port file, and a writing run under every
+disposition puts it in the local exclude."
+  (true (member ".dsmr-slynk.port" (runtime-local-paths) :test #'string=)
+        "the runtime-local paths hold the Slynk port file")
+  (dolist (disposition '(:ours :contributing :forked))
+    (with-fixture-template ()
+      (with-temp-git-repo (root :origin-url +third-party-origin-url+
+                                :initial-file "README.md" :initial-content "x")
+        (%foreign-fixture root)
+        (false (%has-pattern-p root ".dsmr-slynk.port")
+               "~(~A~): precondition: not yet excluded" disposition)
+        (normalise-repository root :policy :repair :disposition disposition)
+        (true (%has-pattern-p root ".dsmr-slynk.port")
+              "~(~A~): the local exclude lists .dsmr-slynk.port" disposition)))))
+
+(define-test excluded-paths-the-record-lacks-are-reported
+  "With the record as the pattern source, a contributing run reports the gate
+files and the Slynk port file as excluded but absent from the record. A run of
+ours tracks the gate files, so it reports only the port file."
+  (with-exclude-record ()
+    (with-temp-git-repo (root :origin-url +third-party-origin-url+
+                              :initial-file "README.md" :initial-content "x")
+      (%foreign-fixture root)
+      (let ((report (normalise-repository root :policy :repair
+                                               :disposition :contributing)))
+        (is equal '(".dsmr-slynk.port" ".gate-baseline.md" ".mallet.lisp"
+                    "scripts/lint-lisp.sh")
+            (%not-in-record report))
+        (is eq :record (getf (report-not-in-record report) :source-kind))
+        (true (search "exclude-record/record"
+                      (namestring (getf (report-not-in-record report) :source)))
+              "the entry names the record compared against")))
+    (with-temp-git-repo (root :origin-url +ours-origin-url+
+                              :initial-file "README.md" :initial-content "x")
+      (%foreign-fixture root)
+      (let ((report (normalise-repository root :policy :repair
+                                               :disposition :ours)))
+        (is equal '(".dsmr-slynk.port") (%not-in-record report)
+            "ours tracks the gate files, so they are not reported")
+        (false (member ".mallet.lisp" (%not-in-record report) :test #'string=)
+               "the gate files are absent")))))
+
+(define-test with-no-record-the-template-is-what-is-compared
+  "With no record configured, the comparison is against the template, and the
+finding says so."
+  (with-fixture-template ()
+    (with-temp-git-repo (root :origin-url +third-party-origin-url+
+                              :initial-file "README.md" :initial-content "x")
+      (%foreign-fixture root)
+      (let* ((report (normalise-repository root :policy :repair
+                                                :disposition :contributing))
+             (finding (report-not-in-record report)))
+        (is eq :template (getf finding :source-kind))
+        (is equal (namestring *exclude-template-path*)
+            (namestring (getf finding :source))
+            "the finding names the template")
+        (true (member ".envrc" (%not-in-record report) :test #'string=)
+              ".envrc is excluded and absent from the fixture template")
+        (true (member ".dsmr-slynk.port" (%not-in-record report) :test #'string=))
+        (false (member "CLAUDE.md" (%not-in-record report) :test #'string=)
+               "a pattern the template holds is not reported")))))
 
 (define-test a-file-at-the-gate-path-that-is-not-the-gate-is-left-alone
   "FOREIGN-FILE CONTROL. An executable script of somebody else's at the gate path

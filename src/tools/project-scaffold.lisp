@@ -188,6 +188,12 @@ was recorded, reason when none was."
       (format nil "No licence text was written: ~A." (getf licence :reason))
       (format nil "Licence: ~A." (getf licence :license))))
 
+(defun %exclude-line (exclude)
+  "Return the content line saying the local exclude was not written, and why, or
+NIL when EXCLUDE, the :EXCLUDE plist of write-scaffold, reports no failure."
+  (when (eq :not-written (getf exclude :action-taken))
+    (format nil "The local exclude was not written: ~A" (getf exclude :reason))))
+
 (defmethod tool-handle ((tool project-scaffold-tool) id args)
   (let* ((session (tool-session tool))
          (root    (session-project-root session)))
@@ -249,31 +255,44 @@ Call fs-set-project-root first.")))))
                  (relative    (getf res :relative-path))
                  (files       (getf res :files))
                  (git-init-p  (getf res :git-initialised))
-                 (abs-asd     (namestring
-                               (merge-pathnames (format nil "~A.asd" name) target-dir)))
                  (registration (getf res :registration))
                  (next-steps  (vector
-                               ;; Report what registration actually reached. A
-                               ;; project on a configured source-registry tree
-                               ;; is findable from any image on this host; one
-                               ;; outside every tree was registered here alone,
-                               ;; and the caller needs the load-asd line to
-                               ;; reach any other image.
+                               ;; Where the new system can be loaded. A project
+                               ;; on a configured source-registry tree resolves
+                               ;; in a fresh process on this host; one outside
+                               ;; every tree resolves only in a process that has
+                               ;; its directory as a tree. The scaffold never
+                               ;; registers it in this image. An image that read
+                               ;; its source registry before the .asd existed
+                               ;; misses it until that registry is cleared.
                                (if (eq registration :source-registry)
                                    (format nil
-                                           "Registered with ASDF: ~S resolves on the source registry. ~
-In an image that started before this scaffold: (asdf:load-asd ~S)"
-                                           name abs-asd)
+                                           "On the ASDF source registry: a fresh process on this host finds ~S. ~
+In an image that started before this scaffold: (asdf:clear-source-registry), then load it."
+                                           name)
                                    (format nil
-                                           "Registered in this image only: ~S sits outside every configured ~
-ASDF source-registry tree. Elsewhere: (asdf:load-asd ~S)"
-                                           name abs-asd))
-                               (format nil
-                                       "To load: run load-system with {\"system\": ~S}"
-                                       name)
-                               (format nil
-                                       "To test: run run-tests with {\"system\": ~S}"
-                                       (format nil "~A/tests" name))
+                                           "Not registered: ~S sits outside every configured ~
+ASDF source-registry tree. A hermetic worker rooted at ~A, or a fresh SBCL with ~
+that directory as its source-registry tree, finds it."
+                                           name (namestring target-dir)))
+                               ;; Unregistered, load-system and run-tests in
+                               ;; this image cannot find the system, so the
+                               ;; load and test steps name where they can.
+                               (if (eq registration :source-registry)
+                                   (format nil
+                                           "To load: run load-system with {\"system\": ~S}"
+                                           name)
+                                   (format nil
+                                           "To load: load ~S in a hermetic worker rooted at ~A, ~
+or in a fresh SBCL with that directory as its source-registry tree."
+                                           name (namestring target-dir)))
+                               (if (eq registration :source-registry)
+                                   (format nil
+                                           "To test: run run-tests with {\"system\": ~S}"
+                                           (format nil "~A/tests" name))
+                                   (format nil
+                                           "To test: test ~S in that worker or fresh SBCL."
+                                           (format nil "~A/tests" name)))
                                (format nil
                                        "To edit: use lisp-edit-form with paths under ~A"
                                        (namestring target-dir)))))
@@ -294,12 +313,13 @@ ASDF source-registry tree. Elsewhere: (asdf:load-asd ~S)"
                              "next_steps" next-steps
                              "content"
                              (text-content
-                              (format nil "Scaffolded ~A at ~A (~D files)~%Path: ~A~%~A~%~A~%~A~%~A~%~{~A~%~}"
+                              (format nil "Scaffolded ~A at ~A (~D files)~%Path: ~A~%~A~%~@[~A~%~]~A~%~A~%~A~%~{~A~%~}"
                                       name relative (length files)
                                       (namestring target-dir)
                                       (if git-init-p
                                           "Initialized a git repository here."
                                           "No git repository was created here.")
+                                      (%exclude-line (getf res :exclude))
                                       (%gate-hook-line (getf res :gate-hook))
                                       (%disposition-line (getf res :disposition))
                                       (%licence-line (getf res :licence))

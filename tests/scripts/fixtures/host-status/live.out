@@ -1,0 +1,23 @@
+service state=alive pid=1117 beat-age=0 status-age=1
+memory state=ok hibernated=0 resident=4 since=1796589750 some=0.0 available=76 last-action=-
+bus default owner=host incumbent=- degraded-since=-
+bus alpha owner=host incumbent=- degraded-since=-
+bus beta owner=host incumbent=- degraded-since=-
+registration id=/home/op/ws/gamma/gamma bus=alpha state=serving session=-
+registration id=/home/op/ws/delta/delta bus=alpha state=serving session=8455
+registration id=/home/op/ws/epsilon/epsilon bus=alpha state=serving session=8146
+registration id=/home/op/ws/alpha/alpha bus=beta state=serving session=3865
+registration id=/home/op/ws/alpha/alpha bus=alpha state=serving session=3865
+registration id=/home/op/ws/zeta/zeta bus=alpha state=serving session=5481
+registration id=/home/op/ws/eta/eta bus=alpha state=serving session=6916
+registration id=/home/op/ws/theta/theta bus=alpha state=serving session=4266
+registration id=/home/op/ws/iota/iota bus=alpha state=serving session=7550
+finding kind=enrolled-unregistered bus=alpha id=/home/op/ws/kappa/kappa
+finding kind=enrolled-unregistered bus=alpha id=/home/op/ws/lambda/lambda
+finding kind=enrolled-unregistered bus=alpha id=/home/op/ws/mu/mu
+finding kind=enrolled-unregistered bus=alpha id=/home/op/ws/nu/nu
+finding kind=enrolled-unregistered bus=alpha id=/home/op/ws/xi/xi
+finding kind=enrolled-unregistered bus=alpha id=/home/op/ws/omicron/pi
+finding kind=enrolled-unregistered bus=alpha id=/home/op/ws/rho/rho
+finding kind=registered-unenrolled bus=alpha id=/home/op/ws/alpha/alpha
+finding kind=registered-unenrolled bus=beta id=/home/op/ws/alpha/alpha

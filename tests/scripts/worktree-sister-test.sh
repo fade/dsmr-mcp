@@ -108,6 +108,7 @@ fixture() {
     G=$WORK/$1
     mkdir -p "$G/bucket" "$G/scratch" "$G/logs"
     export WST_LOGS=$G/logs
+    export DSMR_FLEET_CONFIG_DIR=$G/fleet
     git init -q --bare "$G/origin.git"
     git clone -q "$G/origin.git" "$G/repo" 2>/dev/null
     printf 'sentinel\n' >"$G/bucket/STATE.md"
@@ -158,6 +159,7 @@ not_logged()   { ! logged "$@"; }
 empty_log()    { [[ ! -s $G/logs/$1 ]]; }
 same()         { [[ $1 == "$2" ]]; }
 has()          { [[ $1 == *"$2"* ]]; }
+not_has()      { [[ $1 != *"$2"* ]]; }
 field()        { awk -v k="$2:" '$1 == k { print $2; exit }' "$1"; }
 
 # Evaluate the worktree's .envrc in a clean environment holding a foreign
@@ -446,6 +448,10 @@ note "teardown"
 # written, watcher dead. Sets WT and SD.
 sister() {
     fixture "td-$1"
+    if [[ -n ${WST_CONF_TEXT:-} ]]; then
+        mkdir -p "$G/fleet"
+        printf '%s\n' "$WST_CONF_TEXT" >"$G/fleet/testbus.conf"
+    fi
     ws create --no-launch --bus testbus "$G/repo" feature/thing
     WT=$G/scratch/repo-thing
     SD=$G/bucket/sisters/repo-integration
@@ -567,12 +573,150 @@ printf 'new\n' >"$WT/scratch-note"
 refused_td "an untracked file" repo-integration
 
 sister ignoredfile
-printf '*.log\n' >>"$(git -C "$WT" rev-parse --path-format=absolute --git-path info/exclude)"
-printf 'output\n' >"$WT/build.log"
-refused_td "an ignored file" repo-integration
-try "the refusal names the ignored file" "$OUT" has "$OUT" "!! build.log"
-td --force repo-integration
-try "an ignored file under --force is removed" "rc=$RC out=$OUT" same "$RC" 0
+printf '.ci-cache/\n' >>"$(git -C "$WT" rev-parse --path-format=absolute --git-path info/exclude)"
+mkdir -p "$WT/.ci-cache"
+printf 'fasl\n' >"$WT/.ci-cache/x.fasl"
+td -n repo-integration
+try "a dry run with an ignored cache exits 0" "rc=$RC out=$OUT" same "$RC" 0
+try "a dry run prints the ignored-files note" "$OUT" has "$OUT" "note: git worktree remove deletes these ignored files: .ci-cache/x.fasl"
+try "a dry run with an ignored cache removes nothing" "$OUT" kept
+td repo-integration
+try "a worktree holding only an ignored cache is removed without --force" "rc=$RC out=$OUT" same "$RC" 0
+try "the removal prints the ignored-files note naming the cache file" "$OUT" \
+    has "$OUT" "note: git worktree remove deletes these ignored files: .ci-cache/x.fasl"
+try "the worktree is gone" "$OUT" gone
+
+sister manyignored
+printf '*.fasl\n' >>"$(git -C "$WT" rev-parse --path-format=absolute --git-path info/exclude)"
+for i in 1 2 3 4 5 6 7; do printf 'x\n' >"$WT/cache-$i.fasl"; done
+td repo-integration
+try "seven ignored fasls are removed without --force" "rc=$RC out=$OUT" same "$RC" 0
+try "the note lists five and counts the rest" "$OUT" has "$OUT" "(and 2 more)"
+
+# Ignored files that are not regenerable caches are archived with her records
+# before the worktree goes; no --force is needed. The patterns stand for the
+# excludes file (a handoff file, .claude/) and the common info/exclude (a
+# research directory) that every worktree shares.
+plant_precious() {
+    local excl
+    excl=$(git -C "$WT" rev-parse --path-format=absolute --git-path info/exclude)
+    printf 'CONTEXT-HANDOFF.md\n.claude/\ndocs/research/\n.ci-cache/\n' >>"$excl"
+    printf 'handoff\n' >"$WT/CONTEXT-HANDOFF.md"
+    mkdir -p "$WT/.claude" "$WT/docs/research" "$WT/.ci-cache"
+    printf '{}\n' >"$WT/.claude/settings.local.json"
+    printf 'notes\n' >"$WT/docs/research/notes.txt"
+    printf 'fasl\n' >"$WT/.ci-cache/x.fasl"
+    chmod 640 "$WT/CONTEXT-HANDOFF.md"
+    chmod 600 "$WT/.claude/settings.local.json"
+    chmod 644 "$WT/docs/research/notes.txt"
+}
+mode_of() { stat -c %a "$1"; }
+
+sister precious
+plant_precious
+td -n repo-integration
+try "a dry run with archivable ignored files exits 0" "rc=$RC out=$OUT" same "$RC" 0
+try "the dry run names the archive and the count" "$OUT" has "$OUT" "would archive 3 ignored file(s)"
+try "the dry run removes nothing" "$OUT" kept
+try "the dry run copies nothing" "" test ! -e "$SD/ignored-files"
+td repo-integration
+try "ignored files that are not caches no longer need --force" "rc=$RC out=$OUT" same "$RC" 0
+try "the worktree is gone" "$OUT" gone
+A=$(archives)
+try "the handoff file is archived" "" same "$(cat "$A/ignored-files/CONTEXT-HANDOFF.md" 2>&1)" handoff
+try "the settings file is archived at its relative path" "" same "$(cat "$A/ignored-files/.claude/settings.local.json" 2>&1)" '{}'
+try "the research file is archived at its relative path" "" same "$(cat "$A/ignored-files/docs/research/notes.txt" 2>&1)" notes
+try "the handoff file keeps its mode" "" same "$(mode_of "$A/ignored-files/CONTEXT-HANDOFF.md")" 640
+try "the settings file keeps its mode" "" same "$(mode_of "$A/ignored-files/.claude/settings.local.json")" 600
+try "the research file keeps its mode" "" same "$(mode_of "$A/ignored-files/docs/research/notes.txt")" 644
+try "the archived directories are mode 700" "" \
+    same "$(mode_of "$A/ignored-files/.claude") $(mode_of "$A/ignored-files/docs") $(mode_of "$A/ignored-files/docs/research")" "700 700 700"
+try "the cache is not archived" "" test ! -e "$A/ignored-files/.ci-cache"
+try "the removal notes the archive path and the count" "$OUT" has "$OUT" "archived 3 ignored file(s) in $A/ignored-files"
+try "nothing is said about deleting them" "$OUT" not_has "$OUT" "deletes these ignored files: CONTEXT"
+
+sister sixprecious
+EXCL=$(git -C "$WT" rev-parse --path-format=absolute --git-path info/exclude)
+printf 'keep-*\n' >>"$EXCL"
+for i in 1 2 3 4 5 6 7; do printf 'x\n' >"$WT/keep-$i"; done
+td repo-integration
+try "seven ignored files that are not caches are archived" "rc=$RC out=$OUT" same "$RC" 0
+A=$(archives)
+try "all seven are in the archive" "" same "$(find "$A/ignored-files" -type f | wc -l)" 7
+
+# An ignored nested repository (a clone, or an agent worktree left under
+# .claude/worktrees) is one directory entry in git's list. It is archived
+# recursively with its links kept as links, with no --force, and the dry run
+# agrees with the removal.
+sister nestedrepo
+EXCL=$(git -C "$WT" rev-parse --path-format=absolute --git-path info/exclude)
+printf '.claude/\n' >>"$EXCL"
+mkdir -p "$WT/.claude/worktrees"
+printf '{}\n' >"$WT/.claude/settings.local.json"
+git init -q "$WT/.claude/worktrees/agent-1"
+printf 'inner\n' >"$WT/.claude/worktrees/agent-1/work.txt"
+git -C "$WT/.claude/worktrees/agent-1" add work.txt
+git -C "$WT/.claude/worktrees/agent-1" commit -qm inner
+mkdir -p "$WT/.claude/worktrees/agent-1/.ci-cache/test-core" "$WT/.claude/worktrees/agent-1/src" "$WT/.claude/worktrees/agent-1/sub/.fasls"
+printf 'core\n' >"$WT/.claude/worktrees/agent-1/.ci-cache/test-core/x.core"
+printf 'fasl\n' >"$WT/.claude/worktrees/agent-1/src/x.fasl"
+printf 'fasl\n' >"$WT/.claude/worktrees/agent-1/sub/.fasls/y"
+mkdir -p "$WORK/outside-target"
+printf 'outside\n' >"$WORK/outside-target/secret.txt"
+ln -s "$WORK/outside-target" "$WT/.claude/worktrees/agent-1/link-to-outside"
+td -n repo-integration
+try "a dry run with an ignored nested repository exits 0" "rc=$RC out=$OUT" same "$RC" 0
+try "the dry run counts the settings file and the nested repository" "$OUT" has "$OUT" "would archive 2 ignored file(s)"
+dry_size=$(grep -o 'about [0-9]* bytes' <<<"$OUT" | head -n 1)
+try "the dry run reports the archived size" "$OUT" test -n "$dry_size"
+td repo-integration
+try "an ignored nested repository does not block the removal" "rc=$RC out=$OUT" same "$RC" 0
+try "the worktree is gone" "$OUT" gone
+A=$(archives)
+try "the nested repository's file is archived" "" same "$(cat "$A/ignored-files/.claude/worktrees/agent-1/work.txt" 2>&1)" inner
+try "the nested repository's git directory is archived" "" test -d "$A/ignored-files/.claude/worktrees/agent-1/.git"
+try "a link in it stays a link" "" test -L "$A/ignored-files/.claude/worktrees/agent-1/link-to-outside"
+try "the link still names the outside directory" "" same "$(readlink "$A/ignored-files/.claude/worktrees/agent-1/link-to-outside")" "$WORK/outside-target"
+try "the outside target is untouched" "" same "$(cat "$WORK/outside-target/secret.txt")" outside
+try "the removal notes the count" "$OUT" has "$OUT" "archived 2 ignored file(s) in $A/ignored-files"
+try "the removal reports the size the dry run did" "dry: $dry_size" has "$OUT" "$dry_size"
+try "a cache inside the nested repository is not archived" "" test ! -e "$A/ignored-files/.claude/worktrees/agent-1/.ci-cache"
+try "a compiled file inside it is not archived" "" test ! -e "$A/ignored-files/.claude/worktrees/agent-1/src/x.fasl"
+try "a .fasls directory inside it is not archived" "" test ! -e "$A/ignored-files/.claude/worktrees/agent-1/sub/.fasls"
+try "the rest of the directory under the same names is archived" "" test -d "$A/ignored-files/.claude/worktrees/agent-1/sub"
+
+# A failed copy refuses and removes nothing.
+sister precious-unwritable
+plant_precious
+chmod a-w "$SD"
+td repo-integration
+chmod u+w "$SD"
+try "an unwritable archive is refused" "rc=$RC out=$OUT" same "$RC" 1
+try "the refusal says the copy failed" "$OUT" has "$OUT" "nothing was removed"
+try "the unwritable archive leaves the worktree and registration" "$OUT" kept
+try "the handoff file is still there" "" test -s "$WT/CONTEXT-HANDOFF.md"
+try "the settings file is still there" "" test -s "$WT/.claude/settings.local.json"
+try "the research file is still there" "" test -s "$WT/docs/research/notes.txt"
+try "the cache is still there" "" test -s "$WT/.ci-cache/x.fasl"
+try "no archive was made" "$(archives)" same "$(archives | wc -l)" 0
+try "the branch registration is intact" "" test -s "$SD/WORKTREE"
+
+# A dirty tracked file still refuses without --force, and copies nothing.
+sister dirty-with-precious
+plant_precious
+printf 'changed\n' >>"$WT/README"
+refused_td "a modified tracked file beside ignored files" repo-integration
+try "no ignored file was copied" "" test ! -e "$SD/ignored-files"
+
+# Control: an ignored cache beside an untracked file still refuses.
+sister ignoredanduntracked
+printf '.ci-cache/\n' >>"$(git -C "$WT" rev-parse --path-format=absolute --git-path info/exclude)"
+mkdir -p "$WT/.ci-cache"
+printf 'fasl\n' >"$WT/.ci-cache/x.fasl"
+printf 'new\n' >"$WT/scratch-note"
+refused_td "an ignored cache beside an untracked file" repo-integration
+try "the untracked file is named in the refusal" "$OUT" has "$OUT" "scratch-note"
+try "the untracked file is still there" "" test -s "$WT/scratch-note"
 
 sister hiddenuntracked
 git -C "$WT" config status.showUntrackedFiles no
@@ -615,13 +759,128 @@ rm "$SD/LEFT"
 printf 'changed\n' >>"$WT/README"
 refused_td "no LEFT and a dirty tree together" repo-integration
 try "one run reports the missing LEFT" "$OUT" has "$OUT" "has not left"
-try "one run reports the dirty tree" "$OUT" has "$OUT" "uncommitted, untracked or ignored files"
+try "one run reports the dirty tree" "$OUT" has "$OUT" "uncommitted or untracked files"
 
 sister inside
 OUT=$(cd "$WT" && DSMR_BUS_WATCH=$STUBS/dsmr-bus-watch bash "$SCRIPT" teardown --repo "$G/repo" repo-integration 2>&1)
 RC=$?
 try "teardown from inside the worktree is refused" "rc=$RC out=$OUT" same "$RC" 1
 try "teardown from inside the worktree deletes nothing" "$OUT" kept
+
+# ---------------------------------------------------------------------------
+note "fleet config line"
+
+# Prose comment, a disabled member, a directive and a member line: all must
+# survive the edits byte for byte.
+CONF_TEXT=$'# Fixture fleet.\n# Disabled: none\nstagger 1-2\n/fixture/other-member\n#parked-member'
+conf_sum() { sha256sum "$1" 2>/dev/null | cut -c1-64; }
+
+WST_CONF_TEXT=$CONF_TEXT sister withconf
+CONF=$G/fleet/testbus.conf
+try "create adds the worktree path as the last line" "$(cat "$CONF")" \
+    same "$(cat "$CONF")" "$CONF_TEXT"$'\n'"$WT"
+try "the registration records the fleet" "$(cat "$SD/WORKTREE")" same "$(field "$SD/WORKTREE" fleet)" testbus
+ws create --no-launch --bus testbus "$G/repo" feature/thing
+try "a second create of the same name is refused" "rc=$RC out=$OUT" same "$RC" 1
+try "the refused create leaves the config alone" "$(cat "$CONF")" \
+    same "$(cat "$CONF")" "$CONF_TEXT"$'\n'"$WT"
+before=$(conf_sum "$CONF")
+td -n repo-integration
+try "a teardown dry run exits 0" "rc=$RC out=$OUT" same "$RC" 0
+try "a teardown dry run says it would remove the line" "$OUT" has "$OUT" "would remove the member line for $WT"
+try "a teardown dry run leaves the config alone" "" same "$(conf_sum "$CONF")" "$before"
+td repo-integration
+try "teardown exits 0" "rc=$RC out=$OUT" same "$RC" 0
+try "teardown reports the removed line" "$OUT" has "$OUT" "config    $CONF (member line removed)"
+try "teardown leaves every other line and comment byte-identical" "$(cat "$CONF")" \
+    same "$(cat "$CONF")" "$CONF_TEXT"
+
+WST_CONF_TEXT=$CONF_TEXT sister gonealready
+CONF=$G/fleet/testbus.conf
+printf '%s\n' "$CONF_TEXT" >"$CONF"
+td repo-integration
+try "teardown of a config without her line succeeds" "rc=$RC out=$OUT" same "$RC" 0
+try "teardown says the config held no line" "$OUT" has "$OUT" "held no line for $WT"
+try "that config is unchanged" "$(cat "$CONF")" same "$(cat "$CONF")" "$CONF_TEXT"
+
+sister noconf
+try "create without a config creates no config file" "$(ls -A "$G" 2>&1)" test ! -e "$G/fleet"
+td repo-integration
+try "teardown without a config succeeds" "rc=$RC out=$OUT" same "$RC" 0
+try "teardown without a config says nothing was removed" "$OUT" has "$OUT" "nothing to remove"
+try "teardown without a config creates none" "" test ! -e "$G/fleet"
+
+fixture nonote
+ws create --no-launch --bus testbus "$G/repo" feature/thing
+try "create without a config says she is in no launch list" "rc=$RC out=$OUT" \
+    has "$OUT" "she is not in any launch list"
+try "create without a config exits 0" "rc=$RC" same "$RC" 0
+
+# The fleet is a registration field; one made before the field existed names
+# the bus.
+WST_CONF_TEXT=$CONF_TEXT sister oldreg
+grep -v '^fleet:' "$SD/WORKTREE" >"$SD/WORKTREE.new"
+mv -f "$SD/WORKTREE.new" "$SD/WORKTREE"
+td repo-integration
+try "teardown of a registration without a fleet field uses the bus" "rc=$RC out=$OUT" \
+    same "$(cat "$G/fleet/testbus.conf")" "$CONF_TEXT"
+try "teardown of such a registration exits 0" "rc=$RC out=$OUT" same "$RC" 0
+
+fixture otherfleet
+mkdir -p "$G/fleet"
+printf '%s\n' "$CONF_TEXT" >"$G/fleet/testbus.conf"
+printf '%s\n' "$CONF_TEXT" >"$G/fleet/chief.conf"
+ws create --no-launch --bus testbus --fleet chief "$G/repo" feature/thing
+WT=$G/scratch/repo-thing
+try "--fleet names the config that gains the line" "rc=$RC out=$OUT" \
+    same "$(cat "$G/fleet/chief.conf")" "$CONF_TEXT"$'\n'"$WT"
+try "the bus's own config is not touched under --fleet" "" same "$(cat "$G/fleet/testbus.conf")" "$CONF_TEXT"
+try "the registration records the chosen fleet" "" same "$(field "$G/bucket/sisters/repo-integration/WORKTREE" fleet)" chief
+
+fixture dryconf
+mkdir -p "$G/fleet"
+printf '%s\n' "$CONF_TEXT" >"$G/fleet/testbus.conf"
+before=$(conf_sum "$G/fleet/testbus.conf")
+ws create -n --bus testbus "$G/repo" feature/thing
+try "a create dry run exits 0" "rc=$RC out=$OUT" same "$RC" 0
+try "a create dry run says it would add the line" "$OUT" has "$OUT" "would add: $G/scratch/repo-thing as a member line"
+try "a create dry run leaves the config alone" "" same "$(conf_sum "$G/fleet/testbus.conf")" "$before"
+ws create --no-launch --bus 'bad bus' --fleet testbus "$G/repo" feature/thing
+try "a bad bus is still refused" "rc=$RC out=$OUT" same "$RC" 1
+ws create --no-launch --bus testbus --fleet 'a/b' "$G/repo" feature/thing
+try "a fleet name with a slash is refused" "rc=$RC out=$OUT" same "$RC" 1
+try "the refused fleet name leaves the config alone" "" same "$(conf_sum "$G/fleet/testbus.conf")" "$before"
+
+# ---------------------------------------------------------------------------
+note "planning bucket library and install"
+
+# The expected path is fixed text: sha256 of /srv/Fixture_Dir/Some.Repo begins
+# a9e80b8d (printf %s of the path | sha256sum), the name lowercases and
+# replaces the dot.
+got=$(bash -c 'source "$1"; hook_planning_dir /srv/Fixture_Dir/Some.Repo' _ "$REPO_ROOT/scripts/planning-bucket.sh" 2>&1)
+try "the library computes the bucket path for a fixed root" "got=$got" \
+    same "$got" "$XDG_CACHE_HOME/opencode/projects/some-repo_a9e80b8d/planning"
+try "the helper defines no bucket function of its own" "" \
+    test "$(grep -c '^hook_planning_dir()' "$SCRIPT")" -eq 0
+
+# The install target writes only under a scratch directory, and the installed
+# helper finds both libraries through ../lib/dsmr-mcp.
+INST=$WORK/inst
+make -s -C "$REPO_ROOT" install-worktree-sister PREFIX="$INST" BINDIR="$INST/bin" LIBDIR="$INST/lib/dsmr-mcp" >"$WORK/install.out" 2>&1
+try "install-worktree-sister exits 0" "$(cat "$WORK/install.out")" test -x "$INST/bin/worktree-sister.sh"
+for lib in fleet-config.sh planning-bucket.sh; do
+    try "install places $lib under LIBDIR" "$(cat "$WORK/install.out")" test -f "$INST/lib/dsmr-mcp/$lib"
+done
+try "install leaves no temporary file behind" "$(ls -A "$INST/bin" "$INST/lib/dsmr-mcp")" \
+    test -z "$(find "$INST" -name '.*.tmp')"
+got=$(bash "$INST/bin/worktree-sister.sh" --help 2>&1 | head -1)
+try "the installed helper runs and finds its libraries" "got=$got" has "$got" "worktree-sister.sh - give a branch"
+chk=$(make -s -C "$REPO_ROOT" check-worktree-sister BINDIR="$INST/bin" LIBDIR="$INST/lib/dsmr-mcp" 2>&1)
+try "check-worktree-sister reports three matches" "$chk" same "$(grep -c '^match:' <<<"$chk")" 3
+mkdir -p "$WORK/lonely/bin"
+cp "$REPO_ROOT/scripts/worktree-sister.sh" "$WORK/lonely/bin/"
+got=$(bash "$WORK/lonely/bin/worktree-sister.sh" --help 2>&1; echo "rc=$?")
+try "a helper with no libraries stops naming both places" "$got" has "$got" "fleet-config.sh not found at $WORK/lonely/bin/fleet-config.sh or $WORK/lonely/bin/../lib/dsmr-mcp/fleet-config.sh"
 
 # ---------------------------------------------------------------------------
 note "skills: the worker's state directory line finds the registration"

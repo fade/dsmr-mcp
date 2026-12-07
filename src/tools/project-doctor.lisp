@@ -58,6 +58,9 @@
                 #:report-exclude
                 #:report-debt-baseline
                 #:report-remote-added
+                #:report-envrc
+                #:report-gitignore-leak
+                #:report-not-in-record
                 #:report-dry-run
                 #:head-moved-error
                 #:write-outside-root-error
@@ -81,7 +84,9 @@
                 #:policy-not-applicable-error
                 #:policy-not-applicable-deviation)
   (:import-from #:dsmr-mcp/src/project-shape
-                #:shape-item-key)
+                #:shape-item-key
+                #:shape-item-path
+                #:shape-item-match)
   (:import-from #:dsmr-mcp/src/git
                 #:not-a-repository-error
                 #:not-a-repository-path
@@ -138,7 +143,24 @@ ours is, with our agent and lint files tracked, except that it keeps the \
 licence it came with and no licence text is written. Under every disposition \
 the gate appends every finding it shows to \
 lisp-gate/findings.tsv under the git common directory, classed functional or style \
-from the linter's rule category.")
+from the linter's rule category. A contributing repository gets no frozen lint \
+baseline under any policy; in ours and forked, a repair measures the lint sites \
+present and records them in .gate-baseline.md. A repair also gives the recorded .envrc every \
+managed declaration it lacks (bus identity, bus selector, direct addressing, the \
+Slynk pair) without changing a line already there, keeping the file's \
+permission bits, and names them in envrc. Whenever a run writes a .envrc, by \
+recording the disposition, creating the file, or adding declarations, envrc \
+carries next_step, the direnv allow command the changed file needs before \
+direnv loads it again. \
+Every run reports a tracked .gitignore that lists local tooling patterns, with \
+the lines to strip, in gitignore_leak, and never edits it; and reports in \
+not_in_record each pattern the local exclude carries that the pattern source of \
+record lacks. A comment between two pattern lines of the exclude record ends \
+its section, so the entries after it are not exported; not_in_record lists \
+each such comment in dropped, with its line, text, and entry count, and the \
+text names it too. The text content names each changed, recorded-as-debt, accepted \
+and unresolved item with its path, and each unresolved one with its reason and \
+the outcomes it admits.")
    (dsmr-mcp/src/tools/base::input-schema
     :allocation :class
     :initform '(:object
@@ -277,6 +299,52 @@ without reading the repository."
                 "action_taken" (or (%name-string (getf remote :action-taken))
                                    'null))))
 
+(defun %envrc-hash (envrc)
+  "Return the wire hash for the managed .envrc step ENVRC, or NIL.
+Carries path, added (variable names), action_taken, reason when the file was
+not written, and next_step when the run wrote any .envrc."
+  (and envrc
+       (let ((hash (make-ht "path"         (or (%path-string (getf envrc :path))
+                                               'null)
+                            "added"        (coerce (getf envrc :added)
+                                                   'simple-vector)
+                            "action_taken" (or (%name-string
+                                                (getf envrc :action-taken))
+                                               'null))))
+         (when (getf envrc :reason)
+           (setf (gethash "reason" hash) (getf envrc :reason)))
+         (when (getf envrc :next-step)
+           (setf (gethash "next_step" hash) (getf envrc :next-step)))
+         hash)))
+
+(defun %gitignore-leak-hash (leak)
+  "Return the wire hash for the tracked .gitignore finding LEAK, or NIL.
+Carries path, lines (objects with line and text), and whole_file."
+  (and leak
+       (make-ht "path"       (or (%path-string (getf leak :path)) 'null)
+                "lines"      (map 'simple-vector
+                                  (lambda (entry)
+                                    (make-ht "line" (getf entry :line)
+                                             "text" (getf entry :text)))
+                                  (getf leak :lines))
+                "whole_file" (and (getf leak :whole-file) t))))
+
+(defun %not-in-record-hash (finding)
+  "Return the wire hash for the pattern-source comparison FINDING, or NIL.
+Carries source, source_kind (record or template), patterns, and dropped
+(objects with line, text, and count)."
+  (and finding
+       (make-ht "source"      (or (%path-string (getf finding :source)) 'null)
+                "source_kind" (or (%name-string (getf finding :source-kind))
+                                  'null)
+                "patterns"    (coerce (getf finding :patterns) 'simple-vector)
+                "dropped"     (map 'simple-vector
+                                   (lambda (block)
+                                     (make-ht "line"  (getf block :line)
+                                              "text"  (getf block :text)
+                                              "count" (getf block :count)))
+                                   (getf finding :dropped)))))
+
 (defun %source-string (source)
   "Return the wire form of a disposition SOURCE: \"argument\" or the file's path."
   (if (eq source :argument) "argument" (%path-string source)))
@@ -290,11 +358,53 @@ without reading the repository."
                 "action_taken" (or (%name-string (getf recorded :action-taken))
                                    'null))))
 
+(defun %entry-location (entry hash)
+  "Return the path a text line names for ENTRY: the path its wire HASH carries,
+else the catalogue path of the item its deviation is about, else NIL."
+  (or (gethash "path" hash)
+      (let* ((deviation (getf entry :deviation))
+             (item (and deviation (deviation-item deviation))))
+        (and item (or (shape-item-path item) (shape-item-match item))))))
+
+(defun %entry-line (label entry)
+  "Return the text line for ENTRY under LABEL: the item, its path, the action
+taken, the reason, and the outcomes it admits, each when present.
+
+Read from the hash %ENTRY-HASH returns, so the text and the JSON name the same
+item. An entry naming no item is the local exclude."
+  (let* ((hash (%entry-hash entry))
+         (item (gethash "item" hash))
+         (outcomes (gethash "available_outcomes" hash)))
+    (format nil "~A: ~A~@[ ~A~]~@[ (~A)~]~@[: ~A~]~@[; outcomes: ~{~A~^, ~}~]"
+            label
+            (if (stringp item) item "local-exclude")
+            (%entry-location entry hash)
+            (gethash "action_taken" hash)
+            (gethash "reason" hash)
+            (and outcomes (coerce outcomes 'list)))))
+
+(defun %dropped-lines (finding)
+  "Return one text line per block the record's section ends cut off, from the
+pattern-source comparison FINDING."
+  (mapcar (lambda (block)
+            (format nil "Not exported: ~D entr~:@P after line ~D of ~A (~A), a comment between two pattern lines, which ends the section above it; check whether those entries belong in that section."
+                    (getf block :count)
+                    (getf block :line)
+                    (%path-string (getf finding :source))
+                    (getf block :text)))
+          (getf finding :dropped)))
+
 (defun %summary-text (report policy)
-  "Return the prose summary of REPORT under POLICY."
+  "Return the prose summary of REPORT under POLICY.
+
+The counts line comes first, then one line per changed, recorded-as-debt,
+accepted and unresolved entry, in that order. Already-correct items are counted
+only. After the warnings come one line per block the exclude record's section
+ends cut off (%DROPPED-LINES), then the step a written .envrc needs before
+direnv loads it again."
   (format nil "project-doctor over ~A: disposition ~A (~A), assessed as ~A.~%~
 ~D changed, ~D already correct, ~D recorded as debt, ~D accepted, ~D unresolved.~
-~{~%Warning: ~A~}~@[~%~A~]~@[~%~A~]"
+~{~%~A~}~{~%Warning: ~A~}~{~%~A~}~@[~%~A~]~@[~%~A~]~@[~%~A~]"
           (%path-string (report-root report))
           (%name-string (report-disposition report))
           (%source-string (report-disposition-source report))
@@ -304,11 +414,20 @@ without reading the repository."
           (length (report-recorded-debt report))
           (length (report-accepted report))
           (length (report-unresolved report))
+          (loop for (label entries)
+                  in (list (list "changed" (report-changed report))
+                           (list "recorded as debt" (report-recorded-debt report))
+                           (list "accepted" (report-accepted report))
+                           (list "unresolved" (report-unresolved report)))
+                nconc (mapcar (lambda (entry) (%entry-line label entry))
+                              entries))
           (report-warnings report)
+          (%dropped-lines (report-not-in-record report))
+          (getf (report-envrc report) :next-step)
           (when (report-dry-run report)
             "This was a dry run. Nothing was written.")
           (unless policy
-            "No policy was supplied, so nothing was written and every finding \
+            "No policy was supplied, so nothing was written and every finding
 carries the outcomes it admits. Call again with policy set to act on them.")))
 
 (defun %success-result (id report policy)
@@ -337,6 +456,14 @@ carries the outcomes it admits. Call again with policy set to act on them.")))
                                          'null)
                    "remote_added"    (or (%remote-hash
                                           (report-remote-added report))
+                                         'null)
+                   "envrc"           (or (%envrc-hash (report-envrc report))
+                                         'null)
+                   "gitignore_leak"  (or (%gitignore-leak-hash
+                                          (report-gitignore-leak report))
+                                         'null)
+                   "not_in_record"   (or (%not-in-record-hash
+                                          (report-not-in-record report))
                                          'null)
                    "dry_run"         (and (report-dry-run report) t)
                    "server_release"  (guard-report)

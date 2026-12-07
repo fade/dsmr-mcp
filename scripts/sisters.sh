@@ -10,19 +10,19 @@
 #   sisters.sh <leader>          start that fleet
 #   sisters.sh <leader> <any>    show what that would do, and do nothing
 #   sisters.sh -h | --help       print usage
-#   sisters.sh                   list the fleets named here, and do nothing
+#   sisters.sh                   list the configured fleets, and do nothing
 #
 # Any argument after the leader means show-me. That is deliberate: this is the
 # safety hatch, so it should never depend on spelling a particular flag
 # correctly.
 #
-# Each fleet's members come from the per-fleet config file named in usage. The
-# fleet-level settings (directory, scanning, stagger, exclusions) stay in this
-# file.
+# Each fleet's members and settings (directory, scanning, exclusions, stagger)
+# come from its config file, LEADER.conf. scripts/fleet-config.sh holds the
+# grammar, shared with the fleet membership scripts.
 #
 # The leader is required, never defaulted: picking a fleet by habit is the
-# mistake a required leader rules out. A bare run lists the fleets and starts
-# nothing.
+# mistake a required leader rules out. A bare run lists the configured fleets
+# and starts nothing.
 
 set -euo pipefail
 
@@ -38,78 +38,90 @@ LAUNCHER=${DSMR_START_SISTERS:-~/SourceCode/lisp/dsmr-mcp/scripts/start-sisters.
 # can block the only entry point must be one you can get past.
 PREFLIGHT=${DSMR_PREFLIGHT:-~/SourceCode/lisp/dsmr-mcp/scripts/preflight.sh}
 
-# Where each fleet's members are read from: one LEADER.conf per fleet.
+# Where each fleet's config is read from: one LEADER.conf per fleet.
 WORKSPACE=${LISP_WORKSPACE:-$HOME/SourceCode/lisp}
 WORKSPACE=${WORKSPACE%/}
 FLEET_CONFIG_DIR=${DSMR_FLEET_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/dsmr-mcp/fleet}
+
+# list_fleets: print the fleets that have a config file, one per line.
+list_fleets() {
+    local f found=0
+    for f in "$FLEET_CONFIG_DIR"/*.conf; do
+        [[ -f $f ]] || continue
+        f=${f##*/}
+        printf '  %s\n' "${f%.conf}"
+        found=1
+    done
+    ((found)) || printf '  none yet\n'
+}
 
 usage() {
     cat <<USAGE_EOF
 sisters.sh: name the fleet to start, by its leader.
 
-  sisters.sh valis           the peer fleet, in $WORKSPACE/DeepSkyV2
-  sisters.sh dsmr-mcp        the tooling fleet, in $WORKSPACE
+  sisters.sh LEADER          start the fleet that LEADER.conf describes
+  sisters.sh LEADER show     show what a run would do, and start nothing
   sisters.sh -h | --help     this text
 
-Add any second argument to see what a run would do without starting anything:
+Any second argument means show. Fleets configured in $FLEET_CONFIG_DIR:
+$(list_fleets)
 
-  sisters.sh valis show
+LEADER.conf holds one setting or one repository per line. A line of one field
+is a member: a name under $WORKSPACE, an absolute path, or a ~/ path. A line of
+two fields is a setting:
 
-Each fleet's members are read from $FLEET_CONFIG_DIR/LEADER.conf, one
-repository per line: a name under $WORKSPACE, an absolute path, or a ~/ path.
-A # starts a comment, so a leading # leaves a repository out. The valis fleet
-also starts every repository in its directory except meta-bridge.
+  dir PATH          the fleet directory (default $WORKSPACE)
+  scan yes|no       also start every repository in dir (default no; needs dir)
+  exclude NAME      leave NAME out of the scan (one line per name)
+  stagger MIN-MAX   seconds between session starts
+  bus TAG           the fleet's bus, for the membership scripts
+  map PATH          the fleet's map file, for the membership scripts
+
+A # starts a comment. A line "# member NAME" is a disabled member: it is left
+out of the start, and stays a member of record. An older line holding only
+#NAME is read the same way.
 USAGE_EOF
 }
 
 leader=${1-}
 
-# Each fleet names its own directory and its own launcher arguments. The
-# stagger is spelled out per fleet rather than left to the launcher's default:
-# the gap between sessions is what keeps a bring-up from arriving as a burst,
-# and a default can be changed by someone editing the launcher for another
-# reason; written here it changes only when these lines change.
-MEMBERS=()
 case $leader in
     -h|--help)
         usage
         exit 0
         ;;
-    valis)
-        # DeepSkyV2 is a curated directory: everything in it is a member, so
-        # scanning it is safe. The config file lists the members outside it.
-        FLEET_DIR=$WORKSPACE/DeepSkyV2
-        args=(--exclude meta-bridge --stagger 3-10)
-        SCAN_MEMBERS=1
-        EXCLUDE_MEMBER=meta-bridge
-        ;;
-    dsmr-mcp)
-        # --no-scan is required, not a tuning choice. This fleet's repositories
-        # sit in the workspace alongside a dozen that are not members:
-        # dependency forks and retired checkouts carry .git and .planning too,
-        # so a scan proposes all of them and labels every one a worker.
-        # Membership is declared in the fleet's config file, never found by
-        # scanning.
-        FLEET_DIR=$WORKSPACE
-        args=(--no-scan --stagger 3-10)
-        SCAN_MEMBERS=0
-        EXCLUDE_MEMBER=
-        ;;
     '')
-        usage >&2
-        exit 1
-        ;;
-    *)
-        printf 'sisters.sh: no fleet named %s\n\n' "$leader" >&2
         usage >&2
         exit 1
         ;;
 esac
 
+if [[ ! $leader =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    printf 'sisters.sh: not a fleet name: %s\n\n' "$leader" >&2
+    usage >&2
+    exit 1
+fi
+
 [[ $WORKSPACE == /* ]] || {
     printf 'sisters.sh: LISP_WORKSPACE must be an absolute path: %s\n' "$WORKSPACE" >&2
     exit 1
 }
+
+# The config grammar sits beside this script in a checkout and under
+# ../lib/dsmr-mcp once installed.
+self=$(readlink -f -- "${BASH_SOURCE[0]}")
+selfdir=${self%/*}
+fc_lib=
+for cand in "$selfdir/fleet-config.sh" "$selfdir/../lib/dsmr-mcp/fleet-config.sh"; do
+    if [[ -r $cand ]]; then fc_lib=$cand; break; fi
+done
+if [[ -z $fc_lib ]]; then
+    printf 'sisters.sh: fleet-config.sh not found at %s or %s\n' "$selfdir/fleet-config.sh" "$selfdir/../lib/dsmr-mcp/fleet-config.sh" >&2
+    printf 'Run make install-sisters to deploy it with this script.\n' >&2
+    exit 1
+fi
+# shellcheck source=scripts/fleet-config.sh
+source "$fc_lib"
 
 # A directory the launcher accepts as a sister: .git, and .planning or a
 # symlink at its name (a broken planning link still counts).
@@ -121,7 +133,7 @@ is_sister_dir() {
 # before the log directory, the host check, or the launcher.
 FLEET_CONFIG=$FLEET_CONFIG_DIR/$leader.conf
 if [[ ! -f $FLEET_CONFIG || ! -r $FLEET_CONFIG ]]; then
-    printf 'sisters.sh: no member list for fleet %s: %s is missing or unreadable\n' "$leader" "$FLEET_CONFIG" >&2
+    printf 'sisters.sh: no config for fleet %s: %s is missing or unreadable\n' "$leader" "$FLEET_CONFIG" >&2
     printf 'Run make install-sisters to create it from the shipped example; sisters.sh --help shows the format.\n' >&2
     exit 1
 fi
@@ -131,55 +143,55 @@ config_fail() {
     exit 1
 }
 
-# A scanning fleet's members are whatever sits in its curated directory. They
-# join the host-check list as absolute directories, so a scanned name is never
-# resolved against the caller's working directory. The scan runs before the
-# config is read so an entry can be checked against it.
+# shellcheck disable=SC2034  # read by fc_read
+FC_PROG=sisters.sh
+fc_read "$FLEET_CONFIG" "$WORKSPACE" || exit 1
+
+FLEET_DIR=$FC_DIR
+SCAN_MEMBERS=$FC_SCAN
+declare -A excluded=()
+for x in "${FC_EXCLUDES[@]}"; do excluded[$x]=1; done
+
+# Launcher arguments from the fleet's settings. Without a stagger line the
+# launcher's own default applies.
+args=()
+((SCAN_MEMBERS)) || args+=(--no-scan)
+if ((${#FC_EXCLUDES[@]} > 0)); then
+    args+=(--exclude "$(IFS=,; printf '%s' "${FC_EXCLUDES[*]}")")
+fi
+[[ -z $FC_STAGGER ]] || args+=(--stagger "$FC_STAGGER")
+
+# A scanning fleet's members are whatever sits in its directory, less the
+# excluded names. They join the host-check list as absolute directories, so a
+# scanned name is never resolved against the caller's working directory. The
+# scan runs before the members are checked so an entry can be checked against it.
 SCANNED_PATHS=()
 declare -A scanned_name=()
 if ((SCAN_MEMBERS)) && [[ -d $FLEET_DIR ]]; then
     for d in "$FLEET_DIR"/*/; do
         d=${d%/}
-        [[ ${d##*/} == "$EXCLUDE_MEMBER" ]] && continue
+        [[ -z ${excluded[${d##*/}]-} ]] || continue
         is_sister_dir "$d" || continue
         SCANNED_PATHS+=("$d")
         scanned_name[${d##*/}]=1
     done
 fi
 
+MEMBERS=()
 CONFIG_PATHS=()
 CONFIG_NAMES=()
 declare -A seen_line=()
-lineno=0
-while IFS= read -r line || [[ -n $line ]]; do
-    lineno=$((lineno + 1))
-    line=${line%$'\r'}
-    line=${line%%#*}
-    read -ra fields <<<"$line"
-    ((${#fields[@]} > 0)) || continue
-    if ((${#fields[@]} > 1)); then
-        trimmed=${line#"${line%%[![:space:]]*}"}
-        trimmed=${trimmed%"${trimmed##*[![:space:]]}"}
-        config_fail "$lineno" "more than one field: $trimmed"
-    fi
-    entry=${fields[0]}
-    while [[ $entry == */ && $entry != / ]]; do entry=${entry%/}; done
-    if [[ $entry == /* ]]; then
-        resolved=$entry
-    elif [[ $entry == \~/* ]]; then
-        resolved=$HOME/${entry:2}
-    elif [[ $entry != */* && $entry != \~* && $entry != . && $entry != .. ]]; then
-        resolved=$WORKSPACE/$entry
-    else
-        config_fail "$lineno" "$entry: not a name, an absolute path, or a ~/ path"
-    fi
+for i in "${!FC_ENTRIES[@]}"; do
+    entry=${FC_ENTRIES[i]}
+    lineno=${FC_ENTRY_LINES[i]}
+    resolved=$(fc_resolve_entry "$entry" "$WORKSPACE") || config_fail "$lineno" "$resolved"
     [[ -d $resolved ]] || config_fail "$lineno" "$entry: no such directory: $resolved"
     resolved=$(cd -- "$resolved" && pwd)
     [[ $resolved != *,* ]] || config_fail "$lineno" "$entry: contains a comma"
     name=${resolved##*/}
     [[ -n $name ]] || config_fail "$lineno" "$entry: resolves to $resolved, which names no sister"
     is_sister_dir "$resolved" || config_fail "$lineno" "$entry: not a sister: $resolved lacks .git or .planning"
-    if [[ -n $EXCLUDE_MEMBER && $name == "$EXCLUDE_MEMBER" ]]; then
+    if [[ -n ${excluded[$name]-} ]]; then
         config_fail "$lineno" "$entry: $name is excluded from fleet $leader"
     fi
     [[ -z ${scanned_name[$name]-} ]] || config_fail "$lineno" "$entry: same sister as the scan of $FLEET_DIR ($name)"
@@ -189,7 +201,7 @@ while IFS= read -r line || [[ -n $line ]]; do
     seen_line[$name]=$lineno
     CONFIG_PATHS+=("$resolved")
     CONFIG_NAMES+=("$name")
-done <"$FLEET_CONFIG"
+done
 
 if ((SCAN_MEMBERS == 0 && ${#CONFIG_PATHS[@]} == 0)); then
     printf 'sisters.sh: %s names no repositories, and fleet %s does not scan its directory\n' "$FLEET_CONFIG" "$leader" >&2
@@ -199,6 +211,17 @@ fi
 if [[ -z ${seen_line[$leader]-} && -z ${scanned_name[$leader]-} ]]; then
     printf 'sisters.sh: %s does not name the leader %s, and the scan of %s does not find it\n' "$FLEET_CONFIG" "$leader" "$FLEET_DIR" >&2
     printf 'Add %s to the file; a fleet without its leader reads as quiet, not unheard.\n' "$leader" >&2
+    # A config written before the settings moved into it holds members only,
+    # and its fleet would start without its directory or its scan.
+    if ((FC_DIRECTIVE_COUNT == 0)); then
+        example=${LAUNCHER%/*}/../config/fleet/$leader.conf.example
+        if [[ -f $example ]]; then
+            example=$(cd -- "${example%/*}" && pwd)/$leader.conf.example
+        else
+            example="config/fleet/$leader.conf.example in the dsmr-mcp checkout"
+        fi
+        printf '%s holds no setting: if the leader lives in the fleet directory, the dir directive naming it is missing. Copy the settings from %s.\n' "$FLEET_CONFIG" "$example" >&2
+    fi
     exit 1
 fi
 
@@ -251,7 +274,11 @@ for i in "${!CONFIG_PATHS[@]}"; do
     printf '  %-24s %s\n' "${CONFIG_NAMES[i]}" "${CONFIG_PATHS[i]}"
 done
 if ((SCAN_MEMBERS)); then
-    printf 'sisters.sh: and every repository in %s\n' "$FLEET_DIR"
+    if ((${#FC_EXCLUDES[@]} > 0)); then
+        printf 'sisters.sh: and every repository in %s except %s\n' "$FLEET_DIR" "${FC_EXCLUDES[*]}"
+    else
+        printf 'sisters.sh: and every repository in %s\n' "$FLEET_DIR"
+    fi
     for d in "${SCANNED_PATHS[@]}"; do
         printf '  %-24s %s\n' "${d##*/}" "$d"
     done

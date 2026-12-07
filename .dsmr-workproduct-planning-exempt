@@ -1,0 +1,7 @@
+# Paths exempt from the planning-directory path check of scripts/githooks/dsmr-workproduct-lint.sh.
+# The exclude feature writes the planning directory name as an ignore pattern, so its source,
+# tests and fixtures spell that pattern as data.
+# Format: one git glob pathspec per line, relative to the repository root; # starts a comment.
+# The attribution, strict and style checks still run on these paths.
+src/project-exclude.lisp
+tests/exclude/

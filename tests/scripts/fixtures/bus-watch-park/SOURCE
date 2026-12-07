@@ -1,0 +1,76 @@
+dsmr-bus-watch answers across a park cycle, recorded 2026-12-06T22:52Z on host
+kernel 7.3.7-2-cachyos by capture.sh in this directory:
+
+  tests/scripts/fixtures/bus-watch-park/capture.sh tests/scripts/fixtures/bus-watch-park
+
+Binary: ~/.local/bin/dsmr-bus-watch, resolving to the release built from commit
+e370a4b686c3ff13204e0ed669d964e1b22e1448 (binary mtime 1796575042). The binary
+has no --version flag, and an unknown flag starts a watch, so the release path
+and mtime identify it.
+
+Identity: every call ran with every DSMR_ variable unset, XDG_STATE_HOME set to
+a fresh mktemp directory, and the probe identity
+
+  --agent capture-probe --namespace <SCRATCH>/probe-repo/ --bus capture-probe
+
+<SCRATCH> is that mktemp directory. With the host service's files under the
+scratch state home, the service reads as not installed, so --detach starts a
+detached watcher of its own. No live agent was parked, reaped, or watched. The
+script's exit trap reaps the probe watcher and confirms its pid is gone; it was.
+
+Each file is the byte-exact stdout of one command, in this order (<P> is the
+probe identity above). Pids and ages are from that run.
+
+park-no-watcher.out
+  dsmr-bus-watch --park --all-buses <P>
+  Run before any watcher existed for the probe (a sister who is not running).
+  Exit 0. It printed `none bus=*`, a form --help does not document for --park,
+  and wrote no park marker: the next check carries no ` parked=1`.
+
+check-live-dead-parked.out
+  dsmr-bus-watch --check-live <P>
+  Run straight after park-no-watcher. Exit 1. A dead answer with no
+  ` parked=1`, because the park above found no watcher to mark.
+
+  dsmr-bus-watch --unpark --all-buses <P>
+  Output not kept; run so no mark carries into the next step.
+
+  dsmr-bus-watch --detach <P>
+  Output not kept (it names the scratch log path). Exit 0, `detached pid=...`.
+
+check-live-live.out
+  dsmr-bus-watch --check-live <P>
+  Run once the first heartbeat was fresh. Exit 0.
+
+park.out
+  dsmr-bus-watch --park --all-buses <P>
+  Exit 0.
+
+check-live-parked.out
+  dsmr-bus-watch --check-live <P>
+  Exit 0. The live line ends with ` parked=1`.
+
+unpark.out
+  dsmr-bus-watch --unpark --all-buses <P>
+  Exit 0.
+
+reap.out
+  dsmr-bus-watch --reap --all-buses <P>
+  Exit 0. The probe's own detached watcher, so the signal is term.
+
+reap-none.out
+  dsmr-bus-watch --reap --all-buses <P>
+  Run again with nothing left to reap. Exit 0. With --all-buses the answer
+  names no bus: it reads `none bus=*`, not the `none bus=<name>` that --help
+  gives for a reap of the resolved bus.
+
+Not captured:
+  ` deaf=<epoch>` on a --check-live line. Raising the deafness alarm needs a
+  wake line left unheard longer than the alarm threshold (600 s by default),
+  nothing in the fleet membership scripts parses the field, and they check only
+  for ` parked=1`.
+  A park after a reap. No flow produces it: removing a sister parks it and
+  never reaps, and retiring a sister reaps after its leave step and never parks
+  afterwards.
+  Any answer from a host where the service watches the identity (where --reap
+  prints `signal=deregister`); the scratch state home has no service.

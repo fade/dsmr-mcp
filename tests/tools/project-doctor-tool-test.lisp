@@ -486,6 +486,288 @@ exclude is the one thing a run writes that git status cannot see."
         (false (%apparatus-present-p root)
                "a dry run writes no apparatus")))))
 
+(define-test the-reply-names-the-envrc-variables-added
+  "The envrc field carries the .envrc path, the names of the variables added, and
+the action taken. A repeat run adds nothing and the field is null."
+  (with-fixture-template
+    (with-temp-git-repo (root :origin-url +ours-origin-url+
+                              :initial-file "seed" :initial-content "seed")
+      (%prepare root)
+      (write-fixture-file root ".envrc" (format nil "export FOO=1~%"))
+      (let* ((reply (%call root (%args "disposition" "ours" "policy" "repair")))
+             (entry (gethash "envrc" reply)))
+        (false (gethash "isError" reply) "the run completes")
+        (true (hash-table-p entry) "the reply carries an envrc object")
+        (when (hash-table-p entry)
+          (true (search ".envrc" (or (gethash "path" entry) ""))
+                "it names the file")
+          (is equal "updated" (gethash "action_taken" entry))
+          (true (vectorp (gethash "added" entry)) "added is an array")
+          (true (find "SLYNK_PORT" (gethash "added" entry) :test #'equal)
+                "SLYNK_PORT is among the names added")
+          (false (find "FOO" (gethash "added" entry) :test #'equal)
+                 "the operator's own variable is not")
+          (true (search "direnv allow" (or (gethash "next_step" entry) ""))
+                "next_step names direnv allow")
+          (true (search "direnv allow" (%reply-text reply))
+                "and so does the text content")))
+      (let ((again (%call root (%args "policy" "repair"))))
+        (is eq 'null (gethash "envrc" again)
+            "a run that adds nothing reports null")))))
+
+(define-test the-reply-carries-the-gitignore-edit
+  "The gitignore_leak field carries the path, each leaking line as an object
+with line and text, and whole_file; it is null when nothing leaks."
+  (with-fixture-template
+    (with-temp-git-repo (root :origin-url +ours-origin-url+
+                              :initial-file "seed" :initial-content "seed")
+      (%prepare root)
+      (let ((clean (%call root (%args "disposition" "ours"))))
+        (false (gethash "isError" clean) "the assessment completes")
+        (is eq 'null (gethash "gitignore_leak" clean)
+            "with no tracked .gitignore the field is null"))
+      (fixture-commit-file root ".gitignore" (format nil "*.fasl~%.claude/~%"))
+      (let* ((reply (%call root (%args "disposition" "ours")))
+             (leak (gethash "gitignore_leak" reply)))
+        (true (hash-table-p leak) "the reply carries a gitignore_leak object")
+        (when (hash-table-p leak)
+          (true (search ".gitignore" (or (gethash "path" leak) ""))
+                "it names the file")
+          (is eq nil (gethash "whole_file" leak) "*.fasl would remain")
+          (let ((lines (gethash "lines" leak)))
+            (true (vectorp lines) "lines is an array")
+            (is = 1 (length lines))
+            (when (and (vectorp lines) (= 1 (length lines)))
+              (is = 2 (gethash "line" (aref lines 0)))
+              (is equal ".claude/" (gethash "text" (aref lines 0))))))))))
+
+(define-test the-reply-names-the-paths-the-pattern-source-lacks
+  "The not_in_record field carries the pattern source, its kind, and the
+excluded patterns the source lacks."
+  (with-fixture-template
+    (with-temp-git-repo (root :origin-url +third-party-origin-url+
+                              :initial-file "seed" :initial-content "seed")
+      (%prepare root)
+      (let* ((reply (%call root (%args "disposition" "contributing"
+                                       "policy" "repair")))
+             (finding (gethash "not_in_record" reply)))
+        (true (hash-table-p finding) "the reply carries a not_in_record object")
+        (when (hash-table-p finding)
+          (is equal "template" (gethash "source_kind" finding))
+          (true (stringp (gethash "source" finding)) "it names the source")
+          (true (vectorp (gethash "patterns" finding)) "patterns is an array")
+          (true (find ".dsmr-slynk.port" (gethash "patterns" finding)
+                      :test #'equal)
+                "the Slynk port file is among them")
+          (false (find "CLAUDE.md" (gethash "patterns" finding) :test #'equal)
+                 "a pattern the template holds is not"))))))
+
+(defun call-with-planted-record (text thunk)
+  "Call THUNK with a record file holding TEXT as the exclude pattern source,
+configured with the four section prefixes of the exclude-record fixture.
+Restores both variables and removes the file afterwards."
+  (let* ((dir (%make-temp-directory))
+         (path (merge-pathnames "record" dir))
+         (saved (list (uiop:getenv "DSMR_EXCLUDE_RECORD")
+                      (uiop:getenv "DSMR_EXCLUDE_RECORD_SECTIONS"))))
+    (unwind-protect
+         (progn
+           (with-open-file (out path :direction :output :if-exists :supersede
+                                     :if-does-not-exist :create
+                                     :external-format :utf-8)
+             (write-string text out))
+           (setf (uiop:getenv "DSMR_EXCLUDE_RECORD") (namestring path)
+                 (uiop:getenv "DSMR_EXCLUDE_RECORD_SECTIONS")
+                 "AI/planning tooling artifacts|AI-tooling (dsmr-mcp / agent prompts)|opencode-ai-artifacts|claude-code-runtime")
+           (funcall thunk path))
+      (setf (uiop:getenv "DSMR_EXCLUDE_RECORD") (or (first saved) "")
+            (uiop:getenv "DSMR_EXCLUDE_RECORD_SECTIONS") (or (second saved) ""))
+      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+
+(define-test a-block-the-record-drops-is-named-and-never-excluded
+  "An unconfigured header written directly under a configured section's last
+entry, with no blank line: its entry never reaches the local exclude, and the
+reply names the comment's line and how many entries were dropped, in
+not_in_record and in the text."
+  (let* ((fixture (uiop:read-file-string
+                   (asdf:system-relative-pathname
+                    "dsmr-mcp" "tests/exclude/fixtures/exclude-record/record")
+                   :external-format :utf-8))
+         (anchor (format nil "**/.claude/assistant-daemon-state.json~%"))
+         (at (+ (search anchor fixture) (length anchor)))
+         (text (concatenate 'string (subseq fixture 0 at)
+                            (format nil "# proving-ground lab state~%docs/research/~%")
+                            (subseq fixture at))))
+    (call-with-planted-record
+     text
+     (lambda (record)
+       (with-temp-git-repo (root :origin-url +third-party-origin-url+
+                                 :initial-file "seed" :initial-content "seed")
+         (%prepare root)
+         (let* ((reply (%call root (%args "disposition" "contributing"
+                                          "policy" "repair")))
+                (finding (gethash "not_in_record" reply))
+                (dropped (and (hash-table-p finding)
+                              (gethash "dropped" finding)))
+                (line (%line-starting "Not exported:" (%text-lines reply))))
+           (false (search "docs/research/" (%exclude-text root))
+                  "the dropped entry is not in the local exclude")
+           (true (search "**/.claude/assistant-daemon-state.json"
+                         (%exclude-text root))
+                 "control: the configured section above it is")
+           (true (and (vectorp dropped) (= 1 (length dropped)))
+                 "not_in_record carries one dropped block: ~S" dropped)
+           (when (and (vectorp dropped) (= 1 (length dropped)))
+             (let ((entry (aref dropped 0)))
+               (is = 35 (gethash "line" entry))
+               (is equal "# proving-ground lab state" (gethash "text" entry))
+               (is = 1 (gethash "count" entry))))
+           (true line "the text names the drop")
+           (when line
+             (true (search "line 35" line) "~S" line)
+             (true (search "1 entry" line) "~S" line)
+             (true (search "# proving-ground lab state" line) "~S" line)
+             (true (search (namestring record) line) "~S" line))))))))
+
+;;; ---------------------------------------------------------------------------
+;;; The text reply names each item
+;;; ---------------------------------------------------------------------------
+
+(defun %reply-text (reply)
+  "Return the text of REPLY's first content object, or the empty string."
+  (let ((content (gethash "content" reply)))
+    (if (and (vectorp content) (plusp (length content)))
+        (or (gethash "text" (aref content 0)) "")
+        "")))
+
+(defun %text-lines (reply)
+  "Return the lines of REPLY's text as a list of strings."
+  (uiop:split-string (%reply-text reply) :separator '(#\Newline)))
+
+(defun %line-starting (prefix lines)
+  "Return the first of LINES that begins with PREFIX, or NIL."
+  (find-if (lambda (line) (uiop:string-prefix-p prefix line)) lines))
+
+(defun %lines-starting (prefix lines)
+  "Return how many of LINES begin with PREFIX."
+  (count-if (lambda (line) (uiop:string-prefix-p prefix line)) lines))
+
+(defun %text-item (entry)
+  "Return the name the text gives the wire ENTRY's item: its item string, or
+local-exclude for the entry that names no catalogue item."
+  (let ((item (gethash "item" entry)))
+    (if (stringp item) item "local-exclude")))
+
+(defun %plant-foreign-gate (root)
+  "Put an executable script that is not the gate at ROOT's gate path.
+A repair leaves it in place and reports it unresolved. Returns its pathname."
+  (let ((gate (gate-hook-path root)))
+    (ensure-directories-exist gate)
+    (with-open-file (out gate :direction :output :if-exists :supersede
+                              :if-does-not-exist :create)
+      (format out "#!/bin/sh~%echo mine~%"))
+    (uiop:run-program (list "chmod" "+x" (namestring gate)))
+    gate))
+
+(define-test the-reply-names-each-changed-item
+  "After the counts line the text carries one line per changed entry, naming the
+item and the path its JSON entry carries, and one line per unresolved entry
+carrying its reason. The linter configuration is checked by name in both, so
+the text and the JSON are seen to agree for one item."
+  (with-fixture-template
+    (with-temp-git-repo (root :origin-url +third-party-origin-url+
+                              :initial-file "seed" :initial-content "seed")
+      (%prepare root)
+      (%plant-foreign-gate root)
+      (let* ((reply (%call root (%args "policy" "repair"
+                                       "disposition" "contributing")))
+             (changed (gethash "changed" reply))
+             (unresolved (gethash "unresolved" reply))
+             (lines (%text-lines reply)))
+        (false (gethash "isError" reply) "the repair completes")
+        (true (>= (length changed) 2) "the repair changed at least two items")
+        (true (plusp (length unresolved)) "and left at least one unresolved")
+        (is = (length changed) (%lines-starting "changed: " lines)
+            "one text line per changed entry")
+        (loop for entry across changed
+              for item = (gethash "item" entry)
+              for path = (gethash "path" entry)
+              when (stringp item)
+                do (true (%line-starting
+                          (format nil "changed: ~A~@[ ~A~]" item path) lines)
+                         "the text names the changed item ~A at ~A" item path))
+        (let ((mallet (find "mallet-config" changed
+                            :key (lambda (entry) (gethash "item" entry))
+                            :test #'equal)))
+          (true mallet "the JSON reports the linter configuration as changed")
+          (when mallet
+            (true (%line-starting (format nil "changed: mallet-config ~A"
+                                          (gethash "path" mallet))
+                                  lines)
+                  "and the text names it at the same path")))
+        (is = (length unresolved) (%lines-starting "unresolved: " lines)
+            "one text line per unresolved entry")
+        (loop for entry across unresolved
+              for item = (%text-item entry)
+              for line = (%line-starting (format nil "unresolved: ~A" item)
+                                         lines)
+              do (true line "the text names the unresolved item ~A" item)
+                 (when (and line (gethash "reason" entry))
+                   (true (search (gethash "reason" entry) line)
+                         "with its reason: ~S" line)))))))
+
+(define-test the-reply-names-each-unresolved-item-with-its-outcomes
+  "An assessment leaves every finding unresolved, and the text carries one line
+per finding: the item, its reason, and the outcomes it admits in lower case, as
+the JSON entry lists them."
+  (with-fixture-template
+    (with-temp-git-repo (root :origin-url +third-party-origin-url+
+                              :initial-file "seed" :initial-content "seed")
+      (%prepare root)
+      (let* ((reply (%call root (%args "disposition" "contributing")))
+             (unresolved (gethash "unresolved" reply))
+             (lines (%text-lines reply)))
+        (false (gethash "isError" reply) "the assessment completes")
+        (true (plusp (length unresolved)) "the assessment found something")
+        (is = (length unresolved) (%lines-starting "unresolved: " lines)
+            "one text line per unresolved entry")
+        (loop for entry across unresolved
+              for item = (%text-item entry)
+              for outcomes = (coerce (gethash "available_outcomes" entry) 'list)
+              for line = (%line-starting (format nil "unresolved: ~A" item)
+                                         lines)
+              do (true outcomes "the JSON entry for ~A lists its outcomes" item)
+                 (true line "the text names the unresolved item ~A" item)
+                 (when line
+                   (let ((named (format nil "outcomes: ~{~A~^, ~}" outcomes)))
+                     (true (search (gethash "reason" entry) line)
+                           "with its reason: ~S" line)
+                     (true (search named line) "and its outcomes: ~S" line)
+                     (is equal (string-downcase named) named
+                         "in lower case"))))))))
+
+(define-test already-correct-items-stay-a-count
+  "An item already correct is counted on the counts line and never named on a
+line of its own."
+  (with-fixture-template
+    (with-temp-git-repo (root :origin-url +third-party-origin-url+
+                              :initial-file "seed" :initial-content "seed")
+      (%prepare root)
+      (write-fixture-file root "AGENTS.md" "# already in place")
+      (let* ((reply (%call root (%args "policy" "repair"
+                                       "disposition" "contributing")))
+             (correct (gethash "already_correct" reply))
+             (text (%reply-text reply)))
+        (false (gethash "isError" reply) "the repair completes")
+        (true (find "agents-doc" correct :test #'equal)
+              "the file in place is reported already correct")
+        (true (search (format nil "~D already correct" (length correct)) text)
+              "and counted on the counts line")
+        (is = 0 (%lines-starting "already correct" (%text-lines reply))
+            "with no line of its own")
+        (false (search "agents-doc" text)
+               "and its name appears nowhere in the text")))))
+
 (define-test the-result-carries-the-server-release-report
   "A run reports server_release, the release guard's report, with release_root,
 sealed, launcher, ties, residuals and status.

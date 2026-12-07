@@ -1,0 +1,42 @@
+record
+  A fleet leader repository's .git/info/exclude, copied on the development host
+  on 2026-12-06 (UTC).
+
+  Lines 1-35 are the file's first 35 lines, byte for byte: the two plain comment
+  lines and the bare "#" line that open the file, then the four process-metadata
+  sections with every pattern under them, and the blank line that follows the
+  last of them. The four section header lines are verbatim, including the
+  U+2014 characters in two of them, because the reader is tested against the
+  real header grammar:
+
+    # AI/planning tooling artifacts <U+2014> kept out of the repo locally, never tracked.
+    # AI-tooling (dsmr-mcp / agent prompts) <U+2014> local only, never published
+    # opencode-ai-artifacts
+    # claude-code-runtime
+
+  The "# opencode-ai-artifacts" section is empty in the original as well: it is
+  a bare marker line.
+
+  Substitution: everything after line 35 in the original is that repository's
+  own project-local ignore set, a header followed by entries naming site paths.
+  It was replaced by three neutral lines:
+
+    # project-local state, never tracked
+    /neutral-build/
+    neutral-notes/
+
+  They keep the shape that matters to the tests: a non-configured header right
+  after the last configured section, followed by entries that must never be
+  copied.
+
+template, compare
+  Written for the report tests, not captured: short exclude-format files that
+  each hold a different part of the record's configured pattern set, so the
+  report has missing lines for both.
+
+report.out
+  The output of exclude-record-main for this record, its four configured
+  sections, template as the template and compare as the only comparison file,
+  with the fixture directory replaced by the literal FIXTURES/. It is this
+  program's own output, pinned so a shell test can print it from an sbcl stub.
+  Every missing line in it is checked against the files by the Lisp test.

@@ -635,6 +635,14 @@ Options:
                        --deaf-seconds), the epoch being when the unheard mail
                        was written (`deaf=unknown` when the marker cannot be
                        read).
+                       A live line ends with ` verbs=absent` when no running
+                       MCP server has written its hello for this identity:
+                       the watcher is listening, and the session behind it has
+                       no bus verbs to publish with. A server keeps one hello
+                       per process under the state home, whichever bus it
+                       started on, so the field reads the same on every bus;
+                       a server that has exited, or is a zombie, does not
+                       count. The exit status is unchanged.
   --live-window-seconds N
                        how fresh a heartbeat must be to count as live under
                        --check-live (default 5). A live watch refreshes every
@@ -1142,7 +1150,7 @@ detached watcher, its pid file.
                                    reads the wrong cursor."
                                   cwd)
                            cwd))))
-               (envelope:agent-id namespace :name name))))))))
+               (heartbeat:watch-self-id namespace name))))))))
 
 (defun %cursor-path (self-id cursors-dir)
   "Where SELF-ID's durable cursor lives under CURSORS-DIR. The filename is the
@@ -1261,7 +1269,8 @@ detached watcher, its pid file.
                   filter on this agent's own publishes."))
         (%last-seq wal-path))))
 
-(defun %liveness-line (status age pid bus &optional readers parked deaf-since)
+(defun %liveness-line (status age pid bus
+                       &optional readers parked deaf-since verbs-absent)
   "The one status line --check-live prints for STATUS, as a string with no
    trailing newline. Pure: it prints nothing and exits nothing, so the answer
    can be read directly rather than inferred from a process.
@@ -1288,6 +1297,11 @@ detached watcher, its pid file.
    unreadable marker is still shown, since leaving the field out would read as
    an agent that can hear.
 
+   VERBS-ABSENT, when true, appends ` verbs=absent` after all of these: no
+   running MCP server for this identity has written its hello, so
+   the session behind the watcher cannot publish. It says nothing about whether
+   the agent's tool list is loaded; the session checks that for itself.
+
    The `unknown` answer deliberately has no case here. It is printed when no
    identity resolves, and a bus name printed beside an unresolved identity would
    read as a probe that found something."
@@ -1300,7 +1314,9 @@ detached watcher, its pid file.
                     (format out " parked=1"))
                   (when deaf-since
                     (format out " deaf=~A"
-                            (if (eq deaf-since :unknown) "unknown" deaf-since))))))
+                            (if (eq deaf-since :unknown) "unknown" deaf-since)))
+                  (when verbs-absent
+                    (format out " verbs=absent")))))
     (concatenate
      'string
      (ecase status
@@ -1308,6 +1324,37 @@ detached watcher, its pid file.
        (:stale (format nil "stale pid=~A age_s=~A bus=~A" (or pid "?") age label))
        (:dead  (format nil "dead bus=~A" label)))
      suffix)))
+
+(defun %check-live-answer (self-id beat-path window-seconds &optional bus)
+  "The line --check-live prints for SELF-ID on BUS and the status it exits
+   with, as two values: the line (see %LIVENESS-LINE) and 0 for a live beat, 1
+   for a stale or absent one. Prints nothing and exits nothing. SELF-ID must be
+   non-NIL.
+
+   For a live beat it also reads the server hellos for SELF-ID, and the line
+   carries ` verbs=absent` when none names a running process (see
+   HEARTBEAT:LIVE-SERVER-HELLO-P). The per-bus hello beside BEAT-PATH counts
+   too."
+  (multiple-value-bind (status age pid)
+      (heartbeat:beat-liveness beat-path window-seconds)
+    (let* ((stem (%resolve-detach-stem bus self-id))
+           (watcher (%live-detached-pid (%detach-file stem "pid")))
+           (readers (%log-readers (%detach-file stem "log")
+                                  (remove-if-not #'integerp
+                                                 (list pid watcher))))
+           (verbs-absent
+             (and (eq status :live)
+                  (not (heartbeat:live-server-hello-p
+                        self-id
+                        :legacy-dir (uiop:pathname-directory-pathname
+                                     beat-path))))))
+      (values (%liveness-line status age pid bus readers
+                              (probe-file (%detach-file stem "parked"))
+                              (let ((deaf (%detach-file stem "deaf")))
+                                (and (probe-file deaf)
+                                     (heartbeat:marker-since deaf)))
+                              verbs-absent)
+              (if (eq status :live) 0 1)))))
 
 (defun %check-live (self-id beat-path window-seconds &optional bus)
   "Report the liveness of the watch for SELF-ID on BUS from its heartbeat, then
@@ -1337,7 +1384,9 @@ detached watcher, its pid file.
 
    After it come `parked=1` when the agent is parked and `deaf=<epoch>` when its
    watcher has raised the deafness alarm, read from the marker files beside the
-   pid file, so a leader sees both without a process list."
+   pid file, so a leader sees both without a process list. Last, for a live
+   beat, comes `verbs=absent` when no running MCP server has written its hello
+   for this identity (see %CHECK-LIVE-ANSWER)."
   (if (null self-id)
       (progn
         (%warn "--check-live needs a resolved identity (pass --agent or ~
@@ -1346,21 +1395,11 @@ detached watcher, its pid file.
         (format *standard-output* "unknown~%")
         (force-output *standard-output*)
         (uiop:quit 2))
-      (multiple-value-bind (status age pid)
-          (heartbeat:beat-liveness beat-path window-seconds)
-        (let* ((stem (%resolve-detach-stem bus self-id))
-               (watcher (%live-detached-pid (%detach-file stem "pid")))
-               (readers (%log-readers (%detach-file stem "log")
-                                      (remove-if-not #'integerp
-                                                     (list pid watcher)))))
-          (format *standard-output* "~A~%"
-                  (%liveness-line status age pid bus readers
-                                  (probe-file (%detach-file stem "parked"))
-                                  (let ((deaf (%detach-file stem "deaf")))
-                                    (and (probe-file deaf)
-                                         (%marker-since deaf))))))
+      (multiple-value-bind (line exit-status)
+          (%check-live-answer self-id beat-path window-seconds bus)
+        (format *standard-output* "~A~%" line)
         (force-output *standard-output*)
-        (uiop:quit (if (eq status :live) 0 1)))))
+        (uiop:quit exit-status))))
 
 (defun %status-token (value)
   "VALUE as one field of a --host-status line: `-` for none, a keyword's name in
@@ -1725,13 +1764,12 @@ detached watcher, its pid file.
   (hostfiles:detach-stem bus self-id))
 
 (defun %legacy-detach-stem (bus self-id)
-  "The stem earlier builds gave the detached watcher of SELF-ID on BUS: the bus
-   and the agent name alone, with no trace of the namespace. Watchers those
-   builds started are still running under it, and are found by it until they
-   are next restarted (see %RESOLVE-DETACH-STEM)."
-  (format nil "~A--~A"
-          (%field-token (or bus "default"))
-          (%field-token (%agent-name (%normalise-agent-id self-id)))))
+  "The name-only stem of the detached watcher of SELF-ID on BUS: the bus and the
+   agent name alone, with no trace of the namespace (see %RESOLVE-DETACH-STEM).
+
+   The derivation lives in the shared heartbeat leaf, so the watcher and the MCP
+   core look for a running watcher under the same files."
+  (heartbeat:legacy-detach-stem bus self-id))
 
 (defun %detach-file (stem type)
   "The file STEM.TYPE in the detach directory, built from a native namestring so
@@ -1752,27 +1790,15 @@ detached watcher, its pid file.
 
    Never call this from the process that holds the lock. POSIX drops a process's
    record locks on a file when it closes ANY descriptor for that file, and this
-   opens and closes one."
-  (let ((fd (ignore-errors (sb-posix:open (uiop:native-namestring path)
-                                          sb-posix:o-rdonly))))
-    (when fd
-      (unwind-protect
-           (ignore-errors
-            (let ((lock (%whole-file-lock sb-posix:f-wrlck)))
-              (sb-posix:fcntl fd sb-posix:f-getlk lock)
-              (unless (= (sb-posix:flock-type lock) sb-posix:f-unlck)
-                (sb-posix:flock-pid lock))))
-        (ignore-errors (sb-posix:close fd))))))
+   opens and closes one. The test lives in the shared heartbeat leaf."
+  (heartbeat:lock-holder path))
 
 (defun %pid-file-contents (path)
   "The pid and the full bus id recorded in the pid file at PATH, as two values,
    either of them NIL when absent. A file holding a bare pid, as a watcher
-   launched by hand from a shell writes, yields that pid and no id."
-  (let ((lines (ignore-errors (uiop:read-file-lines path))))
-    (values (and (first lines)
-                 (ignore-errors (parse-integer (first lines) :junk-allowed t)))
-            (let ((id (second lines)))
-              (and id (plusp (length id)) id)))))
+   launched by hand from a shell writes, yields that pid and no id. The reader
+   lives in the shared heartbeat leaf."
+  (heartbeat:pid-file-contents path))
 
 (defun %proc-file (pid name)
   "The text of /proc/PID/NAME, or NIL where there is no such file."
@@ -1781,26 +1807,18 @@ detached watcher, its pid file.
 
 (defun %pid-alive-p (pid)
   "True when a process PID exists and is not a zombie. A process owned by another
-   user still counts: it exists, and it is not ours to reuse the slot of."
-  (and (handler-case (progn (sb-posix:kill pid 0) t)
-         (sb-posix:syscall-error (e)
-           (/= (sb-posix:syscall-errno e) sb-posix:esrch)))
-       (let ((stat (%proc-file pid "stat")))
-         ;; The state letter follows the parenthesised command name.
-         (not (and stat
-                   (let ((close (position #\) stat :from-end t)))
-                     (and close
-                          (< (+ close 2) (length stat))
-                          (char= (char stat (+ close 2)) #\Z))))))))
+   user still counts: it exists, and it is not ours to reuse the slot of.
+
+   The test lives in the shared heartbeat leaf, so the watcher and the MCP core
+   count the same processes as running."
+  (heartbeat:pid-alive-p pid))
 
 (defun %looks-like-watcher-p (pid)
   "True when PID's command line names this binary, or when there is no /proc to
    ask. Only consulted for a pid file nobody holds a lock on, where the recorded
-   pid may since have been handed to some unrelated process."
-  (if (probe-file "/proc/self/")
-      (let ((cmdline (%proc-file pid "cmdline")))
-        (and cmdline (search "dsmr-bus-watch" cmdline) t))
-      t))
+   pid may since have been handed to some unrelated process. The test lives in
+   the shared heartbeat leaf."
+  (heartbeat:looks-like-watcher-p pid))
 
 (defun %live-detached-pid (pid-path)
   "The pid of the detached watcher behind PID-PATH, or NIL when none is running.
@@ -1808,40 +1826,30 @@ detached watcher, its pid file.
    The lock holder answers first. A pid file with no lock on it still counts when
    its pid is alive and is plainly a watcher, which is how a watcher loop started
    by hand from a shell shows up; leaving that one out would let --detach start a
-   second watcher beside it."
-  (or (%lock-holder pid-path)
-      (let ((pid (%pid-file-contents pid-path)))
-        (and pid (%pid-alive-p pid) (%looks-like-watcher-p pid) pid))))
+   second watcher beside it. The test lives in the shared heartbeat leaf."
+  (heartbeat:live-detached-pid pid-path))
 
 (defun %recorded-id-matches-p (pid-path self-id)
   "True when the pid file at PID-PATH records the same agent as SELF-ID, once
-   both are normalised. A file with no recorded id matches nothing."
-  (let ((recorded (nth-value 1 (%pid-file-contents pid-path))))
-    (and recorded self-id
-         (string= (%normalise-agent-id recorded) (%normalise-agent-id self-id)))))
+   both are normalized. A file with no recorded id matches nothing. The test
+   lives in the shared heartbeat leaf."
+  (heartbeat:recorded-id-matches-p pid-path self-id))
 
 (defun %resolve-detach-stem (bus self-id)
   "The stem to look for SELF-ID's detached watcher on BUS under.
 
-   That is the current stem (%DETACH-STEM) unless a watcher started by an
-   earlier build is still running under the older name-only stem and records
-   this same identity in its pid file. Then it is that older stem, so the
-   running watcher is adopted: --detach does not start a second one beside it,
-   and --check-live, --wake and --reap act on the files it is actually writing.
-   A same-named watcher from another namespace records another identity and is
-   never adopted.
+   That is the current stem (%DETACH-STEM) unless a watcher is still running
+   under the name-only stem and records this same identity in its pid file.
+   Then it is that stem, so the running watcher is adopted: --detach does not
+   start a second one beside it, and --check-live, --wake and --reap act on the
+   files it is actually writing. A same-named watcher from another namespace
+   records another identity and is never adopted.
 
    Only callers looking for an existing watcher use this. A new watcher always
    claims the current stem, and never calls this, since asking who holds a lock
-   from the holder drops the lock (see %LOCK-HOLDER)."
-  (let ((current (%detach-stem bus self-id))
-        (legacy (%legacy-detach-stem bus self-id)))
-    (cond ((%live-detached-pid (%detach-file current "pid")) current)
-          ((let ((legacy-pid (%detach-file legacy "pid")))
-             (and (%live-detached-pid legacy-pid)
-                  (%recorded-id-matches-p legacy-pid self-id)))
-           legacy)
-          (t current))))
+   from the holder drops the lock (see %LOCK-HOLDER). The rule lives in the
+   shared heartbeat leaf, so bus-inspect reads the same files."
+  (heartbeat:resolve-detach-stem bus self-id))
 
 (defvar *pid-file-stream* nil
   "The open stream on the pid file this detached watcher has claimed. Held for the
@@ -2801,17 +2809,6 @@ detached watcher, its pid file.
                             (make-deaf-watch :self-id self-id :bus bus :stem stem
                                              :threshold deaf-seconds)))))
 
-(defun %marker-since (path)
-  "The Unix time recorded as `since=` in the marker file at PATH, or :UNKNOWN
-   when the file cannot be read or carries no such field."
-  (let* ((text (ignore-errors (uiop:read-file-string path)))
-         (start (and text (search "since=" text))))
-    (or (and start
-             (ignore-errors
-              (parse-integer text :start (+ start (length "since="))
-                                  :junk-allowed t)))
-        :unknown)))
-
 (defun %park-targets (bus self-id all-buses-p)
   "The marker stems --park and --unpark act on, each paired with its bus: the
    one for SELF-ID on BUS, or with ALL-BUSES-P one for every bus SELF-ID has a
@@ -3644,6 +3641,45 @@ detached watcher, its pid file.
                  (say-and-exit (%idle-line wake-seconds))))
             (t (no-watcher (or which "default")))))))))
 
+(defun %watch-paths (opts)
+  "The bus and paths a watch resolves from OPTS, as a plist with keys:
+   - :BUS
+   - :WAL-PATH
+   - :CURSORS-DIR
+   - :WATCH-DIR
+   - :SELF-ID
+   - :BEAT-PATH
+   The bus is resolved first and every default hangs off it; an explicit --wal
+   or --cursors-dir wins over its default, while the watch directory, and so the
+   beat, always follows the resolved bus. :SELF-ID and :BEAT-PATH are NIL when
+   no identity resolves. Signals INVALID-BUS-NAME for an unusable bus name."
+  (let* ((bus (%resolve-bus opts))
+         (wal-path (if (opt-wal opts)
+                       (pathname (opt-wal opts))
+                       (default-wal-path bus)))
+         (cursors-dir (if (opt-cursors-dir opts)
+                          (uiop:ensure-directory-pathname (opt-cursors-dir opts))
+                          (default-cursors-dir bus)))
+         (watch-dir (default-watch-dir bus))
+         (self-id (%resolve-self-id opts)))
+    (list :bus bus
+          :wal-path wal-path
+          :cursors-dir cursors-dir
+          :watch-dir watch-dir
+          :self-id self-id
+          :beat-path (and self-id (heartbeat:beat-path self-id watch-dir)))))
+
+(defun %poll-beat (paths &key mode baseline poll-ms)
+  "Write the heartbeat for the watch PATHS describes (see %WATCH-PATHS),
+   recording the log it reads and the bus it resolved. Does nothing when PATHS
+   has no beat path. Never signals."
+  (let ((beat-path (getf paths :beat-path)))
+    (when beat-path
+      (heartbeat:write-beat beat-path :mode mode :baseline baseline
+                                      :poll-ms poll-ms
+                                      :wal (getf paths :wal-path)
+                                      :bus (getf paths :bus)))))
+
 (defun main ()
   "Entry point. Parse argv, resolve who this watch is for, arm a baseline, and
    watch; or, under --check-live, report the running watch's heartbeat and exit
@@ -3713,16 +3749,12 @@ detached watcher, its pid file.
         ;; About a bus but not about an identity.
         (when (opt-host-restore-p opts)
           (%host-restore opts (%resolve-bus opts)))
-        (let* ((bus (%resolve-bus opts))
-               (wal-path (if (opt-wal opts)
-                             (pathname (opt-wal opts))
-                             (default-wal-path bus)))
-               (cursors-dir (if (opt-cursors-dir opts)
-                                (uiop:ensure-directory-pathname (opt-cursors-dir opts))
-                                (default-cursors-dir bus)))
-               (watch-dir (default-watch-dir bus))
-               (self-id (%resolve-self-id opts))
-               (beat-path (and self-id (heartbeat:beat-path self-id watch-dir))))
+        (let* ((paths (%watch-paths opts))
+               (bus (getf paths :bus))
+               (wal-path (getf paths :wal-path))
+               (cursors-dir (getf paths :cursors-dir))
+               (self-id (getf paths :self-id))
+               (beat-path (getf paths :beat-path)))
           (when (opt-check-p opts)
             (%check-live self-id beat-path (opt-live-window-seconds opts) bus))
           (when (opt-park-p opts)
@@ -3761,9 +3793,8 @@ detached watcher, its pid file.
                      (%note-poll)
                      ;; Does nothing outside the detached watcher.
                      (%deaf-sample)
-                     (when beat-path
-                       (heartbeat:write-beat beat-path :mode mode :baseline baseline
-                                                       :poll-ms poll-ms))))
+                     (%poll-beat paths :mode mode :baseline baseline
+                                       :poll-ms poll-ms)))
               (unwind-protect
                    (cond
                      ((opt-detached-child-p opts)

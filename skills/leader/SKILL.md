@@ -695,6 +695,13 @@ are host-local files, so the probe works for any agent on this host:
   bring-up, not a message.
 - `readers=unknown` or no `readers=` field: unproven; say so rather than scoring it
   as heard.
+- `verbs=absent`, last on the line: her MCP server never wrote its hello, so her
+  session has no bus verbs and cannot publish, enroll or answer. With `parked=1`
+  beside it she found this herself at bring-up and wrote `BLOCKED.md`. **Surface
+  it to the operator**: he runs `/mcp` in her tab or restarts her session. It is
+  expected for a session whose server started before the release that writes the
+  hello was deployed: if her session predates that deploy, say so. Once she has
+  restarted on that release, `verbs=absent` is a finding.
 
 ⚠ A wrong `<sister-root>` answers `dead`, which reads as a finding about her rather
 than about your probe. Take the root from `docs/CONSTELLATION.org` or the repo on
@@ -712,6 +719,28 @@ With the host bus service installed, a parked session's registration ends with
 the session; the marker stays, mail waits at the cursor, and the next
 `--detach` registers you again. `--reap` deregisters you from the service and
 signals nothing.
+
+### Reachability, crossed
+
+The reader check answers one question. When its answer surprises you, and after
+any membership change, cross it with these; each establishes one thing and not
+the next:
+
+- `~/.local/bin/fleet-member.sh check <leader>`: where the fleet's config, the
+  map's Members table and the host's registrations on the fleet's bus disagree
+  (`only-config`, `only-map`, `unlisted-registration`, `unreadable-map-row`, each
+  exiting 1; `not-registered` is a note). It does not establish that anyone is
+  listening.
+- `~/.local/bin/dsmr-bus-watch --host-status`: whether the host bus service is up
+  and which buses it owns. It says nothing about any one sister's session.
+- `bus-inspect`, its `watch_beat` row per identity: `armed_on_this_bus` `no` is a
+  watcher beating here while it reads another bus's log, so she is deaf on this
+  bus; `unknown` is a beat from an older watcher or the host service. `server`
+  `absent` is the same fact as `verbs=absent`. Neither establishes that her
+  session drains what arrives.
+- Her announcement's sequence number: a `RESUMED` from her that arrives with a
+  `seq` proves her session published on this bus, which is the outbound half. It
+  does not establish that she hears you; the reader check does.
 
 ## Step 5 — Your own memory store
 

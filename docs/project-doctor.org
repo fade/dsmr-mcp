@@ -20,10 +20,10 @@ So the feature has two halves that must not be confused:
 
 - *Our apparatus*, which we install and which are invisible to the project:
   =.mallet.lisp= (the mallet linter's config), =scripts/lint-lisp.sh=, the lint gate, the
-  entries in =.git/info/exclude=, and =.gate-baseline.md= holding the baseline of
-  pre-existing lint findings. In a repository we do not own, every one of these is present on
-  disk and excluded from version control. The gate lives inside =.git/= and so is invisible by
-  construction.
+  entries in =.git/info/exclude=, and, in a repository of ours or a fork, =.gate-baseline.md=
+  holding the baseline of pre-existing lint findings. In a repository we do not own, every one
+  of these except the baseline is present on disk and excluded from version control, and no
+  baseline is written. The gate lives inside =.git/= and so is invisible by construction.
 - *The project's own layout*, which is theirs: the system definition, the source tree, the test
   tree, and the licence. We read it. We do not write it.
 
@@ -287,6 +287,124 @@ belongs to whoever installed it. So I wired the gate through git's configured ho
 which run it beside the existing hook, rather than replacing the hook file. Where git cannot run
 configured hooks, the doctor and the scaffold install no gate and report it unresolved. Removing the wiring takes one =git config --unset= per entry.
 
+** The pattern set comes from one record
+
+The local exclude patterns that every repository receives, under every disposition, are read at
+run time from one source, the pattern source of record. No pattern list is held in Lisp.
+
+- When =DSMR_EXCLUDE_RECORD= names a file, the source is that file, and only the sections whose
+  headers =DSMR_EXCLUDE_RECORD_SECTIONS= names are read. A header is a comment line whose text
+  after the =#= starts with one of the prefixes, separated by vertical bars, and its section runs
+  to the next comment line. Entries under any other header, such as the record's own
+  project-local entries, are never read. A comment line with a pattern line directly before and
+  directly after it may be a note or a header written with no blank line before it, so it ends
+  the section too, and the entries after it are not read. The reply's =not_in_record= field lists
+  each such comment in =dropped=, with its line number, its text, and the number of entries
+  after it, and the text reply names the same.
+- Otherwise the source is the git template's exclude file, =~/.config/git/template/info/exclude=,
+  or the file =DSMR_GIT_EXCLUDE_TEMPLATE= names.
+
+A record with a prefix that matches no header, a prefix that matches more than one header, no
+prefixes, no patterns in its sections, or a file that cannot be read signals an error before
+anything is written. A prefix matching more than one header names their line numbers.
+
+The doctor's exclude set is the pattern source joined with the disposition's apparatus paths and
+the runtime-local paths. The scaffold writes the same set into the local exclude of a
+repository it creates, as the first act after =git init=, before anything is staged.
+
+=adopt-repo.sh lists= compares the record with the other pattern lists on the host: the git
+template, the global excludes file, and the pattern list of the session hook, when present. It
+prints =record=, =patterns N=, one =source LABEL PATH= line per list, and either =complete LABEL=
+or one =missing LABEL PATTERN= line per pattern of the record that the list lacks. A list that
+cannot be read prints =absent LABEL=. With no record configured it exits 3.
+
+** The managed .envrc block
+
+A repair gives the =.envrc= that records the disposition every managed declaration it lacks:
+
+| Variable                     | Value written                                                    |
+|------------------------------+------------------------------------------------------------------|
+| =LISP_WORKSPACE=             | =$HOME/SourceCode/lisp/=                                         |
+| =SLYNK_HOST=                 | =127.0.0.1=                                                      |
+| =SLYNK_PORT=                 | the port derived from the repository's path                      |
+| =DSMR_MODE=                  | =auto=                                                           |
+| =DSMR_SLYNK_ATTACH=          | =${SLYNK_HOST}:${SLYNK_PORT}=                                    |
+| =DSMR_LOG_LEVEL=             | =info=                                                           |
+| =DSMR_BUS_AGENT=             | the repository's directory name                                  |
+| =DSMR_BUS_SELECTOR=          | empty: the shared host-wide bus                                  |
+| =DSMR_BUS_DIRECT_ADDRESSING= | =1=                                                              |
+
+Only the repair policy writes the file. Every line already present stays byte-identical, a
+variable the file already declares keeps its value, and an existing file keeps its permission
+bits. The reply's =envrc= field names the variables added, in this order, and the action taken:
+=updated= or =created=, or =would-update= or =would-create= for an assessment or a dry run. A
+=.envrc= that git tracks, that lies outside the session root, or that does not decode as UTF-8 is
+not written: the action is =not-written=, with a =reason=. The field is null when nothing is
+missing and the run wrote no =.envrc=.
+
+direnv blocks an =.envrc= whose content has changed until it is allowed again. When a run
+writes an =.envrc=, by recording the disposition, creating the file, or adding declarations,
+the field's =next_step= and the text reply both give the =direnv allow= command for each
+directory written, so run it before the next session loads its bus identity from that file.
+When no declaration was missing, the field's action is =none-missing=. The new content goes
+in place at the file's own permission bits, so an =.envrc= kept at =600= is never readable by
+others during the write.
+
+** A tracked .gitignore that lists local patterns
+
+A tracked =.gitignore= that names a local pattern publishes the tooling it hides. Every run
+checks the repository's top-level =.gitignore= when git tracks it, and reports in the
+=gitignore_leak= field each line that names a pattern from these sets:
+
+- the pattern source of record;
+- the apparatus paths of every disposition;
+- the runtime-local paths.
+
+A line matches as written, or with one trailing slash added or removed. Comments and blank lines
+never match. Each reported line carries its line number and its text as written. =whole_file= is
+true when every other line is blank or a comment, so the file can be removed. The field is null
+when nothing leaks.
+
+The doctor never edits a tracked file, so it never edits the =.gitignore=. The fix is a commit
+of its own:
+
+- In a repository of ours or a forked one, run =adopt-repo.sh gitignore --lines-from FILE= with
+  the reported lines. It removes them on a new branch as one commit, or removes the file when
+  only comments remain, and never pushes. Each line must already be in the local exclude.
+- In a contributing repository the report is the whole of it. The =.gitignore= belongs to its
+  maintainers, and no subcommand edits it.
+
+** Runtime-local paths and the record
+
+Some paths are written by the tooling at run time under every disposition and tracked under none:
+=.dsmr-slynk.port=, the Slynk port file =scripts/dev-boot.sh= writes. They join the exclude set
+and the leak check, and the scaffold keeps them out of the tracked =.gitignore= it writes.
+
+Every run reports, in the =not_in_record= field, the patterns of the exclude set that the pattern
+source of record does not cover. =source= is the file read, =source_kind= is =record= or
+=template=, and =patterns= lists what the source's owner adds for the source alone to keep the
+tooling out of an index. A pattern of the source covers a path that equals it, without its
+leading or trailing slash, or that lies under it. A glob pattern covers only the path it spells.
+
+** The gate baseline by disposition
+
+=.gate-baseline.md= records the lint findings present when the gate went in. Whether a
+repository keeps one depends on its disposition:
+
+| Disposition  | Gate baseline                                                                     |
+|--------------+-----------------------------------------------------------------------------------|
+| ours         | A repair measures the lint sites present and writes the baseline, once           |
+| forked       | The same as ours                                                                  |
+| contributing | None, under any policy. A missing baseline is not a finding, and nothing writes one |
+
+A baseline already present is never rewritten. When the linter cannot run, nothing is written,
+and the item is reported unresolved with the reason. A contributing repository needs no baseline:
+its gate never refuses a commit, and the findings record under the git common directory already
+holds every finding the gate shows.
+
+The text reply names each changed, recorded-as-debt, accepted, and unresolved item with its
+path, and each unresolved item with its reason and the outcomes it admits.
+
 * Modules
 
 Twelve modules, a shell template for the gate, and a request surface, each with one
@@ -300,7 +418,7 @@ this work.
 | =src/repo-classify.lisp=         | the declared disposition: reading it from =.envrc=, recording it, and warning where the remotes disagree |
 | =src/project-shape.lisp=         | what a shape entry is, and what may be said about it                   |
 | =src/project-shape-catalog.lisp= | the entries themselves, and which are assessed for which kind of repository |
-| =src/project-exclude.lisp=       | reading the exclude template, merging, and repairing with a backup      |
+| =src/project-exclude.lisp=       | reading the pattern source of record, merging, repairing with a backup, and the record report |
 | =src/project-deviation.lisp=     | the condition types and the three named recoveries                   |
 | =src/project-gate-scan.lisp=     | running mallet over existing sources to discover pre-existing findings |
 | =src/project-debt.lisp=          | the severity, and rendering the baseline                               |
@@ -310,11 +428,11 @@ this work.
 | =templates/lisp-gate.sh=         | the gate itself, rendered informational or blocking, and its findings record |
 | =src/tools/project-doctor.lisp=  | the request surface                                                  |
 
-The scaffold was changed to read the catalogue rather than hold its own copy, to make a new project
-a git repository from the start, and to install the gate. The second change matters more than it
-looks: the global git init template already seeds the correct exclude entries into every newly
-created repository, so once the scaffold runs =git init=, the existing provisioning does the
-writing. No exclude list is reimplemented in Lisp.
+The scaffold reads the catalogue rather than holding its own copy, makes a new project a git
+repository from the start, and installs the gate. In a repository it creates, it writes the local
+exclude from the doctor's exclude set right after =git init=, so the pattern source of record, the
+apparatus paths, and the runtime-local paths are excluded before anything is staged. No exclude
+list is held in Lisp: the patterns come from the pattern source of record at run time.
 
 ** Structural choices
 

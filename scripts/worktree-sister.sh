@@ -5,8 +5,10 @@
 # create makes a worktree of a main checkout under the scratch root, gives it a
 # private view of the repository's planning bucket, writes an .envrc that gives
 # the session a stable bus identity and a hermetic worker rooted at the
-# worktree, registers the sister in the bucket as sisters/<name>/WORKTREE, and
-# opens a /worker tab for it through the fleet launcher.
+# worktree, registers the sister in the bucket as sisters/<name>/WORKTREE, adds
+# the worktree's path as a member line of her fleet's config when that file
+# exists, and opens a /worker tab for it through the fleet launcher. teardown
+# removes the line again.
 #
 # The view is the directory sisters/<name>/ in the bucket. It holds a relative
 # symlink to every other top-level bucket entry, and her own real PARK*,
@@ -22,7 +24,93 @@ set -euo pipefail
 PROGNAME=${0##*/}
 SELF_DIR=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
 SCRATCH_ROOT=${DSMR_SCRATCH_ROOT:-$HOME/SourceCode/lisp-scratch}
+# Ignored paths teardown deletes without a copy: compiled Lisp and the CI
+# cache. Any other ignored file is archived first.
+REGENERABLE_RE='(\.fasl$|^\.fasls/|^\.ci-cache/)'
 RESERVED=(default cursors watch roster members bus.wal broker.lock submit.ipc pub.ipc . ..)
+WORKSPACE=${LISP_WORKSPACE:-$HOME/SourceCode/lisp}
+WORKSPACE=${WORKSPACE%/}
+FLEET_CONFIG_DIR=${DSMR_FLEET_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/dsmr-mcp/fleet}
+# shellcheck disable=SC2034  # read by the fleet-config.sh functions
+FC_PROG=$PROGNAME
+
+cleanup() {
+    if ((${#FC_TMPS[@]} > 0)); then rm -f -- "${FC_TMPS[@]}"; fi
+}
+trap cleanup EXIT
+
+# Source LIB from beside this script (a checkout) or from ../lib/dsmr-mcp
+# (installed); stop naming both places when neither holds it.
+source_lib() {
+    local lib=$1 cand
+    for cand in "$SELF_DIR/$lib" "$SELF_DIR/../lib/dsmr-mcp/$lib"; do
+        if [[ -r $cand ]]; then
+            # shellcheck source=/dev/null
+            source "$cand"
+            return 0
+        fi
+    done
+    printf '%s: %s not found at %s or %s\n' "$PROGNAME" "$lib" "$SELF_DIR/$lib" "$SELF_DIR/../lib/dsmr-mcp/$lib" >&2
+    printf 'Run make install-worktree-sister to deploy it with this script.\n' >&2
+    exit 3
+}
+source_lib fleet-config.sh
+source_lib planning-bucket.sh
+
+# precious_files WT: print the ignored files of WT that are not regenerable,
+# NUL-separated, relative to WT. The .planning link and .envrc are not listed.
+precious_files() {
+    local rel
+    git -C "$1" ls-files -z --others --ignored --exclude-standard 2>/dev/null |
+        while IFS= read -r -d '' rel; do
+            [[ $rel != .planning && $rel != .envrc ]] || continue
+            if [[ $rel =~ $REGENERABLE_RE ]]; then continue; fi
+            printf '%s\0' "$rel"
+        done
+}
+
+# Regenerable paths left out of a nested directory at any depth; the same
+# set REGENERABLE_RE names at the worktree root. tar keeps links as links.
+NESTED_TAR_EXCLUDES=(--exclude=.ci-cache --exclude=.fasls --exclude='*.fasl')
+
+# precious_size WT: print the bytes precious_files lists would archive: file
+# sizes, and for a nested directory the size of its filtered tar stream.
+precious_size() {
+    local wt=$1 rel total=0 n
+    while IFS= read -r -d '' rel; do
+        if [[ $rel == */ ]]; then
+            n=$(tar -C "$wt/${rel%/}" "${NESTED_TAR_EXCLUDES[@]}" -cf - . 2>/dev/null | wc -c)
+        else
+            n=$(stat -c %s -- "$wt/$rel" 2>/dev/null || echo 0)
+        fi
+        total=$((total + n))
+    done < <(precious_files "$wt")
+    printf '%d\n' "$total"
+}
+
+# archive_ignored WT DEST: copy the files precious_files lists into DEST at the
+# same relative paths, keeping each file's mode. DEST and the directories made
+# under it are mode 700. Fails on the first copy that fails; the caller
+# removes DEST.
+archive_ignored() {
+    local wt=$1 dest=$2 rel
+    (
+        umask 077
+        mkdir -p -- "$dest" || exit 1
+        while IFS= read -r -d '' rel; do
+            # git lists an ignored directory that holds a .git (a nested clone
+            # or a linked worktree) as one entry with a trailing slash.
+            if [[ $rel == */ ]]; then
+                rel=${rel%/}
+                mkdir -p -- "$dest/$rel" || exit 1
+                tar -C "$wt/$rel" "${NESTED_TAR_EXCLUDES[@]}" -cf - . | tar -C "$dest/$rel" -xpf - || exit 1
+                continue
+            fi
+            if [[ $rel == */* ]]; then mkdir -p -- "$dest/${rel%/*}" || exit 1; fi
+            cp -pP -- "$wt/$rel" "$dest/$rel" || exit 1
+        done < <(precious_files "$wt")
+    )
+}
 
 usage() {
     cat <<EOF
@@ -40,6 +128,9 @@ create:
 
       --name N      Sister name and bus identity (default: <repo>-integration)
       --bus B       Bus to join (default: \$DSMR_BUS_SELECTOR; one is required)
+      --fleet F     Fleet whose config, F.conf in \$FLEET_CONFIG_DIR, gets the
+                    worktree's path as a member line (default: the bus). With
+                    no such file, no line is written and none is created.
       --slug S      Worktree directory suffix (default: BRANCH's last component)
       --base REF    Start point for a new BRANCH (default: REPO's HEAD)
       --no-launch   Create and register, but open no tab
@@ -50,8 +141,18 @@ create:
 
 teardown:
   Removes a sister's worktree once she has parked at its HEAD, left the bus, and
-  stopped her watcher, and the worktree is clean with every commit on a remote.
+  stopped her watcher, and the worktree holds no modified or untracked files
+  and every commit is on a remote. Ignored files never refuse. Compiled Lisp
+  (*.fasl, .fasls/) and .ci-cache/ are deleted with the worktree, and a note
+  lists them. Every other ignored file is copied into ignored-files/ beside her
+  records first, at the same relative paths and with its mode, and a note gives
+  the archive path and the count. An ignored directory, such as a nested
+  repository, is copied with its links kept as links, leaving out .ci-cache,
+  .fasls, and *.fasl at any depth, and counts as one. The dry run and the note
+  give the count and the size.
+  When that copy fails nothing is removed.
   Her records move to sisters-retired/ in the bucket, and the branch is kept.
+  The worktree's member line leaves the fleet config recorded at create.
 
       --repo R      Main checkout holding the registration (default: the
                     repository containing the working directory)
@@ -95,19 +196,6 @@ has_space() { [[ $1 =~ [[:space:]] ]]; }
 # Print the value of KEY from a key: value registration FILE.
 field() { awk -v k="$2:" '$1 == k { print $2; exit }' "$1"; }
 
-# Print the planning directory the SessionStart hook computes for the project
-# root DIR (a real path): <cache>/opencode/projects/<name>_<hash>/planning,
-# where name is the lowercased basename cut to 32 characters of [a-z0-9-] and
-# hash the first 8 hex digits of the SHA-256 of DIR.
-hook_planning_dir() {
-    local real=$1 name hash LC_ALL=C
-    name=$(printf '%s' "${real##*/}" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9-' '-' | tr -s '-' |
-           sed 's/^-//; s/-$//' | cut -c1-32)
-    [[ -n $name ]] || name=project
-    hash=$(printf '%s' "$real" | sha256sum | cut -c1-8)
-    printf '%s/opencode/projects/%s_%s/planning\n' "${XDG_CACHE_HOME:-$HOME/.cache}" "$name" "$hash"
-}
-
 # Bucket entries a sister keeps as her own files instead of links to the shared
 # ones: her park, block, context, and departure records.
 own_entry() {
@@ -127,13 +215,14 @@ find_launcher() {
 }
 
 cmd_create() {
-    local name="" bus=${DSMR_BUS_SELECTOR:-} slug="" base="" launch=1 dry=0
+    local name="" bus=${DSMR_BUS_SELECTOR:-} fleet="" slug="" base="" launch=1 dry=0
     local args=()
     while (($#)); do
         case $1 in
-            --name=*|--bus=*|--slug=*|--base=*) set -- "${1%%=*}" "${1#*=}" "${@:2}"; continue ;;
+            --name=*|--bus=*|--fleet=*|--slug=*|--base=*) set -- "${1%%=*}" "${1#*=}" "${@:2}"; continue ;;
             --name)  (($# >= 2)) || usage_error "$1 needs a value"; name=$2; shift 2 ;;
             --bus)   (($# >= 2)) || usage_error "$1 needs a value"; bus=$2; shift 2 ;;
+            --fleet) (($# >= 2)) || usage_error "$1 needs a value"; fleet=$2; shift 2 ;;
             --slug)  (($# >= 2)) || usage_error "$1 needs a value"; slug=$2; shift 2 ;;
             --base)  (($# >= 2)) || usage_error "$1 needs a value"; base=$2; shift 2 ;;
             --no-launch)    launch=0; shift ;;
@@ -175,9 +264,10 @@ cmd_create() {
         slug=${slug//[^A-Za-z0-9._-]/-}
     fi
     [[ -n $bus ]] || refuse "no bus: pass --bus, or set DSMR_BUS_SELECTOR"
+    [[ -n $fleet ]] || fleet=$bus
     local kind word problem
-    for kind in name bus slug; do
-        case $kind in name) word=$name ;; bus) word=$bus ;; slug) word=$slug ;; esac
+    for kind in name bus fleet slug; do
+        case $kind in name) word=$name ;; bus) word=$bus ;; fleet) word=$fleet ;; slug) word=$slug ;; esac
         problem=$(name_problem "$kind" "$word")
         [[ -z $problem ]] || refuse "$problem; choose another with --$kind"
     done
@@ -241,6 +331,7 @@ cmd_create() {
         refuse "direnv will not load $repo/.envrc; run 'direnv allow $repo' after reading it, then run again"
     fi
 
+    local conf=$FLEET_CONFIG_DIR/$fleet.conf
     local launcher="" logdir=""
     if ((launch)); then
         launcher=$(find_launcher) || unsupported "start-sisters.sh not found; set DSMR_START_SISTERS"
@@ -259,6 +350,11 @@ cmd_create() {
         printf 'would ignore .planning and .envrc in the common info/exclude, where not already ignored\n'
         printf 'would write: %s/.envrc (bus %s, agent %s, hermetic)\n' "$dest" "$bus" "$name"
         printf 'would run: direnv allow %s\n' "$dest"
+        if [[ -f $conf ]]; then
+            printf 'would add: %s as a member line of %s\n' "$dest" "$conf"
+        else
+            printf 'would add no member line: %s does not exist\n' "$conf"
+        fi
         if ((launch)); then
             printf 'would run: %s --no-scan --extra %s --no-stagger --permission-mode auto --session-log %s\n' \
                 "$launcher" "$dest" "$logdir"
@@ -283,8 +379,8 @@ cmd_create() {
     # No -p on the last mkdir: a concurrent create for the same name fails here.
     mkdir -p -- "$bucket/sisters" || failed "creating $bucket/sisters"
     mkdir -- "$bucket/sisters/$name" || failed "creating the registration directory"
-    printf 'name: %s\nrepo: %s\nworktree: %s\nbranch: %s\nbus: %s\ncreated: %s\n' \
-        "$name" "$repo" "$dest" "$branch" "$bus" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    printf 'name: %s\nrepo: %s\nworktree: %s\nbranch: %s\nbus: %s\nfleet: %s\ncreated: %s\n' \
+        "$name" "$repo" "$dest" "$branch" "$bus" "$fleet" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
         >"$reg" || failed "writing $reg"
     local entry
     while IFS= read -r -d '' entry; do
@@ -329,6 +425,14 @@ cmd_create() {
 
     direnv allow "$dest" || failed "direnv allow $dest"
 
+    local config_line
+    if [[ -f $conf ]]; then
+        fc_set_member_state "$conf" "$WORKSPACE" "$dest" active || failed "adding the member line to $conf"
+        config_line="config    $conf (member line added)"
+    else
+        config_line="config    no $conf; she is not in any launch list"
+    fi
+
     if ((launch)); then
         mkdir -p -- "$logdir" || failed "creating $logdir"
         (cd -- "$dest" && "$launcher" --no-scan --extra "$dest" --no-stagger \
@@ -336,6 +440,7 @@ cmd_create() {
     fi
 
     printf '\nworktree  %s\nbranch    %s\nbus       %s\nname      %s\n' "$dest" "$branch" "$bus" "$name"
+    printf '%s\n' "$config_line"
     printf '\nShe enrolls herself on bus %s at bring-up.\n' "$bus"
     if ((launch)); then
         printf 'Her tab is titled %s and may wait at the folder-trust question.\n' "${dest##*/}"
@@ -385,13 +490,17 @@ cmd_teardown() {
         done
         refuse "$name is not registered in $bucket; registered: ${registered[*]:-none}"
     fi
-    local repo wt branch bus
+    local repo wt branch bus fleet
     repo=$(field "$reg" repo)
     wt=$(field "$reg" worktree)
     branch=$(field "$reg" branch)
     bus=$(field "$reg" bus)
     [[ -n $repo && -n $wt && -n $branch && -n $bus ]] ||
         refuse "$reg lacks a repo, worktree, branch or bus field; repair it by hand"
+    # Registrations made before --fleet existed name the bus as the fleet.
+    fleet=$(field "$reg" fleet)
+    [[ -n $fleet ]] || fleet=$bus
+    local conf=$FLEET_CONFIG_DIR/$fleet.conf
 
     local leave="send to $name by name, then run teardown again: LEAVE: commit and push $branch, park, bus-leave, reap your watcher"
     local hard=() soft=() advice=() need_leave=0 left_forced=0
@@ -404,7 +513,7 @@ cmd_teardown() {
 
     # Only a directory git lists as a worktree is ever removed.
     local listed=0
-    if git -C "$repo" worktree list --porcelain 2>/dev/null | grep -qxF "worktree $wt"; then
+    if grep -qxF "worktree $wt" < <(git -C "$repo" worktree list --porcelain 2>/dev/null); then
         listed=1
     else
         hard+=("git does not list $wt as a worktree of $repo; nothing is removed, inspect it by hand")
@@ -450,13 +559,21 @@ cmd_teardown() {
     [[ -s $sdir/BLOCKED.md ]] && soft+=("$sdir/BLOCKED.md is open; resolve it first")
 
     # Work that exists only in this worktree.
+    local ignored="" precious_n=0 precious_bytes=0
     if ((listed)) && [[ -d $wt ]]; then
-        # git worktree remove deletes ignored files too, so they count.
+        # Modified and untracked files refuse. Regenerable ignored caches are
+        # deleted with the worktree and listed in a note; every other ignored
+        # file is archived with her records before the removal.
         local dirty
-        dirty=$(git -C "$wt" status --porcelain --untracked-files=all --ignored 2>/dev/null |
-                grep -vxE '!! (\.planning|\.envrc)' || true)
+        dirty=$(git -C "$wt" status --porcelain --untracked-files=all 2>/dev/null || true)
         [[ -z $dirty ]] ||
-            soft+=("$wt holds uncommitted, untracked or ignored files: $(head -3 <<<"$dirty" | tr '\n' ' ')")
+            soft+=("$wt holds uncommitted or untracked files: $(head -3 <<<"$dirty" | tr '\n' ' ')")
+        local ignored_all
+        ignored_all=$(git -C "$wt" ls-files --others --ignored --exclude-standard 2>/dev/null |
+                      grep -vxE '\.planning|\.envrc' || true)
+        ignored=$(grep -E "$REGENERABLE_RE" <<<"$ignored_all" || true)
+        precious_n=$(precious_files "$wt" | tr -cd '\0' | wc -c)
+        if ((precious_n > 0)); then precious_bytes=$(precious_size "$wt"); fi
         local unpushed
         unpushed=$(git -C "$wt" rev-list --count HEAD --not --remotes 2>/dev/null || echo unknown)
         [[ $unpushed == 0 ]] ||
@@ -478,13 +595,44 @@ cmd_teardown() {
         printf '%s: forced past: %s\n' "$PROGNAME" "$m" >&2
     done
 
+    if [[ -n $ignored ]]; then
+        local n_ignored shown
+        n_ignored=$(grep -c '' <<<"$ignored")
+        shown=$(head -5 <<<"$ignored" | paste -sd' ')
+        if ((n_ignored > 5)); then
+            printf 'note: git worktree remove deletes these ignored files: %s (and %d more)\n' "$shown" "$((n_ignored - 5))"
+        else
+            printf 'note: git worktree remove deletes these ignored files: %s\n' "$shown"
+        fi
+    fi
+
     local stamp archive
     stamp=$(date -u +%Y%m%dT%H%M%SZ)
     archive=$bucket/sisters-retired/$name-$stamp
     if ((dry)); then
         printf 'would remove the worktree %s (branch %s is kept)\n' "$wt" "$branch"
         printf 'would archive %s to %s\n' "$sdir" "$archive"
+        if ((precious_n > 0)); then
+            printf 'would archive %d ignored file(s) in %s/ignored-files (about %d bytes)\n' "$precious_n" "$archive" "$precious_bytes"
+        fi
+        if [[ -f $conf ]]; then
+            printf 'would remove the member line for %s from %s\n' "$wt" "$conf"
+        else
+            printf 'would change no config: %s does not exist\n' "$conf"
+        fi
         return 0
+    fi
+
+    # Ignored files that are not regenerable travel with her records. A failed
+    # copy refuses before anything is removed.
+    local kept_ignored=$sdir/ignored-files
+    if ((precious_n > 0)); then
+        [[ ! -e $kept_ignored ]] ||
+            refuse "$kept_ignored already exists; nothing was removed, inspect it by hand"
+        if ! archive_ignored "$wt" "$kept_ignored"; then
+            rm -rf -- "$kept_ignored"
+            refuse "cannot copy the ignored files of $wt to $kept_ignored; nothing was removed"
+        fi
     fi
 
     # The links go first and alone, so nothing below can reach the bucket. The
@@ -509,17 +657,36 @@ cmd_teardown() {
             mkdir -p -- "${hookdir%/*}" && ln -s -- "$hooktarget" "$hookdir"
         fi
         [[ -n $target ]] && ln -s -- "$target" "$link"
+        if ((precious_n > 0)); then rm -rf -- "$kept_ignored"; fi
         refuse "git worktree remove $wt failed; the .planning links are restored"
     fi
     mkdir -p -- "$bucket/sisters-retired"
     mv -- "$sdir" "$archive"
 
     printf 'removed   %s\nbranch    %s (kept)\narchived  %s\n' "$wt" "$branch" "$archive"
+    if ((precious_n > 0)); then
+        printf 'note: archived %d ignored file(s) in %s/ignored-files (about %d bytes)\n' "$precious_n" "$archive" "$precious_bytes"
+    fi
     if ((left_forced)); then
         printf 'she never left the bus; disenroll her with:\n'
         printf '  bus-roster {"action": "disenroll", "agent": "%s/%s", "bus": "%s"}\n' "$wt" "$name" "$bus"
     fi
     printf 'close the tab titled %s\n' "${wt##*/}"
+
+    # The worktree is gone, so a failed config edit cannot undo it; report the
+    # file and exit non-zero.
+    if [[ ! -f $conf ]]; then
+        printf 'config    no %s; nothing to remove\n' "$conf"
+    elif fc_set_member_state "$conf" "$WORKSPACE" "$wt" absent; then
+        if [[ $FC_RESULT == absent ]]; then
+            printf 'config    %s (member line removed)\n' "$conf"
+        else
+            printf 'config    %s held no line for %s\n' "$conf" "$wt"
+        fi
+    else
+        printf '%s: could not remove the member line for %s from %s; edit it by hand\n' "$PROGNAME" "$wt" "$conf" >&2
+        return 1
+    fi
 }
 
 (($#)) || { usage >&2; exit 2; }

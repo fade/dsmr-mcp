@@ -233,7 +233,20 @@ bus-roster {"action": "close-enrollment", "bus": "<tag>"}
 Closing is worth doing anyway, because it makes an unexpected join visible in the
 roster instead of invisible in the traffic.
 
+## Adding a sister to a running fleet
+
+Adding a sister to a fleet that is already running goes through **/launch-sister**
+(`/launch-sister LEADER PATH`). It runs the doctor and the adoption steps her
+disposition allows, writes her config line, sets her tag, enrolls her as Step 2
+describes, starts her tab, and reports her done only when her announcement has
+arrived and `--check-live` shows she can hear.
+
 ## Removing a participant
+
+Removing or retiring a sister from a running fleet goes through
+**/retire-sister** (`/retire-sister LEADER PATH [--retire]`). Without
+`--retire` she parks and keeps her enrollment; with it she leaves, her watcher
+is reaped, and the procedure runs the `disenroll` this section describes.
 
 `disenroll` marks the entry departed with a time. The clean departure is the
 agent's own act: it runs `bus-leave`, which reads out whatever is still waiting for
@@ -266,8 +279,8 @@ findings to a project it is not a member of.
 |---|---|
 | Assemble a fleet | validate names, `declare-leader`, `enroll` per sister, print the `.envrc` value and the arm line, `close-enrollment` |
 | A name is refused | fix the name. Never shorten it to fit; a truncated socket path is a different bus |
-| Add a sister to a running fleet | `open-enrollment` if shut, `enroll`, hand it the tag, have it arm and confirm `bus=<tag>` |
-| Remove one | the sister runs `bus-leave` and `--reap`s her watcher; the leader records it with `disenroll` |
+| Add a sister to a running fleet | **/launch-sister**; by hand: `open-enrollment` if shut, `enroll`, hand it the tag, have it arm and confirm `bus=<tag>` |
+| Remove one | **/retire-sister** (parks her) or `--retire`; by hand: the sister runs `bus-leave` and `--reap`s her watcher; the leader records it with `disenroll` |
 | "Is this sister connected?" | `--check-live --bus <tag> --agent <sister> --namespace <sister-root>/`, wanting `live` and `readers=1`+ (`deaf=` = deaf: the operator types in her terminal; `parked=1` = parked). **Not** the roster |
 | Enroll came back `enrolled: false` | the gate is shut. That agent still uses the bus; nothing failed |
 | Sister says `live` with no `bus=` field | its `dsmr-bus-watch` binary predates named buses and armed on the shared bus. You run `make deploy REF=<sha>`; she re-arms |

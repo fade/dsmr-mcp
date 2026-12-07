@@ -1,0 +1,14 @@
+direnv exec path /usr/bin/direnv
+DIRENV_CONFIG @SCRATCH@/conf/direnv
+bash_path /usr/bin/bash
+disable_stdin false
+warn_timeout 5s
+whitelist.prefix []
+whitelist.exact map[]
+No .envrc or .env loaded
+Found RC path @DIR@/.envrc
+Found watch: ".envrc" - 2026-12-07T00:15:05-05:00
+Found watch: "../data/direnv/allow/284578b01616e204adeba4fb3af6172749d704880f1962c26c3fb6951ce5a678" - 2026-12-07T00:15:05-05:00
+Found watch: "../data/direnv/deny/95132fc9230be067b251d0031d9569df5a46dfed59dee8de166fbc4ba92a9c68" - 1969-12-31T19:00:00-05:00
+Found RC allowed 0
+Found RC allowPath @SCRATCH@/data/direnv/allow/284578b01616e204adeba4fb3af6172749d704880f1962c26c3fb6951ce5a678

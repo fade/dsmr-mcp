@@ -1,0 +1,35 @@
+record FIXTURES/record
+patterns 26
+source template FIXTURES/template
+missing template .opencode/
+missing template .opencode
+missing template .agent-shell/
+missing template .agent-shell
+missing template graphify-out/
+missing template graphify-out
+missing template OPENCODE.md
+missing template CONTEXT-HANDOFF.md
+missing template .envrc
+missing template prompts/
+missing template **/.claude/scheduled_tasks.lock
+missing template **/.claude/scheduled_tasks.json
+missing template **/.claude/routines/.state/
+missing template **/.claude/worktrees/
+missing template **/.claude/checkpoints/
+missing template **/.claude/mailbox/
+missing template **/.claude/agent-registry.json
+missing template **/.claude/agent-memory-local
+missing template **/.claude/first-run
+missing template **/.claude/assistant-daemon-state.json
+source compare-1 FIXTURES/compare
+missing compare-1 prompts/
+missing compare-1 **/.claude/scheduled_tasks.lock
+missing compare-1 **/.claude/scheduled_tasks.json
+missing compare-1 **/.claude/routines/.state/
+missing compare-1 **/.claude/worktrees/
+missing compare-1 **/.claude/checkpoints/
+missing compare-1 **/.claude/mailbox/
+missing compare-1 **/.claude/agent-registry.json
+missing compare-1 **/.claude/agent-memory-local
+missing compare-1 **/.claude/first-run
+missing compare-1 **/.claude/assistant-daemon-state.json

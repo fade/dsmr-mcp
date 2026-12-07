@@ -1,16 +1,45 @@
-# Member list for the valis fleet, read by `sisters.sh valis`.
+# Config for the valis fleet, read by `sisters.sh valis`.
 #
 # The copy that is read is valis.conf in $DSMR_FLEET_CONFIG_DIR if set, else in
 # $XDG_CONFIG_HOME/dsmr-mcp/fleet, else in ~/.config/dsmr-mcp/fleet. Edit that
-# copy. `make install-sisters` creates it from this file only when it is absent.
+# copy. `make install-sisters` creates it from this file only when it is absent,
+# and `make check-sisters` names each setting here that the copy lacks.
 #
-# One repository per line: a name under $LISP_WORKSPACE, an absolute path, or a
-# ~/ path. Names are case-sensitive and match the directory on disk. A # starts
-# a comment, so a leading # leaves that repository out of the next bring-up.
-# Blank lines are ignored.
+# A line of two fields is a setting:
 #
-# This fleet also starts every repository in $LISP_WORKSPACE/DeepSkyV2
-# (meta-bridge excepted), so this file lists only members outside that directory.
+#   dir PATH         fleet directory: a name under $LISP_WORKSPACE, an absolute
+#                    path, or a ~/ path (default: $LISP_WORKSPACE)
+#   scan yes|no      also start every repository in dir (default no; yes needs
+#                    a dir line)
+#   exclude NAME     leave NAME out of the scan, one line per name (needs scan yes)
+#   stagger MIN-MAX  seconds between session starts (default: the launcher's)
+#   bus TAG          the fleet's bus (default: the leader's name)
+#   map PATH         the fleet's map file, an absolute or ~/ path
+#
+# Each setting except exclude appears at most once.
+#
+# A line of one field is a member: a name under $LISP_WORKSPACE, an absolute
+# path, or a ~/ path. Names are case-sensitive and match the directory on disk.
+#
+# A # starts a comment. A line "# member NAME" is a disabled member and stays
+# out of the next bring-up. The older "#NAME" form, with no space after the #,
+# is still read when NAME is a repository name, an absolute path, or a ~/ path.
+# Prose comments put a space after the #. Blank lines are ignored.
+
+# DeepSkyV2 is a curated directory: everything in it is a member, so scanning
+# it is safe. meta-bridge sits in it and does not start with the fleet. The
+# members listed below live outside that directory.
+dir DeepSkyV2
+scan yes
+exclude meta-bridge
+
+# The gap between session starts keeps a bring-up from arriving as a burst.
+# Spelled out here, it changes only when this line does, not when the
+# launcher's default does.
+stagger 3-10
+bus valis
+# A map line names the fleet's map file when it has one.
+
 Whistler
 cl-kademlia
 ekphrasis

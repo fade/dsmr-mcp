@@ -30,6 +30,15 @@
                 #:tool-handle)
   (:import-from #:dsmr-mcp/src/state
                 #:make-session)
+  (:import-from #:dsmr-mcp/src/project-shape-catalog
+                #:*shape-catalog*
+                #:apparatus-paths-for-profile
+                #:runtime-local-paths)
+  (:import-from #:dsmr-mcp/src/project-exclude
+                #:*exclude-template-path*
+                #:repair-repo-exclude)
+  (:import-from #:dsmr-mcp/src/project-doctor
+                #:%exclude-patterns)
   (:import-from #:dsmr-mcp/tests/support/fs-fixture
                 #:with-temp-project-root)
   (:import-from #:alexandria
@@ -302,30 +311,21 @@ tell a person to run it fail on their first step" script))))
              "README.md came out executable")
       (ignore-errors (asdf:clear-system "runnable-proj")))))
 
-(define-test scaffold-registers-the-new-system
-  "The scaffold makes its system findable before it claims to have done so, so
-a caller can load it without being told to register it by hand first."
+(define-test scaffold-reports-how-the-new-system-is-found
+  "The scaffold reports how its system can be found, with one of the two answers
+it gives."
   (with-temp-project-root (session root)
-    (let* ((result (write-scaffold :session-root root
-                                   :name "registered-proj"
-                                   :description "registration test"
-                                   :author "Tester"
-                                   :license "MIT"
-                                   :copyright "Tester"
-                                   :year "2026"
-                                   :destination "scaffolds"))
-           (target-dir (getf result :target-dir))
-           (found (asdf:find-system "registered-proj" nil)))
-      (unwind-protect
-           (progn
-             (true (member (getf result :registration) '(:source-registry :load-asd))
-                   "write-scaffold did not report how it registered the system")
-             (true found "the new system is not findable after scaffolding")
-             (true (equal (truename (asdf:system-source-file found))
-                          (truename (merge-pathnames "registered-proj.asd"
-                                                     target-dir)))
-                   "find-system resolved a different .asd than the one emitted"))
-        (ignore-errors (asdf:clear-system "registered-proj"))))))
+    (let ((result (write-scaffold :session-root root
+                                  :name "registered-proj"
+                                  :description "registration test"
+                                  :author "Tester"
+                                  :license "MIT"
+                                  :copyright "Tester"
+                                  :year "2026"
+                                  :destination "scaffolds")))
+      (true (member (getf result :registration) '(:source-registry :unregistered))
+            "write-scaffold did not report how the system can be found: ~S"
+            (getf result :registration)))))
 
 (define-test scaffold-no-debris-on-failure
   "A failed scaffold leaves no .tmp-* debris in the session root (T-11-03)."
@@ -525,8 +525,8 @@ objects after the call."
                (true same-parameter "the image's source-registry parameter was replaced")))
         (ignore-errors (asdf:clear-system name))))))
 
-(define-test a-scaffold-outside-every-tree-is-registered-by-hand
-  "A project outside every configured tree is reported as :LOAD-ASD, and the
+(define-test a-scaffold-outside-every-tree-is-reported-unregistered
+  "A project outside every configured tree is reported as :UNREGISTERED, and the
 image's search functions, source registry and registry parameter are the same
 objects after the call."
   (with-temp-project-root (session root)
@@ -535,8 +535,330 @@ objects after the call."
       (unwind-protect
            (multiple-value-bind (answer same-functions same-registry same-parameter)
                (%call-register-keeping-state name asd)
-             (is eq :load-asd answer)
+             (is eq :unregistered answer)
              (true same-functions "the search functions were replaced")
              (true same-registry "the image's source registry was cleared or re-read")
              (true same-parameter "the image's source-registry parameter was replaced"))
+        (ignore-errors (asdf:clear-system name))))))
+
+;;; --- the scaffold leaves the server image's ASDF state alone ----------------
+
+(defun %asdf-state ()
+  "Return this image's ASDF lookup state as a plist: :DEFINED-SYSTEMS, the
+sorted names of the defined systems; :CENTRAL-REGISTRY and :SEARCH-FUNCTIONS,
+copies of those lists; :SOURCE-REGISTRY, the source-registry object itself.
+Initializes the source registry when it is not yet initialized."
+  (asdf/source-registry:ensure-source-registry)
+  (list :defined-systems (sort (copy-list (asdf:registered-systems)) #'string<)
+        :central-registry (copy-list asdf:*central-registry*)
+        :search-functions (copy-list asdf:*system-definition-search-functions*)
+        :source-registry asdf/source-registry:*source-registry*))
+
+(defun %asdf-state-changes (before after)
+  "Return the keys of the %ASDF-STATE plists BEFORE and AFTER whose values
+differ: compared with EQUAL, except :SOURCE-REGISTRY, compared with EQ."
+  (loop for (key value) on before by #'cddr
+        unless (funcall (if (eq key :source-registry) #'eq #'equal)
+                        value (getf after key))
+          collect key))
+
+(defun %scaffold (root name)
+  "Scaffold project NAME under ROOT's scaffolds/ directory with fixed field
+values, and return WRITE-SCAFFOLD's plist."
+  (write-scaffold :session-root root
+                  :name name
+                  :description "ASDF state test"
+                  :author "Tester"
+                  :license "MIT"
+                  :copyright "Tester"
+                  :year "2026"
+                  :destination "scaffolds"))
+
+(define-test scaffolding-leaves-the-defined-systems-unchanged
+  "Outside every configured tree the scaffold reports :UNREGISTERED, inside a
+configured tree :SOURCE-REGISTRY. In both placements the defined systems, the
+central registry, the search functions, and the source-registry object are
+unchanged by the call."
+  (with-temp-project-root (session root)
+    (let ((name "outside-tree-proj"))
+      (unwind-protect
+           (let* ((before (%asdf-state))
+                  (result (%scaffold root name))
+                  (changes (%asdf-state-changes before (%asdf-state))))
+             (is eq :unregistered (getf result :registration))
+             (false changes "the scaffold changed this image's ASDF state: ~S"
+                    changes))
+        (ignore-errors (asdf:clear-system name)))))
+  (with-temp-project-root (session root)
+    (let ((name "inside-tree-proj"))
+      (unwind-protect
+           (with-cl-source-registry ((format nil "~A/:~@[~A~]"
+                                             (namestring root)
+                                             (uiop:getenv "CL_SOURCE_REGISTRY")))
+             (let* ((before (%asdf-state))
+                    (result (%scaffold root name))
+                    (changes (%asdf-state-changes before (%asdf-state))))
+               (is eq :source-registry (getf result :registration))
+               (false changes "the scaffold changed this image's ASDF state: ~S"
+                      changes)))
+        (ignore-errors (asdf:clear-system name))))))
+
+(define-test the-comparison-catches-a-load-asd
+  "Control for the comparison above: an explicit load of the scaffolded .asd
+into this image shows as a change to the defined systems."
+  (with-temp-project-root (session root)
+    (let* ((name "control-load-proj")
+           (result (%scaffold root name))
+           (asd (merge-pathnames (format nil "~A.asd" name)
+                                 (getf result :target-dir)))
+           (before (%asdf-state)))
+      (unwind-protect
+           (progn
+             (asdf:load-asd asd)
+             (true (member :defined-systems
+                           (%asdf-state-changes before (%asdf-state)))
+                   "loading ~A left the defined systems unchanged" asd))
+        (ignore-errors (asdf:clear-system (format nil "~A/tests" name)))
+        (ignore-errors (asdf:clear-system name))))))
+
+(define-test an-unregistered-project-is-reported-without-load-advice
+  "Outside every configured tree the first next step says the project is outside
+every configured source-registry tree and that a worker rooted at it, or a fresh
+SBCL with it as its tree, finds it. No part of the reply advises load-asd."
+  (with-temp-project-root (session root)
+    (let ((name "unregistered-verb-proj"))
+      (unwind-protect
+           (let* ((payload (%call-scaffold root "name" name "license" "MIT"))
+                  (step (aref (gethash "next_steps" payload) 0))
+                  (text (%content-text payload)))
+             (true (search "outside every configured ASDF source-registry tree" step)
+                   "next step does not name the missing tree: ~A" step)
+             (true (search "worker rooted at" step)
+                   "next step does not name the worker route: ~A" step)
+             (true (search "fresh SBCL" step)
+                   "next step does not name the fresh-process route: ~A" step)
+             (false (search "(asdf:load-asd" text)
+                    "reply still advises load-asd: ~A" text))
+        (ignore-errors (asdf:clear-system name))))))
+
+(define-test an-unregistered-projects-load-step-agrees-with-its-registration
+  "Outside every configured tree no next step tells the caller to run
+load-system or run-tests, which cannot find the system in this image; the load
+and test steps name the worker rooted at the project or a fresh SBCL with it as
+its tree. On a configured tree the load step still names load-system."
+  (with-temp-project-root (session root)
+    (let ((name "unregistered-load-proj"))
+      (unwind-protect
+           (let ((steps (coerce (gethash "next_steps"
+                                         (%call-scaffold root "name" name
+                                                         "license" "MIT"))
+                                'list)))
+             (false (find-if (lambda (step) (search "run load-system" step)) steps)
+                    "a next step advises load-system: ~S" steps)
+             (false (find-if (lambda (step) (search "run run-tests" step)) steps)
+                    "a next step advises run-tests: ~S" steps)
+             (true (find-if (lambda (step)
+                              (and (uiop:string-prefix-p "To load:" step)
+                                   (search "worker rooted at" step)
+                                   (search "fresh SBCL" step)))
+                            steps)
+                   "no load step names the worker or the fresh SBCL: ~S" steps))
+        (ignore-errors (asdf:clear-system name)))))
+  (with-temp-project-root (session root)
+    (let ((name "registered-load-proj"))
+      (unwind-protect
+           (with-cl-source-registry ((format nil "~A/:~@[~A~]"
+                                             (namestring root)
+                                             (uiop:getenv "CL_SOURCE_REGISTRY")))
+             (let ((steps (coerce (gethash "next_steps"
+                                           (%call-scaffold root "name" name
+                                                           "license" "MIT"))
+                                  'list)))
+               (true (find-if (lambda (step) (search "run load-system" step)) steps)
+                     "the registered reply lost its load step: ~S" steps)))
+        (ignore-errors (asdf:clear-system name))))))
+
+;;; --- an image that started before the scaffold -------------------------------
+
+(defun %late-registration-answers (tree)
+  "Run the late-registration experiment in a child SBCL whose only source
+registry is a :TREE over the empty directory TREE. Return the child's three
+FIND-SYSTEM answers for late-probe, each T or NIL: before late-probe.asd
+exists, after it is written under TREE, and after (asdf:clear-source-registry).
+Signals an error when the child exits non-zero or prints fewer than three
+answers."
+  (let* ((asd (namestring (merge-pathnames "late-probe.asd" tree)))
+         (ask "(format t \"late-probe ~S~%\" (and (asdf:find-system \"late-probe\" nil) t))")
+         (forms (list "(require :asdf)"
+                      ask
+                      (format nil "(with-open-file (o ~S :direction :output) (write-line ~S o))"
+                              asd "(asdf:defsystem \"late-probe\")")
+                      ask
+                      "(asdf:clear-source-registry)"
+                      ask))
+         (environment
+           (cons (format nil "CL_SOURCE_REGISTRY=(:source-registry (:tree ~S) :ignore-inherited-configuration)"
+                         (namestring tree))
+                 (remove-if (lambda (entry)
+                              (uiop:string-prefix-p "CL_SOURCE_REGISTRY=" entry))
+                            (sb-ext:posix-environ))))
+         (output (make-string-output-stream))
+         (process (sb-ext:run-program
+                   sb-ext:*runtime-pathname*
+                   (list* "--noinform" "--non-interactive" "--no-userinit" "--no-sysinit"
+                          (loop for form in forms append (list "--eval" form)))
+                   :environment environment :output output :error nil :wait t))
+         (answers (loop for line in (uiop:split-string (get-output-stream-string output)
+                                                       :separator '(#\Newline))
+                        when (uiop:string-prefix-p "late-probe " line)
+                          collect (string= "T" (string-trim " " (subseq line 11))))))
+    (unless (and (zerop (sb-ext:process-exit-code process)) (= 3 (length answers)))
+      (error "Late-registration child exited ~D with answers ~S; check that ~A runs."
+             (sb-ext:process-exit-code process) answers sb-ext:*runtime-pathname*))
+    answers))
+
+(define-test an-image-started-earlier-finds-the-project-after-the-measured-step
+  "In an image whose source registry was read before the .asd existed,
+FIND-SYSTEM misses the new system until (asdf:clear-source-registry) runs, and
+finds it after. The reply for a project on the source registry gives exactly
+that step."
+  (with-temp-project-root (session root)
+    (is equal '(nil nil t) (%late-registration-answers root)
+        "find-system answers before the .asd, after it, and after clearing the source registry")))
+
+(define-test the-registered-reply-carries-the-measured-step
+  "For a project on a configured tree the first next step tells an image that
+started before the scaffold to clear its source registry, and no part of the
+reply advises load-asd."
+  (with-temp-project-root (session root)
+    (let ((name "registered-verb-proj"))
+      (unwind-protect
+           (with-cl-source-registry ((format nil "~A/:~@[~A~]"
+                                             (namestring root)
+                                             (uiop:getenv "CL_SOURCE_REGISTRY")))
+             (let* ((payload (%call-scaffold root "name" name "license" "MIT"))
+                    (step (aref (gethash "next_steps" payload) 0))
+                    (text (%content-text payload)))
+               (true (search "started before this scaffold: (asdf:clear-source-registry)"
+                             step)
+                     "next step does not give the measured step: ~A" step)
+               (false (search "(asdf:load-asd" text)
+                      "reply still advises load-asd: ~A" text)))
+        (ignore-errors (asdf:clear-system name))))))
+
+;;; --- runtime files stay out of the tracked tree ------------------------------
+
+(define-test the-tracked-gitignore-lists-no-runtime-file
+  "The emitted .gitignore names no runtime-local path, and every other line of
+it is unchanged."
+  (let* ((manifest (plan-scaffold :name "gitignore-proj"
+                                  :description "gitignore test"
+                                  :author "Tester"
+                                  :license "MIT"
+                                  :copyright "Tester"
+                                  :year "2026"
+                                  :destination "scaffolds"))
+         (lines (uiop:split-string (cdr (assoc ".gitignore" manifest :test #'string=))
+                                   :separator '(#\Newline))))
+    (dolist (path (runtime-local-paths))
+      (false (member path lines :test #'string=)
+             "the tracked .gitignore lists ~A" path))
+    (is equal '("*.fasl" "*.ufasl" "*.x86f" "*.cfasl" ".asdf-cache/" "bin/"
+                "*.log" "*.pid" "")
+        lines)))
+
+(defun %call-with-exclude-template (directory patterns thunk)
+  "Write PATTERNS as an exclude template under DIRECTORY, then call THUNK with
+that template as the pattern set of record: *EXCLUDE-TEMPLATE-PATH* bound to it,
+and DSMR_GIT_EXCLUDE_TEMPLATE and DSMR_EXCLUDE_RECORD unset for the extent of
+the call. Returns THUNK's values."
+  (let ((path (merge-pathnames "exclude-template" directory))
+        (saved (mapcar (lambda (name) (cons name (uiop:getenv name)))
+                       '("DSMR_GIT_EXCLUDE_TEMPLATE" "DSMR_EXCLUDE_RECORD"))))
+    (with-open-file (out path :direction :output :if-exists :supersede)
+      (dolist (pattern patterns)
+        (write-line pattern out)))
+    (let ((*exclude-template-path* path))
+      (unwind-protect
+           (progn
+             (dolist (entry saved)
+               (sb-posix:unsetenv (car entry)))
+             (funcall thunk))
+        (dolist (entry saved)
+          (when (cdr entry)
+            (sb-posix:setenv (car entry) (cdr entry) 1)))))))
+
+(defun %git-in (directory &rest args)
+  "Run git with ARGS in DIRECTORY, with no global excludes file, and return its
+output string and exit code as two values."
+  (multiple-value-bind (output error-output code)
+      (uiop:run-program (list* "git" "-c" "core.excludesFile=/dev/null"
+                               "-C" (namestring directory) args)
+                        :output :string :error-output nil :ignore-error-status t)
+    (declare (ignore error-output))
+    (values output code)))
+
+(define-test a-scaffolded-repository-excludes-its-local-tooling
+  "A scaffold that creates its repository writes that repository's local exclude
+with the pattern set of record, the apparatus paths ours keeps out of the
+index, and the runtime-local paths: the set a doctor repair of the exclude
+uses, so that repair finds nothing to add. git check-ignore matches the Slynk
+port file and .envrc there and not src/main.lisp. The project files land before
+the repository exists and the exclude is written as soon as it does; nothing is
+staged, and git status lists no excluded tooling as untracked."
+  (with-temp-project-root (session root)
+    (let ((name "excluded-tooling-proj"))
+      (unwind-protect
+           (%call-with-exclude-template
+            root '(".fixture-tooling/")
+            (lambda ()
+              (let* ((result (%scaffold root name))
+                     (project (getf result :target-dir))
+                     (exclude (getf result :exclude))
+                     (lines (mapcar (lambda (line) (string-trim " " line))
+                                    (uiop:split-string
+                                     (read-file-into-string
+                                      (merge-pathnames ".git/info/exclude" project))
+                                     :separator '(#\Newline)))))
+                (true (getf result :git-initialised) "the scaffold created no repository")
+                (true (member (getf exclude :action-taken) '(:created :updated))
+                      "the scaffold did not write the local exclude: ~S" exclude)
+                (dolist (pattern (append '(".fixture-tooling/")
+                                         (apparatus-paths-for-profile :ours)
+                                         (runtime-local-paths)))
+                  (true (member pattern lines :test #'string=)
+                        "the local exclude does not list ~A" pattern))
+                (is eq :already-present
+                    (getf (repair-repo-exclude
+                           project
+                           :template-patterns (%exclude-patterns :ours *shape-catalog*)
+                           :dry-run t)
+                          :action-taken)
+                    "a doctor repair of the exclude would add patterns")
+                (dolist (path '(".dsmr-slynk.port" ".envrc"))
+                  (is = 0 (nth-value 1 (%git-in project "check-ignore" "-q" path))
+                      "git check-ignore does not match ~A" path))
+                (is = 1 (nth-value 1 (%git-in project "check-ignore" "-q" "src/main.lisp"))
+                    "git check-ignore matches src/main.lisp")
+                (is string= "" (%git-in project "ls-files")
+                    "the scaffold staged files")
+                (false (search ".envrc" (%git-in project "status" "--porcelain"))
+                       "git status lists .envrc as untracked"))))
+        (ignore-errors (asdf:clear-system name))))))
+
+(define-test a-scaffold-with-no-pattern-set-reports-the-exclude-unwritten
+  "When the pattern set of record cannot be read, the scaffold still writes the
+project, and the verb reports that the local exclude was not written, and why."
+  (with-temp-project-root (session root)
+    (let ((name "unwritten-exclude-proj"))
+      (unwind-protect
+           (%call-with-exclude-template
+            root '(".fixture-tooling/")
+            (lambda ()
+              (delete-file *exclude-template-path*)
+              (let* ((payload (%call-scaffold root "name" name "license" "MIT"))
+                     (text (%content-text payload)))
+                (true (gethash "created" payload) "the project was not written: ~A" text)
+                (true (search "The local exclude was not written: " text)
+                      "the content does not say the exclude was not written: ~A" text))))
         (ignore-errors (asdf:clear-system name))))))

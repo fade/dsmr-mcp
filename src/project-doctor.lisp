@@ -68,13 +68,27 @@
   ;; evidence that the runtime order holds.
   (:import-from #:dsmr-mcp/src/project-exclude
                 #:repair-repo-exclude
-                #:template-exclude-patterns)
+                #:template-exclude-patterns
+                #:record-dropped-blocks
+                #:exclude-record-configuration
+                #:exclude-template-path)
   ;; The disposition is recorded after the exclude step, for the same reason.
   (:import-from #:dsmr-mcp/src/repo-classify
                 #:record-disposition
                 #:check-disposition-recordable
                 #:disposition-gate-profile
-                #:disposition-warnings)
+                #:disposition-profile
+                #:disposition-warnings
+                #:project-disposition-not-recordable
+                #:disposition-not-recordable-path
+                #:disposition-not-recordable-reason)
+  (:import-from #:dsmr-mcp/src/envrc-vars
+                #:undeclared-variables
+                #:variable-name
+                #:ensure-managed-declarations)
+  (:import-from #:dsmr-mcp/src/envrc-init
+                #:envrc-content-with-derived-port)
+  (:import-from #:sb-posix)
   (:import-from #:dsmr-mcp/src/project-shape
                 #:shape-item-key
                 #:shape-item-path
@@ -87,7 +101,8 @@
                 #:*shape-catalog*)
   (:import-from #:dsmr-mcp/src/project-shape-catalog
                 #:catalog-item
-                #:apparatus-paths-for-profile)
+                #:apparatus-paths-for-profile
+                #:runtime-local-paths)
   (:import-from #:dsmr-mcp/src/project-debt
                 #:adopted-repo-gate-severity
                 #:render-gate-config
@@ -131,6 +146,9 @@
            #:report-exclude
            #:report-debt-baseline
            #:report-remote-added
+           #:report-envrc
+           #:report-gitignore-leak
+           #:report-not-in-record
            #:report-head-sha-before
            #:report-head-sha-after
            #:report-dry-run
@@ -201,7 +219,9 @@ repository as brought up to shape when it was not.")
 ;;; ---------------------------------------------------------------------------
 
 (defvar *repair-writer* 'write-file-string-atomically
-  "The function name a repair commits its content to disk with.
+  "The function name a repair commits its content to disk with. Called with the
+path and the content, and with :KEEP-MODE T when the file must keep the
+permission bits of the one it replaces.
 
 Held in a variable for one reason, and it is a property of the safety design
 rather than a convenience. The ordering claim this module rests on is that an
@@ -232,7 +252,11 @@ it is a description of one.
 DISPOSITION and DISPOSITION-SOURCE are as the assessment resolved them.
 DISPOSITION-RECORDED is the plist RECORD-DISPOSITION returned, or one with
 :ALREADY-PRESENT naming the file the disposition was read from. WARNINGS are
-the strings DISPOSITION-WARNINGS returned.
+the strings DISPOSITION-WARNINGS returned. ENVRC is the plist
+%WITH-ENVRC-ALLOW-STEP returned: the managed-declaration step, with :NEXT-STEP
+whenever the run wrote a .envrc, or NIL when the .envrc lacked no managed
+declaration and nothing wrote one. GITIGNORE-LEAK is the plist %GITIGNORE-LEAK returned, or NIL. NOT-IN-RECORD
+is the plist %NOT-IN-RECORD returned.
 
 HEAD-SHA-BEFORE and HEAD-SHA-AFTER are both carried even though they are
 required to match, because a reader checking that nothing was committed should
@@ -251,6 +275,9 @@ be able to see the two values rather than take the claim on trust."
   (exclude         nil :read-only t)
   (debt-baseline   nil :read-only t)
   (remote-added    nil :read-only t)
+  (envrc           nil :read-only t)
+  (gitignore-leak  nil :read-only t)
+  (not-in-record   nil :read-only t)
   (head-sha-before nil :read-only t)
   (head-sha-after  nil :read-only t)
   (dry-run         nil :read-only t))
@@ -334,9 +361,9 @@ bounded by JAIL."
 
 The frozen baseline is the item this excludes. Its content is a record of what a
 particular tree contained at a particular moment, so it has no generator and
-cannot be rendered from a template. It is written by recording debt, which is a
-different decision from repairing a missing file, and offering to repair it would
-produce a document describing no repository at all."
+cannot be rendered from a template. It is written from a measurement of the
+repository by %RECORD-DEBT-BASELINE, under a repair or a record-as-debt policy;
+rendering it would produce a document describing no repository at all."
   (or (%gate-item-p item)
       (and (shape-item-generator item) t)))
 
@@ -355,7 +382,8 @@ rather than a malformed one."
                                (string= trimmed ":license \"\""))))
                        lines))))
 
-(defun %item-content (item bindings severity project-name profile)
+(defun %item-content (item bindings severity project-name profile
+                     &optional root)
   "Return the text ITEM's file should carry.
 
 The three gate files come from the debt module's renderers, so the severity a
@@ -365,7 +393,8 @@ being decided again here. The gate script is rendered for PROFILE, :FOREIGN or
 Everything else comes from the item's own generator, which is the same one the
 scaffold writes a new project from, with the licence lines the empty licence
 bindings leave behind removed. Under :FOREIGN every line of licence text is
-removed, by the rule the scaffold applies in a repository declared contributing."
+removed, by the rule the scaffold applies in a repository declared contributing.
+With ROOT, the .envrc item's SLYNK_PORT default is the port derived from ROOT."
   (if (%gate-item-p item)
       (ecase (shape-item-key item)
         (:mallet-config (render-gate-config :severity severity
@@ -375,10 +404,13 @@ removed, by the rule the scaffold applies in a repository declared contributing.
         (:pre-commit (render-pre-commit-hook :severity severity
                                              :project-name project-name
                                              :profile profile)))
-      (let ((content (funcall (shape-item-generator item) bindings)))
-        (if (eq profile :foreign)
-            (without-licence-text content)
-            (%without-empty-licence-lines content)))))
+      (let* ((generated (funcall (shape-item-generator item) bindings))
+             (content (if (eq profile :foreign)
+                          (without-licence-text generated)
+                          (%without-empty-licence-lines generated))))
+        (if (and root (eq :envrc (shape-item-key item)))
+            (envrc-content-with-derived-port content root)
+            content))))
 
 (defun %executable-item-p (item)
   "Return true when ITEM is a script that has to be executable to do anything."
@@ -396,16 +428,20 @@ not consulted, exactly as the existing installer does for the script it copies."
 ;;; The write, jailed
 ;;; ---------------------------------------------------------------------------
 
-(defun %write-repair (destination content jail)
+(defun %write-repair (destination content jail &key keep-mode)
   "Write CONTENT to DESTINATION, which must resolve inside JAIL. Return the path.
 
 Every destination goes through the symlink-safe containment check before any
 byte is written, so a catalogue path that has been made to point elsewhere cannot
-carry a repair out of the repository it was aimed at."
+carry a repair out of the repository it was aimed at. KEEP-MODE true passes
+:KEEP-MODE T to *REPAIR-WRITER*, so the file keeps the permission bits of the
+one it replaces from the moment it is in place."
   (let ((resolved (ensure-write-path (namestring destination) jail)))
     (unless resolved
       (error 'write-outside-root-error :path destination :root jail))
-    (funcall *repair-writer* resolved content)
+    (if keep-mode
+        (funcall *repair-writer* resolved content :keep-mode t)
+        (funcall *repair-writer* resolved content))
     resolved))
 
 ;;; ---------------------------------------------------------------------------
@@ -413,16 +449,117 @@ carry a repair out of the repository it was aimed at."
 ;;; ---------------------------------------------------------------------------
 
 (defun %exclude-patterns (profile catalog)
-  "Return the pattern set of record joined with PROFILE's apparatus paths.
+  "Return the pattern set of record joined with PROFILE's apparatus paths and the
+runtime-local paths, without duplicates.
 
 Two sets answering two questions. The template says what git already seeds into
 every repository; the catalogue says what our apparatus consists of. A repository
 we do not own needs both, because an apparatus file the template has never heard
-of is exactly the one that would appear in a maintainer's git status."
-  (let* ((template (template-exclude-patterns))
-         (extra (remove-if (lambda (path) (member path template :test #'string=))
-                           (apparatus-paths-for-profile profile catalog))))
-    (append template extra)))
+of is exactly the one that would appear in a maintainer's git status. The
+runtime-local paths are written by our tooling at run time under every profile."
+  (let ((template (template-exclude-patterns)))
+    (append template
+            (remove-if (lambda (path) (member path template :test #'string=))
+                       (remove-duplicates
+                        (append (apparatus-paths-for-profile profile catalog)
+                                (runtime-local-paths))
+                        :test #'string= :from-end t)))))
+
+(defun %pattern-source ()
+  "Return the file the pattern set of record is read from, and its kind, as two
+values: the record and :RECORD when DSMR_EXCLUDE_RECORD is set, else the
+template and :TEMPLATE."
+  (let ((record (exclude-record-configuration)))
+    (if record
+        (values record :record)
+        (values (exclude-template-path) :template))))
+
+(defun %pattern-covers-p (pattern path)
+  "Return true when the exclude PATTERN covers the worktree-relative PATH: PATH
+is the pattern without its leading or trailing slash, or lies under it. A glob
+pattern covers only the PATH it spells."
+  (let ((base (string-trim "/" pattern)))
+    (and (plusp (length base))
+         (or (string= base path)
+             (and (> (length path) (length base))
+                  (string= base path :end2 (length base))
+                  (char= #\/ (char path (length base)))))
+         t)))
+
+(defun %not-in-record (exclude-set)
+  "Return a plist (:SOURCE P :SOURCE-KIND K :PATTERNS L :DROPPED D) for
+EXCLUDE-SET.
+
+P and K are as %PATTERN-SOURCE returns them. L lists, in EXCLUDE-SET order, each
+pattern no pattern of the source covers: what the source's owner would have to
+add for the source alone to keep our tooling out of an index. D is
+RECORD-DROPPED-BLOCKS: each block of the record a section's end cut off, whose
+entries are not part of the pattern set."
+  (multiple-value-bind (source kind) (%pattern-source)
+    (let ((recorded (template-exclude-patterns)))
+      (list :source source
+            :source-kind kind
+            :patterns (remove-if (lambda (path)
+                                   (some (lambda (pattern)
+                                           (%pattern-covers-p pattern path))
+                                         recorded))
+                                 exclude-set)
+            :dropped (record-dropped-blocks)))))
+
+;;; ---------------------------------------------------------------------------
+;;; A tracked .gitignore that lists our patterns
+;;; ---------------------------------------------------------------------------
+
+(defun %leak-patterns (catalog)
+  "Return every pattern that belongs in a local exclude and never in a tracked
+file: the pattern set of record, the apparatus paths of every profile, and the
+runtime-local paths."
+  (remove-duplicates (append (template-exclude-patterns)
+                             (apparatus-paths-for-profile :ours catalog)
+                             (apparatus-paths-for-profile :foreign catalog)
+                             (runtime-local-paths))
+                     :test #'string= :from-end t))
+
+(defun %leak-line-p (trimmed patterns)
+  "Return true when the trimmed .gitignore line TRIMMED names one of PATTERNS,
+as written or with one trailing slash added or removed."
+  (flet ((named (candidate) (member candidate patterns :test #'string=)))
+    (and (plusp (length trimmed))
+         (char/= #\# (char trimmed 0))
+         (or (named trimmed)
+             (named (concatenate 'string trimmed "/"))
+             (and (char= #\/ (char trimmed (1- (length trimmed))))
+                  (named (subseq trimmed 0 (1- (length trimmed))))))
+         t)))
+
+(defun %gitignore-leak (root catalog)
+  "Return NIL, or a plist (:PATH P :LINES L :WHOLE-FILE W) for ROOT's top-level
+.gitignore when git tracks it and it names a pattern from %LEAK-PATTERNS.
+
+L lists (:LINE N :TEXT S) for each such line, N counted from 1 and S the line
+as written. W is true when every other line is blank or a comment, so the file
+could go. Reads only: a tracked file is never edited here, and the edit itself
+belongs to a caller that commits."
+  (let ((path (merge-pathnames ".gitignore" root)))
+    (when (and (member ".gitignore" (git-tracked-files root) :test #'string=)
+               (probe-file path))
+      (let ((patterns (%leak-patterns catalog))
+            (lines '())
+            (whole t))
+        (loop for text in (uiop:split-string
+                           (uiop:read-file-string path :external-format :latin-1)
+                           :separator '(#\Newline))
+              for number from 1
+              for trimmed = (string-trim '(#\Space #\Tab #\Return) text)
+              do (cond ((%leak-line-p trimmed patterns)
+                        (push (list :line number
+                                    :text (string-right-trim '(#\Return) text))
+                              lines))
+                       ((and (plusp (length trimmed))
+                             (char/= #\# (char trimmed 0)))
+                        (setf whole nil))))
+        (when lines
+          (list :path path :lines (nreverse lines) :whole-file whole))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; The post-condition on our own work
@@ -521,7 +658,8 @@ Its entry here reports that repair rather than repeating it."
               (flet ((write-member (action)
                        (%write-repair destination
                                       (%item-content member bindings severity
-                                                     (%repo-name root) profile)
+                                                     (%repo-name root) profile
+                                                     root)
                                       (%item-jail member root jail))
                        (when (%executable-item-p member)
                          (%make-executable destination))
@@ -597,42 +735,185 @@ none.
 
 An absent linter writes nothing at all and says so. A document asserting zero
 sites and a document nobody managed to populate are indistinguishable once
-written, and the written one is believed."
+written, and the written one is believed.
+
+Under a contributing DISPOSITION nothing is recorded and both values are NIL,
+whatever the catalogue assesses: a frozen baseline is never left in a repository
+we only contribute to."
   (let ((item (catalog-item :gate-baseline catalog)))
-    (if (null item)
-        (values (list :path nil :site-count nil :action-taken :not-enumerated)
-                "the catalogue declares no frozen baseline, so there is nowhere to record debt")
-        (let ((destination (%item-destination item root bindings)))
-          (if (probe-file destination)
-              (values (list :path destination
-                            :site-count nil
-                            :action-taken :already-present)
-                      nil)
-              (handler-case
-                  (let* ((sites (collect-debt-sites root))
-                         (content (render-debt-baseline
-                                   :repo-name (%repo-name root)
-                                   :disposition disposition
-                                   :severity severity
-                                   :sites sites)))
-                    (if dry-run
-                        (values (list :path destination
-                                      :site-count (length sites)
-                                      :action-taken :would-create)
-                                nil)
-                        (progn
-                          (%write-repair destination content jail)
-                          (values (list :path destination
-                                        :site-count (length sites)
-                                        :action-taken :created)
-                                  nil))))
-                (gate-scanner-unavailable-error (condition)
-                  (values (list :path destination
-                                :site-count nil
-                                :action-taken :not-enumerated)
-                          (format nil
-                                  "the gate was installed but the debt was not enumerated: no scanner at ~A"
-                                  (gate-scanner-unavailable-path condition))))))))))
+    (cond
+      ((eq :foreign (disposition-profile disposition))
+       (values nil nil))
+      ((null item)
+       (values (list :path nil :site-count nil :action-taken :not-enumerated)
+               "the catalogue declares no frozen baseline, so there is nowhere to record debt"))
+      (t
+       (let ((destination (%item-destination item root bindings)))
+         (if (probe-file destination)
+             (values (list :path destination
+                           :site-count nil
+                           :action-taken :already-present)
+                     nil)
+             (handler-case
+                 (let* ((sites (collect-debt-sites root))
+                        (content (render-debt-baseline
+                                  :repo-name (%repo-name root)
+                                  :disposition disposition
+                                  :severity severity
+                                  :sites sites)))
+                   (if dry-run
+                       (values (list :path destination
+                                     :site-count (length sites)
+                                     :action-taken :would-create)
+                               nil)
+                       (progn
+                         (%write-repair destination content jail)
+                         (values (list :path destination
+                                       :site-count (length sites)
+                                       :action-taken :created)
+                                 nil))))
+               (gate-scanner-unavailable-error (condition)
+                 (values (list :path destination
+                               :site-count nil
+                               :action-taken :not-enumerated)
+                         (format nil
+                                 "the gate was installed but the debt was not enumerated: no scanner at ~A"
+                                 (gate-scanner-unavailable-path condition)))))))))))
+
+(defun %baseline-deviation-p (deviation)
+  "Return true when DEVIATION is about the frozen gate baseline."
+  (let ((item (deviation-item deviation)))
+    (and item (eq :gate-baseline (shape-item-key item)) t)))
+
+(defun %repair-baseline (deviation root catalog bindings jail dry-run disposition
+                         severity)
+  "Repair DEVIATION, a missing frozen baseline, by measuring the repository and
+recording it through %RECORD-DEBT-BASELINE.
+
+Returns three values: the change entry or NIL, the unresolved entry or NIL, and
+the report plist %RECORD-DEBT-BASELINE returned or NIL. A baseline the run could
+not record is unresolved with its reason and the outcomes the finding admits.
+DRY-RUN writes nothing and reports :WOULD-CREATE."
+  (multiple-value-bind (report reason)
+      (%record-debt-baseline root catalog bindings jail dry-run disposition
+                             severity)
+    (flet ((entry (&rest more)
+             (list* :deviation deviation :item :gate-baseline more)))
+      (cond
+        ((null report)
+         (values nil
+                 (entry :restarts (available-restarts deviation)
+                        :reason "a contributing repository keeps no frozen baseline")
+                 nil))
+        (reason
+         (values nil
+                 (entry :path (getf report :path)
+                        :action-taken (getf report :action-taken)
+                        :restarts (available-restarts deviation)
+                        :reason reason)
+                 report))
+        (t
+         (values (entry :path (getf report :path)
+                        :action-taken (getf report :action-taken))
+                 nil
+                 report))))))
+
+(defun %envrc-allow-step (paths)
+  "Return the step that makes direnv load the changed .envrc files PATHS again:
+one direnv allow per directory, in order, each directory once."
+  (format nil "The .envrc changed, and direnv blocks a changed .envrc until it is allowed again: run ~{direnv allow ~A~^, then ~}"
+          (remove-duplicates
+           (mapcar (lambda (path)
+                     (uiop:native-namestring
+                      (uiop:pathname-directory-pathname path)))
+                   paths)
+           :test #'string= :from-end t)))
+
+(defun %ensure-envrc-declarations (root jail silent &optional pending)
+  "Give the .envrc that records ROOT's disposition every managed declaration it
+lacks. Return NIL when it lacks none, else a plist (:PATH P :ADDED NAMES
+:ACTION-TAKEN A). %WITH-ENVRC-ALLOW-STEP adds the direnv step.
+
+NAMES are the variables added, in table order. A is :UPDATED or :CREATED, or
+under SILENT :WOULD-UPDATE or :WOULD-CREATE, and nothing is written. Every line
+already present stays byte-identical, and an existing file keeps its permission
+bits from the moment the new content is in place (no umask window). PENDING is
+the text a SILENT run would have created the file with; it stands in for a file
+that does not exist yet.
+
+A .envrc that is tracked, lies outside JAIL, or does not decode is not written:
+A is :NOT-WRITTEN and the plist carries :REASON."
+  (flet ((names (text)
+           (mapcar #'variable-name (undeclared-variables text))))
+    (handler-case
+        (let* ((target (check-disposition-recordable root :jail jail))
+               (existed (and (probe-file target) t))
+               (text (cond (existed
+                            (handler-case (uiop:read-file-string target)
+                              (stream-error ()
+                                (return-from %ensure-envrc-declarations
+                                  (list :path target
+                                        :added '()
+                                        :action-taken :not-written
+                                        :reason "the .envrc does not decode as UTF-8, so it is left as it is")))))
+                           (silent (or pending ""))
+                           (t "")))
+               (added (names text)))
+          (when added
+            (if silent
+                (list :path target
+                      :added added
+                      :action-taken (if existed :would-update :would-create))
+                (progn
+                  (%write-repair target
+                                 (ensure-managed-declarations text root)
+                                 jail
+                                 :keep-mode existed)
+                  (list :path target
+                        :added added
+                        :action-taken (if existed :updated :created))))))
+      (project-disposition-not-recordable (condition)
+        (let* ((path (disposition-not-recordable-path condition))
+               (added (ignore-errors (names (uiop:read-file-string path)))))
+          (when added
+            (list :path path
+                  :added added
+                  :action-taken :not-written
+                  :reason (disposition-not-recordable-reason condition))))))))
+
+(defun %envrc-writes (recorded changed envrc)
+  "Return every .envrc file a run wrote, in the order written:
+- the catalogue .envrc, for each entry in CHANGED for the :ENVRC item that was
+  written (:CREATED or :REPLACED);
+- the disposition record, when RECORDED's :ACTION-TAKEN is :CREATED or :ADDED;
+- the file given the managed declarations, when ENVRC's :ACTION-TAKEN is
+  :UPDATED or :CREATED.
+Every write the doctor makes to a .envrc belongs in this list."
+  (append
+   (loop for entry in changed
+         when (and (eq :envrc (getf entry :item))
+                   (member (getf entry :action-taken) '(:created :replaced)))
+           collect (getf entry :path))
+   (and (member (getf recorded :action-taken) '(:created :added))
+        (list (getf recorded :path)))
+   (and (member (getf envrc :action-taken) '(:updated :created))
+        (list (getf envrc :path)))))
+
+(defun %with-envrc-allow-step (envrc recorded changed)
+  "Return ENVRC, the plist %ENSURE-ENVRC-DECLARATIONS returned, with :NEXT-STEP
+set to the direnv allow step whenever the run wrote a .envrc (%ENVRC-WRITES).
+With ENVRC NIL and a file written, return (:PATH P :ADDED () :ACTION-TAKEN
+:NONE-MISSING :NEXT-STEP S), P the first file written. With nothing written,
+return ENVRC unchanged. The only place the step is attached."
+  (let ((written (%envrc-writes recorded changed envrc)))
+    (if (null written)
+        envrc
+        (let ((plist (copy-list (or envrc
+                                    (list :path (first written)
+                                          :added '()
+                                          :action-taken :none-missing)))))
+          (setf (getf plist :next-step) (%envrc-allow-step written))
+          plist))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; The run
@@ -656,6 +937,18 @@ answer is recorded in the main worktree's .envrc after the exclude step and the
 repairs; a run with no policy
 or a dry run reports :WOULD-RECORD instead. A recorded value is never rewritten.
 
+After the record, a repair gives that same .envrc every managed declaration it
+lacks (bus identity, bus selector, direct addressing, the Slynk pair, and the
+rest of the managed table); a line already present is never changed. Any other
+run reports the names it would add. A .envrc the run creates defaults
+SLYNK_PORT to the port derived from ROOT.
+
+Every run, dry or not and under every disposition, reports a tracked top-level
+.gitignore that lists a pattern belonging in the local exclude, with the lines to
+strip. The file itself is never edited. It also reports each pattern the local
+exclude is brought up to that the pattern source of record lacks, naming the
+source, so the source's owner can add it.
+
 UPSTREAM-URL, when supplied for a repository that records no upstream, adds that
 remote. It decides nothing about the disposition.
 
@@ -666,6 +959,11 @@ repository's profile and wires it as a configured pre-commit hook beside any
 hook already there. The wiring is reported like a file: a change when written,
 unresolved when an existing hook.lisp-gate entry differs. Where git cannot run
 configured hooks, neither is written and the gate is reported unresolved.
+
+The frozen gate baseline is measured from the repository, never rendered. In a
+repository of ours or a fork, a repair records it and reports it as a change and
+as the debt baseline. A contributing repository is not held to one, and no
+policy writes it there.
 
 Returns a DOCTOR-REPORT."
   (let* ((root (uiop:ensure-directory-pathname root))
@@ -688,7 +986,8 @@ Returns a DOCTOR-REPORT."
          (kept '())
          (baseline nil)
          (remote-added nil)
-         (recorded nil))
+         (recorded nil)
+         (envrc nil))
 
     ;; A disposition that will have to be recorded is checked for being
     ;; recordable, tracked file and write jail both, before any write, so the
@@ -713,10 +1012,10 @@ Returns a DOCTOR-REPORT."
     ;; not yet excluded shows up in that maintainer's git status the moment it
     ;; lands, and the next thing staged sweeps it into their commit. Excluding
     ;; first means the interval in which that can happen does not exist.
-    (let ((exclude (repair-repo-exclude
-                    root
-                    :template-patterns (%exclude-patterns profile catalog)
-                    :dry-run silent)))
+    (let* ((exclude-set (%exclude-patterns profile catalog))
+           (exclude (repair-repo-exclude root
+                                         :template-patterns exclude-set
+                                         :dry-run silent)))
 
       (dolist (deviation (assessment-deviations assessment))
         (if (null policy)
@@ -729,13 +1028,20 @@ Returns a DOCTOR-REPORT."
                         (lambda () (signal-deviation deviation))
                         :policy policy)
                   (:repaired
-                   (multiple-value-bind (entries problems keys)
-                       (%repair-deviation deviation root catalog bindings jail
-                                          dry-run severity exclude
-                                          (disposition-gate-profile declared))
-                     (dolist (entry entries) (push entry changed))
-                     (dolist (problem problems) (push problem unresolved))
-                     (dolist (key keys) (pushnew key kept))))
+                   (if (%baseline-deviation-p deviation)
+                       (multiple-value-bind (entry problem report)
+                           (%repair-baseline deviation root catalog bindings
+                                             jail dry-run declared severity)
+                         (setf baseline report)
+                         (when entry (push entry changed))
+                         (when problem (push problem unresolved)))
+                       (multiple-value-bind (entries problems keys)
+                           (%repair-deviation deviation root catalog bindings
+                                              jail dry-run severity exclude
+                                              (disposition-gate-profile declared))
+                         (dolist (entry entries) (push entry changed))
+                         (dolist (problem problems) (push problem unresolved))
+                         (dolist (key keys) (pushnew key kept)))))
                   (:recorded-as-debt
                    (unless baseline
                      (multiple-value-bind (report reason)
@@ -767,6 +1073,20 @@ Returns a DOCTOR-REPORT."
                 (list :path source :disposition declared
                       :action-taken :already-present)))
 
+      ;; The managed declarations join the file the disposition was recorded
+      ;; in, after the record, so the path is already excluded. Only a repair
+      ;; writes them; the other policies add no declaration.
+      (setf envrc
+            (%ensure-envrc-declarations
+             root jail (or silent (not (eq policy :repair)))
+             (when (find :envrc changed :key (lambda (entry) (getf entry :item)))
+               (%item-content (catalog-item :envrc catalog) bindings severity
+                              (%repo-name root) profile root))))
+
+      ;; Every write above that changed a .envrc needs direnv allow before
+      ;; direnv loads the file again.
+      (setf envrc (%with-envrc-allow-step envrc recorded changed))
+
       ;; A post-condition on our own writes, not a finding about the repository.
       (verify-no-tracked-apparatus root profile catalog
                                    :already-tracked already-tracked)
@@ -795,6 +1115,9 @@ Returns a DOCTOR-REPORT."
          :exclude exclude
          :debt-baseline baseline
          :remote-added remote-added
+         :envrc envrc
+         :gitignore-leak (%gitignore-leak root catalog)
+         :not-in-record (%not-in-record exclude-set)
          :head-sha-before head-before
          :head-sha-after head-after
          :dry-run (and dry-run t))))))
