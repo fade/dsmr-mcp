@@ -434,12 +434,66 @@ try "xparked=1 does not count as parked" "rc=$RC out=$OUT" rc_nonzero
 try "xparked=1 is not reported as removed" "$OUT" lacks "removed:"
 
 fixture rm-refused
-fm remove alpha lambda
-try "a disabled member is not an active member" "rc=$RC out=$OUT" rc_nonzero
-try "the refusal says so" "$OUT" has "not an active member of alpha"
-try "the watcher was never called" "$(watch_log)" absent "$FMT_LOGS/watch.argv"
 fm remove alpha kappa
 try "a repository outside the fleet is refused" "rc=$RC out=$OUT" rc_nonzero
+try "the refusal says she is not a member" "$OUT" has "not a member of alpha"
+try "the watcher was never called" "$(watch_log)" absent "$FMT_LOGS/watch.argv"
+
+# A rerun after a partial failure completes the remaining steps.
+fixture rm-disabled
+config_sha=$(sha "$CFG/alpha.conf")
+fm remove alpha lambda
+try "remove on a disabled member proceeds" "rc=$RC out=$OUT" rc_is 0
+try "the report says the line was already disabled" "$OUT" has "config lambda already disabled"
+try "the park ran" "$(watch_log)" file_has "$FMT_LOGS/watch.argv" "--park --all-buses --agent lambda"
+try "the config is unchanged" "" same "$(sha "$CFG/alpha.conf")" "$config_sha"
+try "the report ends removed" "$OUT" last_line_is "removed: lambda (config line commented, watch parked on alpha)"
+
+fixture rm-rerun
+printf 'unparkable\n' >"$FMT_LOGS/watch-mode"
+fm remove alpha gamma
+try "the first remove fails to park" "rc=$RC out=$OUT" rc_nonzero
+printf 'running\n' >"$FMT_LOGS/watch-mode"
+fm remove alpha gamma
+try "the rerun completes the park" "rc=$RC out=$OUT" rc_is 0
+try "the rerun says the line was already disabled" "$OUT" has "config gamma already disabled"
+
+# A fleet whose scan starts every repository in its directory.
+scan_fixture() {
+    fixture "$1"
+    printf 'bus alpha\ndir %s\nscan yes\nmap %s\nexclude mu\n' "$WS" "$MAP" >"$CFG/alpha.conf"
+}
+
+note "remove and retire: a member started by the scan"
+scan_fixture rm-scanned
+fm remove alpha gamma
+try "remove on a scanned member exits 0" "rc=$RC out=$OUT" rc_is 0
+try "the config gains an exclude line" "$(cat "$CFG/alpha.conf")" file_has "$CFG/alpha.conf" "exclude gamma"
+try "the report names the exclude" "$OUT" has "config gamma excluded from the scan"
+try "she is parked" "$(watch_log)" file_has "$FMT_LOGS/watch.argv" "--park --all-buses --agent gamma"
+try "the refusal text is gone" "$OUT" lacks "not an active member"
+fm list alpha
+try "list shows her excluded" "$OUT" has "excluded  gamma"
+fm remove alpha gamma
+try "a rerun on the excluded member parks again and exits 0" "rc=$RC out=$OUT" rc_is 0
+try "the exclude line is not repeated" "" same "$(grep -c '^exclude gamma$' "$CFG/alpha.conf")" 1
+
+scan_fixture rt-scanned
+fm retire alpha gamma
+try "retire on a scanned member exits 0" "rc=$RC out=$OUT" rc_is 0
+try "the config gains an exclude line" "$(cat "$CFG/alpha.conf")" file_has "$CFG/alpha.conf" "exclude gamma"
+try "her map row is gone" "$(cat "$MAP")" file_lacks "$MAP" "=gamma="
+try "she is reaped" "$(watch_log)" file_has "$FMT_LOGS/watch.argv" "--reap --all-buses --agent gamma"
+scan_fixture rt-scanned-nomap
+sed -i '/^map /d' "$CFG/alpha.conf"
+fm retire alpha kappa
+try "retire on a scanned member of a fleet with no map exits 0" "rc=$RC out=$OUT" rc_is 0
+try "the exclude line is written" "$(cat "$CFG/alpha.conf")" file_has "$CFG/alpha.conf" "exclude kappa"
+scan_fixture rm-scan-outside
+mkdir -p "$G/elsewhere"
+mk_sister "$G/elsewhere/zeta"
+fm remove alpha "$G/elsewhere/zeta"
+try "a repository outside the scanned directory is refused" "rc=$RC out=$OUT" rc_nonzero
 
 # A failed identity probe refuses; the directory name is never the fallback.
 fixture rm-direnv-fails
@@ -504,6 +558,32 @@ try "a reap answer it does not know fails" "rc=$RC out=$OUT" rc_nonzero
 try "the failure says her watch was not reaped" "$OUT" has "her watch was not reaped"
 try "the failure says how to reap by hand" "$OUT" has "--reap --all-buses --agent gamma --namespace $WS/gamma/"
 try "the failure is not reported as retired" "$OUT" lacks "retired:"
+try "her config line is still there" "$(cat "$CFG/alpha.conf")" same "$(grep -c -x gamma "$CFG/alpha.conf")" 1
+try "her map row is still there" "$(cat "$MAP")" file_has "$MAP" "=gamma="
+printf 'running\n' >"$FMT_LOGS/watch-mode"
+fm retire alpha gamma
+try "a rerun after the failed reap completes" "rc=$RC out=$OUT" rc_is 0
+try "the rerun deleted her line" "$(cat "$CFG/alpha.conf")" same "$(grep -c 'gamma' "$CFG/alpha.conf")" 0
+try "the rerun deleted her row" "$(cat "$MAP")" file_lacks "$MAP" "=gamma="
+
+fixture rt-map-only
+sed -i '/^gamma$/d' "$CFG/alpha.conf"
+fm retire alpha gamma
+try "retire proceeds for a repository in the map only" "rc=$RC out=$OUT" rc_is 0
+try "her row is gone" "$(cat "$MAP")" file_lacks "$MAP" "=gamma="
+fixture rt-config-only
+sed -i '/=gamma=/d' "$MAP"
+fm retire alpha gamma
+try "retire proceeds for a repository in the config only" "rc=$RC out=$OUT" rc_is 0
+try "her line is gone" "$(cat "$CFG/alpha.conf")" same "$(grep -c 'gamma' "$CFG/alpha.conf")" 0
+fixture rt-config-only-nomap
+sed -i '/^map /d' "$CFG/alpha.conf"
+printf 'silent\n' >"$FMT_LOGS/watch-mode"
+fm retire alpha gamma
+try "a failed reap in a fleet with no map fails" "rc=$RC out=$OUT" rc_nonzero
+printf 'running\n' >"$FMT_LOGS/watch-mode"
+fm retire alpha gamma
+try "the rerun in a fleet with no map completes" "rc=$RC out=$OUT" rc_is 0
 
 fixture rt-silent
 printf 'silent\n' >"$FMT_LOGS/watch-mode"

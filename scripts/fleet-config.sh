@@ -462,3 +462,43 @@ _fc_set_member_locked() {
     fc_replace "$file" "$tmp" _fc_validate_config "$((dropped > 1 ? dropped : 1))" || return 1
     FC_RESULT=$state
 }
+
+# fc_add_exclude FILE WORKSPACE NAME: append an "exclude NAME" directive so the
+# fleet's scan leaves the repository NAME out. Sets FC_RESULT to excluded, or to
+# "already excluded" when the file names NAME and was not touched. Fails when
+# the file does not scan: exclude needs scan yes.
+fc_add_exclude() {
+    local file=$1 ws=$2 name=$3 rc=0
+    FC_VALIDATE_WS=$ws
+    fc_lock "$file" || return 1
+    _fc_add_exclude_locked "$file" "$name" || rc=$?
+    fc_unlock
+    return "$rc"
+}
+
+_fc_add_exclude_locked() {
+    local file=$1 name=$2 x tmp
+    local -a lines
+    fc_read "$file" "$FC_VALIDATE_WS" || return 1
+    ((FC_SCAN)) || {
+        printf '%s: %s: the fleet does not scan, so there is nothing to exclude from\n' "${FC_PROG:-fleet-config.sh}" "$file" >&2
+        return 1
+    }
+    for x in "${FC_EXCLUDES[@]}"; do
+        if [[ $x == "$name" ]]; then
+            FC_RESULT="already excluded"
+            return 0
+        fi
+    done
+    mapfile -t lines <"$file"
+    lines+=("exclude $name")
+    fc_mktmp "$file" || return 1
+    tmp=$FC_TMP
+    if ! fc_write_lines "$tmp" "${lines[@]}"; then
+        printf '%s: %s: cannot write the edited copy; the file is unchanged\n' "${FC_PROG:-fleet-config.sh}" "$file" >&2
+        rm -f -- "$tmp"
+        return 1
+    fi
+    fc_replace "$file" "$tmp" _fc_validate_config 0 || return 1
+    FC_RESULT=excluded
+}

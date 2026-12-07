@@ -16,8 +16,8 @@
 # the bus, not when her tab opens.
 #
 # remove parks her watch and comments her config line; the watcher is kept.
-# retire, run after her LEAVE, deletes her config line and map row and reaps
-# what watcher remains. Disenrolling her on the bus roster is an MCP act the
+# retire, run after her LEAVE, reaps what watcher remains, then deletes her
+# config line and map row. Disenrolling her on the bus roster is an MCP act the
 # leader's skill performs.
 #
 # The config file LEADER.conf is the record of who starts. The sister's
@@ -62,10 +62,15 @@ REPO is a name under $WORKSPACE, an absolute path, or a ~/ path.
           watcher stays. The map row stays, since a disabled member is still a
           member of record. Succeeds when the fleet's bus reads parked=1, or
           when no watcher was running. Never reaps and never disenrolls.
+          A member the fleet's scan starts has no line to comment: remove
+          writes an "exclude NAME" line instead. Safe to run again after a
+          failure: a disabled or excluded member goes straight to the park.
 
-  retire  run after her LEAVE: delete her config line and map row and reap
-          whatever watcher remains. Prints the disenroll the leader's skill
-          must do on the bus roster.
+  retire  run after her LEAVE: reap whatever watcher remains, then delete her
+          config line and map row (a scanned member gets an exclude line).
+          Prints the disenroll the leader's skill must do on the bus roster.
+          A failed reap changes nothing, and running retire again repeats
+          it. It runs for a repository in the config, the map, or the scan.
 
   Neither touches her repository or her planning directory.
 
@@ -207,6 +212,33 @@ refuse_scanned() {
         [[ $x != "$REPO_NAME" ]] || fail "$REPO_NAME is excluded from the scan of $FC_DIR in $FLEET_CONFIG; remove the exclude line first"
     done
     fail "$REPO_NAME is already started by the scan of $FC_DIR in $FLEET_CONFIG"
+}
+
+# scan_state: set SCAN_KIND for REPO_DIR to member (the scan starts her),
+# excluded (the scan names her in an exclude line), or none.
+SCAN_KIND=none
+scan_state() {
+    local x
+    SCAN_KIND=none
+    ((FC_SCAN)) || return 0
+    [[ ${REPO_DIR%/*} == "$(readlink -m -- "$FC_DIR")" ]] || return 0
+    for x in "${FC_EXCLUDES[@]}"; do
+        [[ $x != "$REPO_NAME" ]] || { SCAN_KIND=excluded; return 0; }
+    done
+    is_sister_dir "$REPO_DIR" && SCAN_KIND=member
+    return 0
+}
+
+# exclude_from_scan NAME: when the scan starts her, write an exclude line and
+# report it; an excluded repository is reported as already excluded.
+exclude_from_scan() {
+    case $SCAN_KIND in
+        member)
+            fc_add_exclude "$FLEET_CONFIG" "$WORKSPACE" "$1" || exit 1
+            printf 'config %s %s from the scan of %s\n' "$1" "$FC_RESULT" "$FC_DIR"
+            ;;
+        excluded) printf 'config %s already excluded from the scan of %s\n' "$1" "$FC_DIR" ;;
+    esac
 }
 
 # The fleet's map. Its Members table is the first table under a "* Members"
@@ -530,21 +562,34 @@ cmd_remove() {
     parse_args remove "$@"
     load_fleet "$M_LEADER"
     resolve_repo "$M_REPO"
-    local name=$REPO_NAME entry park_out live_out live line rc=0 buses='' none=0
+    local name=$REPO_NAME entry park_out live_out live line rc=0 buses='' none=0 how
     entry=$(config_entry)
     fc_member_state "$FLEET_CONFIG" "$WORKSPACE" "$entry"
-    [[ $FC_STATE == active ]] || fail "$name is not an active member of $M_LEADER (the config says $FC_STATE)"
+    scan_state
+    # A rerun after a partial failure finds her disabled or excluded already.
+    if [[ $FC_STATE == absent && $SCAN_KIND == none ]]; then
+        fail "$name is not a member of $M_LEADER (the config names no line for her and the scan does not start her)"
+    fi
     resolve_identity
 
     if ((M_DRY)); then
-        printf 'would config %s disabled in %s\n' "$name" "$FLEET_CONFIG"
+        case $FC_STATE in
+            active) printf 'would config %s disabled in %s\n' "$name" "$FLEET_CONFIG" ;;
+            disabled) printf 'would config %s already disabled in %s\n' "$name" "$FLEET_CONFIG" ;;
+        esac
+        [[ $SCAN_KIND != member ]] || printf 'would config %s excluded from the scan of %s in %s\n' "$name" "$FC_DIR" "$FLEET_CONFIG"
         printf 'would park %s: %s --all-buses --agent %s --namespace %s\n' "$name" "$WATCH --park" "$AGENT" "$NAMESPACE"
         printf 'would check %s: %s --check-live --bus %s\n' "$name" "$WATCH" "$FC_BUS"
         return 0
     fi
 
-    fc_set_member_state "$FLEET_CONFIG" "$WORKSPACE" "$entry" disabled || exit 1
-    printf 'config %s %s\n' "$name" "$FC_RESULT"
+    if [[ $FC_STATE != absent ]]; then
+        fc_set_member_state "$FLEET_CONFIG" "$WORKSPACE" "$entry" disabled || exit 1
+        printf 'config %s %s\n' "$name" "$FC_RESULT"
+    fi
+    exclude_from_scan "$name"
+    how='config line commented'
+    [[ $FC_STATE != absent ]] || how='excluded from the scan'
 
     park_out=$("$WATCH" --park --all-buses --agent "$AGENT" --namespace "$NAMESPACE" 2>&1) || rc=$?
     while IFS= read -r line; do
@@ -559,11 +604,12 @@ cmd_remove() {
     printf 'check %s %s\n' "$name" "$live"
 
     if [[ $live == "live "* ]] && has_field "$live" parked=1; then
-        printf 'removed: %s (config line commented, watch parked on %s)\n' "$name" "${buses:-$FC_BUS}"
+        printf 'removed: %s (%s, watch parked on %s)\n' "$name" "$how" "${buses:-$FC_BUS}"
     elif ((none)) && [[ $live == "dead "* ]] && ! has_field "$live" parked=1; then
-        printf 'removed: %s (config line commented, no watcher was running)\n' "$name"
+        printf 'removed: %s (%s, no watcher was running)\n' "$name" "$how"
     else
-        printf '%s: %s: her config line stays commented, but her watch is not parked: %s\n' "$PROG" "$name" "${live:-no answer from $WATCH}" >&2
+        printf '%s: %s: her config is changed (%s), but her watch is not parked: %s\n' "$PROG" "$name" "$how" "${live:-no answer from $WATCH}" >&2
+        printf 'Run remove again to retry the park.\n' >&2
         printf 'Park it by hand, then check for parked=1: %s\n' "$(by_hand --park)" >&2
         exit 1
     fi
@@ -583,31 +629,22 @@ cmd_retire() {
             [[ $i != "$name" ]] || in_map=1
         done
     fi
-    if [[ $FC_STATE == absent ]] && ((!in_map)); then
-        fail "$name is not a member of $M_LEADER (in neither $FLEET_CONFIG nor its map); nothing retired"
+    scan_state
+    if [[ $FC_STATE == absent && $SCAN_KIND == none ]] && ((!in_map)); then
+        fail "$name is not a member of $M_LEADER (in neither $FLEET_CONFIG nor its map, and the scan does not start her); nothing retired"
     fi
     resolve_identity
 
     if ((M_DRY)); then
-        printf 'would config %s absent (now %s) in %s\n' "$name" "$FC_STATE" "$FLEET_CONFIG"
-        printf 'would map %s row removed from %s\n' "$name" "${FC_MAP:-no map}"
         printf 'would reap %s: %s --all-buses --agent %s --namespace %s\n' "$name" "$WATCH --reap" "$AGENT" "$NAMESPACE"
+        printf 'would config %s absent (now %s) in %s\n' "$name" "$FC_STATE" "$FLEET_CONFIG"
+        [[ $SCAN_KIND != member ]] || printf 'would config %s excluded from the scan of %s in %s\n' "$name" "$FC_DIR" "$FLEET_CONFIG"
+        printf 'would map %s row removed from %s\n' "$name" "${FC_MAP:-no map}"
         return 0
     fi
 
-    fc_set_member_state "$FLEET_CONFIG" "$WORKSPACE" "$entry" absent || exit 1
-    printf 'config %s %s\n' "$name" "$FC_RESULT"
-    if [[ -n $FC_MAP ]]; then
-        map_remove "$FC_MAP" "$name" || exit 1
-        if [[ $MAP_RESULT == removed ]]; then
-            printf 'map %s row removed from %s\n' "$name" "$FC_MAP"
-        else
-            printf 'map %s not in %s\n' "$name" "$FC_MAP"
-        fi
-    else
-        printf 'map %s none (the config has no map line)\n' "$name"
-    fi
-
+    # The watcher goes first: a failed reap leaves the config and map as they
+    # were, so running retire again repeats it.
     reap_out=$("$WATCH" --reap --all-buses --agent "$AGENT" --namespace "$NAMESPACE" 2>&1) || rc=$?
     while IFS= read -r line; do
         [[ -n $line ]] || continue
@@ -618,9 +655,25 @@ cmd_retire() {
         esac
     done <<<"$reap_out"
     if [[ -n $bad ]] || ((!good || rc != 0)); then
-        printf '%s: %s: her config line and map row are gone, but her watch was not reaped (%s)\n' "$PROG" "$name" "${bad:-${reap_out:-no answer from $WATCH}}" >&2
-        printf 'Find what still runs for her and reap it by hand: %s\n' "$(by_hand --reap)" >&2
+        printf '%s: %s: her watch was not reaped (%s); her config line and map row are unchanged\n' "$PROG" "$name" "${bad:-${reap_out:-no answer from $WATCH}}" >&2
+        printf 'Find what still runs for her and reap it by hand, or run retire again: %s\n' "$(by_hand --reap)" >&2
         exit 1
+    fi
+
+    if [[ $FC_STATE != absent ]]; then
+        fc_set_member_state "$FLEET_CONFIG" "$WORKSPACE" "$entry" absent || exit 1
+        printf 'config %s %s\n' "$name" "$FC_RESULT"
+    fi
+    exclude_from_scan "$name"
+    if [[ -n $FC_MAP ]]; then
+        map_remove "$FC_MAP" "$name" || exit 1
+        if [[ $MAP_RESULT == removed ]]; then
+            printf 'map %s row removed from %s\n' "$name" "$FC_MAP"
+        else
+            printf 'map %s not in %s\n' "$name" "$FC_MAP"
+        fi
+    else
+        printf 'map %s none (the config has no map line)\n' "$name"
     fi
     printf 'retired: %s; disenroll her on bus %s (bus-roster, MCP) and close her tab\n' "$name" "$FC_BUS"
 }
