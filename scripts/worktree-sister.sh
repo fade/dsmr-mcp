@@ -24,8 +24,8 @@ set -euo pipefail
 PROGNAME=${0##*/}
 SELF_DIR=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
 SCRATCH_ROOT=${DSMR_SCRATCH_ROOT:-$HOME/SourceCode/lisp-scratch}
-# Ignored paths teardown may delete: compiled Lisp and the CI cache. Any other
-# ignored file refuses.
+# Ignored paths teardown deletes without a copy: compiled Lisp and the CI
+# cache. Any other ignored file is archived first.
 REGENERABLE_RE='(\.fasl$|^\.fasls/|^\.ci-cache/)'
 RESERVED=(default cursors watch roster members bus.wal broker.lock submit.ipc pub.ipc . ..)
 WORKSPACE=${LISP_WORKSPACE:-$HOME/SourceCode/lisp}
@@ -57,6 +57,34 @@ source_lib() {
 source_lib fleet-config.sh
 source_lib planning-bucket.sh
 
+# precious_files WT: print the ignored files of WT that are not regenerable,
+# NUL-separated, relative to WT. The .planning link and .envrc are not listed.
+precious_files() {
+    local rel
+    git -C "$1" ls-files -z --others --ignored --exclude-standard 2>/dev/null |
+        while IFS= read -r -d '' rel; do
+            [[ $rel != .planning && $rel != .envrc ]] || continue
+            if [[ $rel =~ $REGENERABLE_RE ]]; then continue; fi
+            printf '%s\0' "$rel"
+        done
+}
+
+# archive_ignored WT DEST: copy the files precious_files lists into DEST at the
+# same relative paths, keeping each file's mode. DEST and the directories made
+# under it are mode 700. Fails on the first copy that fails; the caller
+# removes DEST.
+archive_ignored() {
+    local wt=$1 dest=$2 rel
+    (
+        umask 077
+        mkdir -p -- "$dest" || exit 1
+        while IFS= read -r -d '' rel; do
+            if [[ $rel == */* ]]; then mkdir -p -- "$dest/${rel%/*}" || exit 1; fi
+            cp -pP -- "$wt/$rel" "$dest/$rel" || exit 1
+        done < <(precious_files "$wt")
+    )
+}
+
 usage() {
     cat <<EOF
 $PROGNAME - give a branch its own worktree and sister session.
@@ -87,8 +115,11 @@ create:
 teardown:
   Removes a sister's worktree once she has parked at its HEAD, left the bus, and
   stopped her watcher, and the worktree holds no modified or untracked files
-  and every commit is on a remote. Ignored files do not refuse; removal deletes
-  them, and a note lists them.
+  and every commit is on a remote. Ignored files never refuse. Compiled Lisp
+  (*.fasl, .fasls/) and .ci-cache/ are deleted with the worktree, and a note
+  lists them. Every other ignored file is copied into ignored-files/ beside her
+  records first, at the same relative paths and with its mode, and a note gives
+  the archive path and the count. When that copy fails nothing is removed.
   Her records move to sisters-retired/ in the bucket, and the branch is kept.
   The worktree's member line leaves the fleet config recorded at create.
 
@@ -497,25 +528,20 @@ cmd_teardown() {
     [[ -s $sdir/BLOCKED.md ]] && soft+=("$sdir/BLOCKED.md is open; resolve it first")
 
     # Work that exists only in this worktree.
-    local ignored=""
+    local ignored="" precious_n=0
     if ((listed)) && [[ -d $wt ]]; then
-        # Modified and untracked files refuse. Ignored files are regenerable
-        # caches: git worktree remove deletes them, so they are listed in a note.
+        # Modified and untracked files refuse. Regenerable ignored caches are
+        # deleted with the worktree and listed in a note; every other ignored
+        # file is archived with her records before the removal.
         local dirty
         dirty=$(git -C "$wt" status --porcelain --untracked-files=all 2>/dev/null || true)
         [[ -z $dirty ]] ||
             soft+=("$wt holds uncommitted or untracked files: $(head -3 <<<"$dirty" | tr '\n' ' ')")
-        local ignored_all precious
+        local ignored_all
         ignored_all=$(git -C "$wt" ls-files --others --ignored --exclude-standard 2>/dev/null |
                       grep -vxE '\.planning|\.envrc' || true)
         ignored=$(grep -E "$REGENERABLE_RE" <<<"$ignored_all" || true)
-        precious=$(grep -vE "$REGENERABLE_RE" <<<"$ignored_all" | grep -v '^$' || true)
-        if [[ -n $precious ]]; then
-            local n_precious more=""
-            n_precious=$(grep -c '' <<<"$precious")
-            ((n_precious > 5)) && more=" (and $((n_precious - 5)) more)"
-            soft+=("$wt holds $n_precious ignored file(s) that are not regenerable caches: $(head -5 <<<"$precious" | paste -sd' ')$more")
-        fi
+        precious_n=$(precious_files "$wt" | tr -cd '\0' | wc -c)
         local unpushed
         unpushed=$(git -C "$wt" rev-list --count HEAD --not --remotes 2>/dev/null || echo unknown)
         [[ $unpushed == 0 ]] ||
@@ -554,12 +580,27 @@ cmd_teardown() {
     if ((dry)); then
         printf 'would remove the worktree %s (branch %s is kept)\n' "$wt" "$branch"
         printf 'would archive %s to %s\n' "$sdir" "$archive"
+        if ((precious_n > 0)); then
+            printf 'would archive %d ignored file(s) in %s/ignored-files\n' "$precious_n" "$archive"
+        fi
         if [[ -f $conf ]]; then
             printf 'would remove the member line for %s from %s\n' "$wt" "$conf"
         else
             printf 'would change no config: %s does not exist\n' "$conf"
         fi
         return 0
+    fi
+
+    # Ignored files that are not regenerable travel with her records. A failed
+    # copy refuses before anything is removed.
+    local kept_ignored=$sdir/ignored-files
+    if ((precious_n > 0)); then
+        [[ ! -e $kept_ignored ]] ||
+            refuse "$kept_ignored already exists; nothing was removed, inspect it by hand"
+        if ! archive_ignored "$wt" "$kept_ignored"; then
+            rm -rf -- "$kept_ignored"
+            refuse "cannot copy the ignored files of $wt to $kept_ignored; nothing was removed"
+        fi
     fi
 
     # The links go first and alone, so nothing below can reach the bucket. The
@@ -584,12 +625,16 @@ cmd_teardown() {
             mkdir -p -- "${hookdir%/*}" && ln -s -- "$hooktarget" "$hookdir"
         fi
         [[ -n $target ]] && ln -s -- "$target" "$link"
+        if ((precious_n > 0)); then rm -rf -- "$kept_ignored"; fi
         refuse "git worktree remove $wt failed; the .planning links are restored"
     fi
     mkdir -p -- "$bucket/sisters-retired"
     mv -- "$sdir" "$archive"
 
     printf 'removed   %s\nbranch    %s (kept)\narchived  %s\n' "$wt" "$branch" "$archive"
+    if ((precious_n > 0)); then
+        printf 'note: archived %d ignored file(s) in %s/ignored-files\n' "$precious_n" "$archive"
+    fi
     if ((left_forced)); then
         printf 'she never left the bus; disenroll her with:\n'
         printf '  bus-roster {"action": "disenroll", "agent": "%s/%s", "bus": "%s"}\n' "$wt" "$name" "$bus"

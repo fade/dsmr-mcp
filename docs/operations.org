@@ -889,10 +889,13 @@ uncomments the config line.
    never overrides that. Short of =--force=, it also refuses when the sister has
    not left, when its park record does not hold exactly one =sha:= line naming
    the worktree's HEAD, when the worktree holds uncommitted or untracked files,
-   or when a commit is on no remote. Ignored files refuse too, unless every one
-   is regenerable (=*.fasl=, =.fasls/=, =.ci-cache/=): then a note lists what
-   removal deletes. Any other ignored file, such as a handoff file or a
-   research directory, refuses and is named; =--force= removes it anyway.
+   or when a commit is on no remote. Ignored files never refuse. Regenerable
+   files (=*.fasl=, =.fasls/=, =.ci-cache/=) are deleted with the worktree, and
+   a note lists them. Every other ignored file, such as a handoff file,
+   =.claude/settings.local.json=, or a research directory, is first copied to
+   =ignored-files/= in the sister's archive under =sisters-retired=, at the same
+   relative path and with the same mode, and a note gives the archive path and
+   the count. When that copy fails, teardown refuses and removes nothing.
    Teardown keeps the branch and
    moves the sister's records to =sisters-retired= in the planning bucket. Its
    =config= line reads =held no line=, because =retire= already deleted it.
