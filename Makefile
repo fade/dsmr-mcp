@@ -532,7 +532,7 @@ test-sister-stall-check:
 test-sisters-fleet-members:
 	@bash tests/scripts/sisters-fleet-members-test.sh
 
-## test-fleet-member: check fleet-member.sh adds, removes, retires, lists and checks members in scratch fleets.
+## test-fleet-member: check fleet-member.sh adds, removes, retires, lists, and checks members in scratch fleets.
 ##
 ##   Runs the real bus tag script against scratch repositories with a scratch
 ##   config and map. direnv, the launcher, the host check, and the bus watcher
@@ -605,7 +605,7 @@ check-hooks:
 ##   $(BINDIR) is the one that actually runs; this tree is where it is
 ##   maintained. The wrapper finds its config grammar, fleet-config.sh, beside
 ##   itself in a checkout and under ../lib/dsmr-mcp once installed, so the
-##   library is deployed first, to $(LIBDIR). That lookup assumes BINDIR is
+##   library is deployed first, to $(LIBDIR). That lookup requires BINDIR to be
 ##   $$(PREFIX)/bin. Each fleet's members and settings live in the operator's
 ##   file under $(FLEET_CONFIG_DIR), created from the shipped example only when
 ##   absent so the operator's edits are never replaced.
@@ -672,8 +672,8 @@ check-sisters:
 ##   A leader runs it by name to give a branch its own worktree and sister, so
 ##   the copy under $(BINDIR) is the one that runs. The helper finds
 ##   fleet-config.sh and planning-bucket.sh under ../lib/dsmr-mcp once
-##   installed, so the libraries go to $(LIBDIR) first, and that lookup assumes
-##   BINDIR is $$(PREFIX)/bin. The leader deploys it after review. Install
+##   installed, so the libraries go to $(LIBDIR) first, and that lookup requires
+##   BINDIR to be $$(PREFIX)/bin. The leader deploys it after review. Install
 ##   atomically: a half-written helper can leave a worktree with no
 ##   registration, which teardown cannot find.
 install-worktree-sister:
@@ -732,7 +732,7 @@ install-adopt-repo:
 	mv -f "$(BINDIR)/.adopt-repo.sh.tmp" "$(BINDIR)/adopt-repo.sh"; \
 	echo "installed $(BINDIR)/adopt-repo.sh"
 
-## check-adopt-repo: report whether the deployed adoption script, libraries and hooks match this tree.
+## check-adopt-repo: report whether the deployed adoption script, libraries, and hooks match this tree.
 ##
 ##   Never edits. A DIFFERS line may mean the deployed copy is the newer one;
 ##   read the diff before deploying over it.
@@ -756,7 +756,7 @@ check-adopt-repo:
 ##   A leader runs fleet-member.sh by name to add, remove, or retire a sister
 ##   on a running fleet, so the copy under $(BINDIR) is the one that runs. The
 ##   script finds fleet-config.sh under ../lib/dsmr-mcp once installed, so the
-##   library goes to $(LIBDIR), and that lookup assumes BINDIR is
+##   library goes to $(LIBDIR), and that lookup requires BINDIR to be
 ##   $$(PREFIX)/bin. The leader deploys after review. Install atomically: a
 ##   half-written script can leave a fleet's config and map out of step.
 install-fleet-member:
