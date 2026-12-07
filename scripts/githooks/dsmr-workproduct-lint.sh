@@ -38,12 +38,12 @@
 # A repository can exempt files from the planning-path check, and from that
 # check only, by listing literal paths, one per line, in a tracked file at its
 # root named .dsmr-workproduct-planning-exempt (# starts a comment): a file, or
-# a directory with a trailing slash. The attribution, strict and style checks
+# a directory with a trailing slash. The attribution, strict, and style checks
 # still run on listed files. The list is read from HEAD: an unstaged or staged
 # edit exempts nothing, and an added or changed list applies from the next
-# commit. An entry with a glob character, a leading colon, a . or .. component,
-# or an absolute path is refused with a printed notice and the other entries
-# still apply. The list file is always scanned, even when it lists itself. A
+# commit. An entry with a glob character, a leading colon, an absolute path, a
+# . or .. or empty component, or a bare name that is a directory at HEAD is
+# refused with a printed notice and the other entries still apply. The list file is always scanned, even when it lists itself. A
 # repository with no list at HEAD gets the full check.
 
 set -u
@@ -284,7 +284,7 @@ exempt_entry_literal() {
 }
 
 # planning_exempt_excludes: set the array plan_ex to one exclude pathspec per
-# accepted entry of the staged list. A refused entry prints a notice.
+# accepted entry of the list at HEAD. A refused entry prints a notice.
 planning_exempt_excludes() {
   local line reason
   plan_ex=()
@@ -554,7 +554,7 @@ EOF
   Disable strict tier here:    git config --bool dsmr.workproductlint.strict false
 EOF
     if [ "$plan_blocked" = 1 ]; then
-      echo "  Path held as data:           list the file in .dsmr-workproduct-planning-exempt"
+      echo "  Path held as data:           commit .dsmr-workproduct-planning-exempt naming the file first, then the file"
     fi
     return 1
   fi

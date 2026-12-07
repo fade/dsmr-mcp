@@ -134,9 +134,10 @@ run_case() {
   git -C "$repo" clean -fdq
 }
 
-# 1. No list in the index: the full check.
+# 1. No list at HEAD: the full check, and the hint names the order that works.
 put tests/exclude/fixtures/exclude-record/exclude "$PLANLINE"
-run_case "no list: listed path refused" refused "AI-attribution or" "$PLANLINE"
+run_case "no list: listed path refused" refused "AI-attribution or" "$PLANLINE" \
+  "commit .dsmr-workproduct-planning-exempt naming the file first, then the file"
 
 # 2. The repository's own list passes the lint, and becomes the base.
 put_list
@@ -167,7 +168,7 @@ put tests/exclude/attribution.lisp ";; ${ATTR}"
 run_case "listed file: attribution refused" refused "$ATTR"
 
 # The list in force is the one in HEAD. use_list ENTRY...: make a commit holding
-# the repository's own list plus the given entries the new base; the commit
+# the repository's own list plus the given entries, and make it the new base; the commit
 # skips the hooks because the entries under test are not the subject of it.
 put tests/exclude/keep.txt "keep"
 git -C "$repo" commit -q --no-verify -m "a tracked directory"
