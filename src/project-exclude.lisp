@@ -216,13 +216,33 @@ blanks following it, starts with PREFIX."
          (and (>= (length text) (length prefix))
               (string= prefix text :end2 (length prefix))))))
 
-(defun %section-patterns (lines start)
-  "Return the patterns on LINES after index START, up to the next comment line."
-  (parse-exclude-patterns
-   (format nil "~{~A~%~}"
-           (loop for line in (nthcdr (1+ start) lines)
-                 until (%comment-line-p (%trim line))
-                 collect line))))
+(defun %pattern-line-p (line)
+  "Return true when LINE holds a pattern: neither blank nor a comment."
+  (let ((trimmed (and line (%trim line))))
+    (and trimmed
+         (string/= "" trimmed)
+         (not (%comment-line-p trimmed)))))
+
+(defun %section-patterns (lines start headers)
+  "Return the patterns on LINES after index START, up to the section's end.
+
+The section ends at the next index in HEADERS, the configured header indices,
+or at a header-shaped comment line: any comment line except a note, which has a
+pattern line directly before it and directly after it. The patterns after a
+note are read."
+  (let ((all (coerce lines 'vector)))
+    (flet ((note-p (index)
+             (and (< 0 index (1- (length all)))
+                  (%pattern-line-p (aref all (1- index)))
+                  (%pattern-line-p (aref all (1+ index))))))
+      (parse-exclude-patterns
+       (format nil "~{~A~%~}"
+               (loop for index from (1+ start) below (length all)
+                     for line = (aref all index)
+                     until (or (member index headers)
+                               (and (%comment-line-p (%trim line))
+                                    (not (note-p index))))
+                     collect line))))))
 
 (defun %read-record-lines (path)
   "Return the lines of the record file at PATH.
@@ -260,19 +280,24 @@ file order.
 
 SECTIONS is a list of header prefixes. A header is a comment line whose text,
 after the #\\# and any blanks, starts with a prefix. A section holds the pattern
-lines after its header up to the next comment line of any kind, so an entry
-under any other header is never returned.
+lines after its header up to the next configured header or the next
+header-shaped comment line, which opens another block such as the record's
+project-local entries. A comment line with a pattern line directly before and
+directly after it is a note inside the section, not a header: the entries after
+it are read, so a note never drops the rest of a section. Every other comment
+line is header-shaped, so an entry under an unconfigured header is never
+returned unless that header sits between two pattern lines.
 
 Each prefix must match exactly one header and the sections together must hold a
 pattern. Signals a subtype of EXCLUDE-RECORD-ERROR otherwise, or when SECTIONS
 is empty or the file cannot be read."
-  (unless sections
-    (error 'exclude-record-unconfigured :path path))
+  (unless sections (error 'exclude-record-unconfigured :path path))
   (let* ((lines (%read-record-lines path))
-         (patterns (loop for start in (%section-starts lines sections path)
-                         append (%section-patterns lines start))))
-    (unless patterns
-      (error 'exclude-record-empty :path path))
+         (starts (%section-starts lines sections path))
+         (patterns
+          (loop for start in starts
+                append (%section-patterns lines start starts))))
+    (unless patterns (error 'exclude-record-empty :path path))
     patterns))
 
 (defun template-exclude-patterns ()

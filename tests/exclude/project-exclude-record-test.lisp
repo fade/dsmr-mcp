@@ -383,15 +383,27 @@ project-local header is not."
       (true (member "new-tool-state/" patterns :test #'string=))
       (false (member "leaked-local/" patterns :test #'string=)))))
 
-(define-test a-plain-comment-ends-a-section
-  "A section ends at the next comment line of any kind, so a pattern after a
-plain comment inside a configured section is not read."
+(define-test a-sub-comment-inside-a-section-keeps-its-entries
+  "A comment with a pattern line directly before and after it is a note inside
+the configured section, so the patterns after it are still read."
   (with-planted-record (path (%replace-once (%fixture-text)
                                             (format nil ".envrc~%")
                                             (format nil ".envrc~%# a note~%")))
     (let ((patterns (record-exclude-patterns path +record-sections+)))
       (true (member ".envrc" patterns :test #'string=))
-      (false (member "prompts/" patterns :test #'string=)))))
+      (true (member "prompts/" patterns :test #'string=))
+      (is equal +record-patterns+ patterns
+          "the comment adds nothing and drops nothing"))))
+
+(define-test a-comment-after-a-blank-line-ends-a-section
+  "A comment line with a blank line before it is header-shaped, so it ends the
+configured section above it and the entries under it are not read."
+  (with-planted-record (path (%replace-once (%fixture-text)
+                                            (format nil "prompts/~%")
+                                            (format nil "prompts/~%~%# another tool~%other-local/~%")))
+    (let ((patterns (record-exclude-patterns path +record-sections+)))
+      (true (member "prompts/" patterns :test #'string=))
+      (false (member "other-local/" patterns :test #'string=)))))
 
 (define-test a-misconfigured-record-writes-nothing
   "A repair under a record that drifted, or under no sections, leaves the
