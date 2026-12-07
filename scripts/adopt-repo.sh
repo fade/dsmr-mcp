@@ -468,12 +468,14 @@ trust_rewrite_ok() {
 # 600, build the change beside FILE, replace FILE only when it did not change
 # meanwhile (three tries), then re-read the flag.
 cmd_trust() {
-    local file=$1 key=$REPO tmp bak old_umask id0 id1 vok built=0
+    local file=$1 key=$REPO tmp bak old_umask id0 id1 vok built=0 named=$1
     [[ $DISPOSITION != contributing ]] ||
         refuse "$REPO is a contributing repository; trust is left to the stall check"
     command -v jq >/dev/null || unsupported "jq not found on PATH"
     [[ -f $file ]] || refuse "no Claude Code config at $file; pass --claude-config FILE"
     # Write through a symlink to its target, so the link survives the replace.
+    # The backup stays beside the path as named: a link into a dotfiles working
+    # tree would otherwise put a copy of the config in that tree.
     file=$(readlink -f -- "$file")
     case $(trust_state "$file") in
         yes) printf 'trust %s already trusted\n' "$key"; return 0 ;;
@@ -482,7 +484,7 @@ cmd_trust() {
 
     old_umask=$(umask)
     umask 077
-    bak=$file.bak-adopt-$(date -u +%Y%m%dT%H%M%SZ)
+    bak=$named.bak-adopt-$(date -u +%Y%m%dT%H%M%SZ)
     cp -- "$file" "$bak"
     chmod 600 -- "$bak"
     [[ $(stat -c %a -- "$bak") == 600 ]] || refuse "backup $bak is not mode 600; remove it and check the umask"

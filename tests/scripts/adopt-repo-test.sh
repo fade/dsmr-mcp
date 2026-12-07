@@ -551,6 +551,12 @@ EOF
         test "$(readlink "$WORK/cfg-link/.claude.json")" = "$WORK/cfg-link-real/dotfiles-claude.json"
     try "the target holds the flag true" "" test "$(flag_of "$WORK/cfg-link-real/dotfiles-claude.json" "$R")" = true
     try "the target stays mode 600" "" test "$(mode_of "$WORK/cfg-link-real/dotfiles-claude.json")" = 600
+    # The backup sits beside the path as named, never beside the target.
+    try "the backup is beside the symlink" "" test "$(backups_of "$WORK/cfg-link/.claude.json" | wc -l)" -eq 1
+    try "no backup lands beside the symlink's target" "" test "$(backups_of "$WORK/cfg-link-real/dotfiles-claude.json" | wc -l)" -eq 0
+    try "nothing but the target is left in the target's directory" "$(ls -A "$WORK/cfg-link-real")" \
+        test "$(ls -A "$WORK/cfg-link-real")" = dotfiles-claude.json
+    try "the backup is mode 600" "" test "$(mode_of "$(backups_of "$WORK/cfg-link/.claude.json")")" = 600
 
     try "no case printed the secret" "" lacks "$ALLOUT" "$SENTINEL"
     BACKUPS_AFTER=$(count_orig_backups)
