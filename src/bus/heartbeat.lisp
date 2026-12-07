@@ -16,13 +16,17 @@
 ;;;; a beat that cannot be written is dropped rather than allowed to take the
 ;;;; watch down.
 ;;;;
-;;;; This is a leaf. It uses #:cl and the ZeroMQ-free envelope leaf (for the id
-;;;; encoding the beat filename is keyed on), and nothing else. The standalone
-;;;; watcher binary WRITES the beat and the MCP core READS it, so the two must
-;;;; agree on the filename and format byte for byte — one implementation shared
-;;;; between writer and reader is exactly what keeps them from drifting. Pulling
-;;;; the ZeroMQ transport in here would break the watcher, which deliberately
-;;;; links no libzmq.
+;;;; Beside the beat sits the server hello, which the MCP server writes for the
+;;;; same identity when it comes up, so a probe can tell a watcher with a server
+;;;; behind it from one without.
+;;;;
+;;;; This is a leaf. It uses #:cl and the ZeroMQ-free envelope, selector,
+;;;; inert-read and host-file leaves, and nothing else. The standalone watcher
+;;;; binary WRITES the beat and the MCP core READS it, so the two must agree on
+;;;; the filename and format byte for byte: one implementation shared between
+;;;; writer and reader is what keeps them from drifting. Pulling the ZeroMQ
+;;;; transport in here would break the watcher, which deliberately links no
+;;;; libzmq.
 
 (eval-when (:compile-toplevel :load-toplevel :execute)
   (require :sb-posix))
@@ -31,13 +35,15 @@
   (:use #:cl)
   (:local-nicknames (#:envelope #:dsmr-mcp/src/bus/envelope)
                     (#:selector #:dsmr-mcp/src/bus/selector)
-                    (#:inert-read #:dsmr-mcp/src/bus/inert-read))
+                    (#:inert-read #:dsmr-mcp/src/bus/inert-read)
+                    (#:hostfiles #:dsmr-mcp/src/bus/hostfiles))
   (:export #:default-watch-dir
            #:beat-path
            #:write-beat
            #:remove-beat
            #:beat-status
            #:beat-liveness
+           #:watch-self-id
            #:hello-path
            #:write-hello
            #:read-hello
@@ -130,6 +136,13 @@
 ;;; it comes up addressable, so a probe can tell a live watcher with a server
 ;;; behind it from one whose session never loaded its verbs.
 
+(defun watch-self-id (namespace name)
+  "The bus id a watcher keys its files on for agent NAME in NAMESPACE: the
+   <namespace>/<name> id with doubled and trailing separators removed. The
+   watcher resolves --agent and --namespace through this, and the MCP server
+   names its hello with it, so both name the same files."
+  (hostfiles:normalise-agent-id (envelope:agent-id namespace :name name)))
+
 (defun hello-path (self-id watch-dir)
   "The server hello file for SELF-ID under WATCH-DIR: the encoded id with a
    .hello suffix, beside the beat BEAT-PATH names for the same id."
@@ -153,7 +166,10 @@
          (with-open-file (out temp :direction :output
                                    :if-exists :supersede
                                    :if-does-not-exist :create)
+           ;; Not readably: a non-simple string would print as #A syntax,
+           ;; which the state-file reader refuses.
            (with-standard-io-syntax
+             (setf *print-readably* nil)
              (prin1 (list :pid (sb-posix:getpid)
                           :bus bus
                           :agent agent

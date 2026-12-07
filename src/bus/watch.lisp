@@ -1147,7 +1147,7 @@ detached watcher, its pid file.
                                    reads the wrong cursor."
                                   cwd)
                            cwd))))
-               (envelope:agent-id namespace :name name))))))))
+               (heartbeat:watch-self-id namespace name))))))))
 
 (defun %cursor-path (self-id cursors-dir)
   "Where SELF-ID's durable cursor lives under CURSORS-DIR. The filename is the

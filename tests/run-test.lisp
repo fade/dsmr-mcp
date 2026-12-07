@@ -13,7 +13,21 @@
                 #:resolve-mode
                 #:%check-remote-bind
                 #:transport-not-implemented-error
-                #:invalid-config-value)
+                #:invalid-config-value
+                ;; internal: the server hello written at startup and removed
+                ;; at exit.
+                #:%maybe-start-bus-listener
+                #:%remove-server-hello
+                #:*server-hello-path*)
+  (:import-from #:dsmr-mcp/src/bus/heartbeat
+                #:hello-path
+                #:read-hello)
+  ;; The watcher's own identity and directory rules, for parity with the
+  ;; server's hello.
+  (:import-from #:dsmr-bus-watch/src/bus/watch
+                #:%parse-args
+                #:%resolve-self-id
+                #:default-watch-dir)
   (:import-from #:dsmr-mcp/tests/support/env-fixture
                 #:with-clean-resolution-env))
 
@@ -281,3 +295,94 @@ and produces the :parallel keyword, matching the startup resolution path."
       (if old-val
           (setf (uiop:getenv "DSMR_ATTACH_CONCURRENCY") old-val)
           (setf (uiop:getenv "DSMR_ATTACH_CONCURRENCY") "")))))
+
+;;; ---------------------------------------------------------------------------
+;;; Server hello
+;;;
+;;; Every test runs on a scratch state home whose probe bus cannot be joined: a
+;;; regular file stands where the bus's cursors directory goes, so the listener
+;;; start fails before any broker is spawned, and the watch directory the hello
+;;; goes to stays writable.
+;;; ---------------------------------------------------------------------------
+
+(defun call-with-unjoinable-bus (agent thunk)
+  "Run THUNK with a scratch XDG_STATE_HOME, DSMR_BUS_AGENT set to AGENT (NIL
+   leaves it empty), DSMR_BUS_SELECTOR set to hello-probe, that bus's root
+   blocked for joining, and no exit hooks. The server hello state and the exit
+   hooks are restored afterwards."
+  (let ((previous-home (uiop:getenv "XDG_STATE_HOME"))
+        (previous-hooks sb-ext:*exit-hooks*)
+        (home (ensure-directories-exist
+               (merge-pathnames
+                (format nil "dsmr-run-hello-~D-~D/"
+                        (sb-posix:getpid)
+                        (random 100000000 (make-random-state t)))
+                (uiop:temporary-directory))))
+        (*server-hello-path* nil))
+    (with-clean-resolution-env
+      (unwind-protect
+           (progn
+             (setf sb-ext:*exit-hooks* '())
+             (sb-posix:setenv "XDG_STATE_HOME" (namestring home) 1)
+             (when agent (setf (uiop:getenv "DSMR_BUS_AGENT") agent))
+             (setf (uiop:getenv "DSMR_BUS_SELECTOR") "hello-probe")
+             (let ((root (merge-pathnames "dsmr-mcp/bus/hello-probe/" home)))
+               (ensure-directories-exist root)
+               (with-open-file (out (merge-pathnames "cursors" root)
+                                    :direction :output
+                                    :if-does-not-exist :create)
+                 (write-string "blocks the bus" out)))
+             (funcall thunk))
+        (setf sb-ext:*exit-hooks* previous-hooks)
+        (if previous-home
+            (sb-posix:setenv "XDG_STATE_HOME" previous-home 1)
+            (ignore-errors (sb-posix:unsetenv "XDG_STATE_HOME")))
+        (ignore-errors (uiop:delete-directory-tree home :validate t))))))
+
+(defmacro with-unjoinable-bus ((agent) &body body)
+  `(call-with-unjoinable-bus ,agent (lambda () ,@body)))
+
+(defun watcher-hello-path (agent namespace)
+  "Where the watcher started with --agent AGENT --namespace NAMESPACE on the
+   hello-probe bus looks for its server's hello."
+  (hello-path (%resolve-self-id
+               (%parse-args (list "--agent" agent "--namespace" namespace)))
+              (default-watch-dir "hello-probe")))
+
+(define-test the-server-writes-a-hello-under-the-watcher-identity
+  (with-unjoinable-bus ("probe")
+    (%maybe-start-bus-listener #p"/tmp/x/" nil)
+    (let ((expected (watcher-hello-path "probe" "/tmp/x/")))
+      (is string= (namestring expected)
+          (and *server-hello-path* (namestring *server-hello-path*)))
+      (let ((hello (read-hello expected)))
+        (is eql (sb-posix:getpid) (getf hello :pid))
+        (is equal "hello-probe" (getf hello :bus))
+        (is equal "probe" (getf hello :agent))))))
+
+(define-test a-failed-listener-start-still-leaves-the-hello
+  ;; The server is up and serving even when its listener is not.
+  (with-unjoinable-bus ("probe")
+    (%maybe-start-bus-listener #p"/tmp/x/" nil)
+    (false (member 'dsmr-mcp/src/bus-listener:stop-bus-listener
+                   sb-ext:*exit-hooks*)
+           "the bus was joinable, so this test proved nothing")
+    (true (probe-file (watcher-hello-path "probe" "/tmp/x/")))))
+
+(define-test no-agent-means-no-hello
+  (with-unjoinable-bus (nil)
+    (%maybe-start-bus-listener #p"/tmp/x/" nil)
+    (false *server-hello-path*)
+    (false (directory (merge-pathnames "*.hello"
+                                       (default-watch-dir "hello-probe"))))))
+
+(define-test the-exit-hook-removes-the-hello
+  (with-unjoinable-bus ("probe")
+    (%maybe-start-bus-listener #p"/tmp/x/" nil)
+    (let ((path (watcher-hello-path "probe" "/tmp/x/")))
+      (true (probe-file path))
+      (true (member '%remove-server-hello sb-ext:*exit-hooks*))
+      (mapc #'funcall (remove '%remove-server-hello sb-ext:*exit-hooks*
+                              :test-not #'eq))
+      (false (probe-file path))
+      (false *server-hello-path*))))

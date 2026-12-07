@@ -14,7 +14,8 @@
 
 (defpackage #:dsmr-mcp/src/run
   (:use #:cl)
-  (:local-nicknames (#:ubiquitous #:ubiquitous))
+  (:local-nicknames (#:ubiquitous #:ubiquitous)
+                    (#:heartbeat #:dsmr-mcp/src/bus/heartbeat))
   (:import-from #:dsmr-mcp/src/transport/stdio
                 #:serve-streams
                 #:isolate-stdio-wire)
@@ -337,6 +338,32 @@ as absent, the same convention the other DSMR_* env reads use."
     (when (and value (plusp (length value)))
       value)))
 
+(defvar *server-hello-path* nil
+  "The server hello this process wrote, or NIL when it wrote none.")
+
+(defun %write-server-hello (root agent bus)
+  "Write this server's hello for AGENT in ROOT's namespace on BUS and return
+   its path, or NIL when it was not written. The path is the one a watcher
+   started with --agent AGENT --namespace ROOT on BUS reads: the identity comes
+   from HEARTBEAT:WATCH-SELF-ID, the rule the watcher resolves by."
+  (let ((path (heartbeat:hello-path (heartbeat:watch-self-id root agent)
+                                    (heartbeat:default-watch-dir bus))))
+    (and (heartbeat:write-hello path :bus bus :agent agent)
+         path)))
+
+(defun %remove-server-hello ()
+  "Remove the hello in *SERVER-HELLO-PATH* when this process wrote it, and
+   clear the variable. Run as an exit hook. A hello another process has since
+   written over it is left in place. Never signals."
+  (let ((path *server-hello-path*))
+    (when path
+      (ignore-errors
+       (let ((hello (heartbeat:read-hello path)))
+         (when (and hello (eql (getf hello :pid) (sb-posix:getpid)))
+           (heartbeat:remove-hello path))))
+      (setf *server-hello-path* nil)))
+  (values))
+
 (defun %maybe-start-bus-listener (resolved-root session)
   "Start the background bus listener when this server is addressable on the bus.
 
@@ -354,9 +381,23 @@ falls back to the shared bus: the listener simply does not start, and the server
 serves. stop-bus-listener is registered as an exit hook so the listener is
 released on a process exit. The listener survives a rung-1 reset:
 reset-local-backends never references the listener thread or its agent, so a
-local reset leaves the cross-session command path intact."
+local reset leaves the cross-session command path intact.
+
+Before the listener starts, and apart from it, the server writes its hello under
+the watch directory of the same bus (see %WRITE-SERVER-HELLO). The hello asserts
+that an MCP server for this identity is up on that bus, so the watcher's
+--check-live can tell a session with bus verbs from one without. It is written
+even when the listener then fails to start, since the server still serves, and
+a failure to write it never stops the server. An exit hook removes it; a crash
+leaves it behind, and readers check the pid in it."
   (let ((own-name (%env-bus-agent)))
     (when (and resolved-root own-name)
+      (let ((hello (ignore-errors
+                    (%write-server-hello (namestring resolved-root) own-name
+                                         (session-bus)))))
+        (when hello
+          (setf *server-hello-path* hello)
+          (pushnew '%remove-server-hello sb-ext:*exit-hooks*)))
       (ignore-errors
        (start-bus-listener (namestring resolved-root) own-name
                            :session session :bus (session-bus))
