@@ -38,6 +38,10 @@
            #:remove-beat
            #:beat-status
            #:beat-liveness
+           #:hello-path
+           #:write-hello
+           #:read-hello
+           #:remove-hello
            #:+default-live-window-seconds+))
 
 (in-package #:dsmr-mcp/src/bus/heartbeat)
@@ -121,3 +125,59 @@
               (pid (ignore-errors
                     (getf (first (inert-read:read-state-file path)) :pid))))
           (values (beat-status age window-seconds) age pid)))))
+
+;;; The server hello: a file an MCP server writes beside its identity's beat when
+;;; it comes up addressable, so a probe can tell a live watcher with a server
+;;; behind it from one whose session never loaded its verbs.
+
+(defun hello-path (self-id watch-dir)
+  "The server hello file for SELF-ID under WATCH-DIR: the encoded id with a
+   .hello suffix, beside the beat BEAT-PATH names for the same id."
+  (merge-pathnames (concatenate 'string (envelope:encode-id self-id) ".hello")
+                   (uiop:ensure-directory-pathname watch-dir)))
+
+(defun write-hello (path &key bus agent)
+  "Write the server hello at PATH: a plist of :PID (this process), :BUS, :AGENT
+   and :WRITTEN (universal time). Returns T when written, NIL otherwise.
+
+   The plist goes to a temporary file in the same directory, which is then
+   renamed over PATH, so a reader sees the old hello or the new one and never a
+   partial file. Never signals: a hello that cannot be written must not stop the
+   server."
+  (let ((temp (make-pathname :name (format nil "~A.~D" (pathname-name path)
+                                           (sb-posix:getpid))
+                             :type "tmp"
+                             :defaults path)))
+    (or (ignore-errors
+         (ensure-directories-exist path)
+         (with-open-file (out temp :direction :output
+                                   :if-exists :supersede
+                                   :if-does-not-exist :create)
+           (with-standard-io-syntax
+             (prin1 (list :pid (sb-posix:getpid)
+                          :bus bus
+                          :agent agent
+                          :written (get-universal-time))
+                    out)))
+         (sb-posix:rename (sb-ext:native-namestring temp)
+                          (sb-ext:native-namestring path))
+         t)
+        (progn (ignore-errors (when (probe-file temp) (delete-file temp)))
+               nil))))
+
+(defun read-hello (path)
+  "The plist of the server hello at PATH, or NIL when the file is absent, cannot
+   be read, or holds anything but a plist. Never signals. The pid in it may name
+   a server that has since exited: a crash leaves the file behind, so a reader
+   checks that the pid is alive."
+  (ignore-errors
+   (let ((datum (first (inert-read:read-state-file path))))
+     (and (consp datum)
+          (evenp (length datum))
+          (integerp (getf datum :pid))
+          datum))))
+
+(defun remove-hello (path)
+  "Remove the server hello at PATH if present. Never signals."
+  (ignore-errors (when (probe-file path) (delete-file path)))
+  (values))

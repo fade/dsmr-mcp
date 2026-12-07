@@ -635,6 +635,11 @@ Options:
                        --deaf-seconds), the epoch being when the unheard mail
                        was written (`deaf=unknown` when the marker cannot be
                        read).
+                       A live line ends with ` verbs=absent` when no running
+                       MCP server has written its hello for this identity on
+                       this bus: the watcher is listening, and the session
+                       behind it has no bus verbs to publish with. The exit
+                       status is unchanged.
   --live-window-seconds N
                        how fresh a heartbeat must be to count as live under
                        --check-live (default 5). A live watch refreshes every
@@ -1261,7 +1266,8 @@ detached watcher, its pid file.
                   filter on this agent's own publishes."))
         (%last-seq wal-path))))
 
-(defun %liveness-line (status age pid bus &optional readers parked deaf-since)
+(defun %liveness-line (status age pid bus
+                       &optional readers parked deaf-since verbs-absent)
   "The one status line --check-live prints for STATUS, as a string with no
    trailing newline. Pure: it prints nothing and exits nothing, so the answer
    can be read directly rather than inferred from a process.
@@ -1288,6 +1294,11 @@ detached watcher, its pid file.
    unreadable marker is still shown, since leaving the field out would read as
    an agent that can hear.
 
+   VERBS-ABSENT, when true, appends ` verbs=absent` after all of these: no
+   running MCP server for this identity has written its hello on this bus, so
+   the session behind the watcher cannot publish. It says nothing about whether
+   the agent's tool list is loaded; the session checks that for itself.
+
    The `unknown` answer deliberately has no case here. It is printed when no
    identity resolves, and a bus name printed beside an unresolved identity would
    read as a probe that found something."
@@ -1300,7 +1311,9 @@ detached watcher, its pid file.
                     (format out " parked=1"))
                   (when deaf-since
                     (format out " deaf=~A"
-                            (if (eq deaf-since :unknown) "unknown" deaf-since))))))
+                            (if (eq deaf-since :unknown) "unknown" deaf-since)))
+                  (when verbs-absent
+                    (format out " verbs=absent")))))
     (concatenate
      'string
      (ecase status
@@ -1308,6 +1321,36 @@ detached watcher, its pid file.
        (:stale (format nil "stale pid=~A age_s=~A bus=~A" (or pid "?") age label))
        (:dead  (format nil "dead bus=~A" label)))
      suffix)))
+
+(defun %check-live-answer (self-id beat-path window-seconds &optional bus)
+  "The line --check-live prints for SELF-ID on BUS and the status it exits
+   with, as two values: the line (see %LIVENESS-LINE) and 0 for a live beat, 1
+   for a stale or absent one. Prints nothing and exits nothing. SELF-ID must be
+   non-NIL.
+
+   For a live beat it also reads the server hello beside BEAT-PATH, and the line
+   carries ` verbs=absent` when there is none or the pid in it is not running."
+  (multiple-value-bind (status age pid)
+      (heartbeat:beat-liveness beat-path window-seconds)
+    (let* ((stem (%resolve-detach-stem bus self-id))
+           (watcher (%live-detached-pid (%detach-file stem "pid")))
+           (readers (%log-readers (%detach-file stem "log")
+                                  (remove-if-not #'integerp
+                                                 (list pid watcher))))
+           (verbs-absent
+             (and (eq status :live)
+                  (let ((hello (heartbeat:read-hello
+                                (heartbeat:hello-path
+                                 self-id
+                                 (uiop:pathname-directory-pathname beat-path)))))
+                    (not (and hello (%pid-alive-p (getf hello :pid))))))))
+      (values (%liveness-line status age pid bus readers
+                              (probe-file (%detach-file stem "parked"))
+                              (let ((deaf (%detach-file stem "deaf")))
+                                (and (probe-file deaf)
+                                     (%marker-since deaf)))
+                              verbs-absent)
+              (if (eq status :live) 0 1)))))
 
 (defun %check-live (self-id beat-path window-seconds &optional bus)
   "Report the liveness of the watch for SELF-ID on BUS from its heartbeat, then
@@ -1337,7 +1380,9 @@ detached watcher, its pid file.
 
    After it come `parked=1` when the agent is parked and `deaf=<epoch>` when its
    watcher has raised the deafness alarm, read from the marker files beside the
-   pid file, so a leader sees both without a process list."
+   pid file, so a leader sees both without a process list. Last, for a live
+   beat, comes `verbs=absent` when no running MCP server has written its hello
+   for this identity on BUS (see %CHECK-LIVE-ANSWER)."
   (if (null self-id)
       (progn
         (%warn "--check-live needs a resolved identity (pass --agent or ~
@@ -1346,21 +1391,11 @@ detached watcher, its pid file.
         (format *standard-output* "unknown~%")
         (force-output *standard-output*)
         (uiop:quit 2))
-      (multiple-value-bind (status age pid)
-          (heartbeat:beat-liveness beat-path window-seconds)
-        (let* ((stem (%resolve-detach-stem bus self-id))
-               (watcher (%live-detached-pid (%detach-file stem "pid")))
-               (readers (%log-readers (%detach-file stem "log")
-                                      (remove-if-not #'integerp
-                                                     (list pid watcher)))))
-          (format *standard-output* "~A~%"
-                  (%liveness-line status age pid bus readers
-                                  (probe-file (%detach-file stem "parked"))
-                                  (let ((deaf (%detach-file stem "deaf")))
-                                    (and (probe-file deaf)
-                                         (%marker-since deaf))))))
+      (multiple-value-bind (line exit-status)
+          (%check-live-answer self-id beat-path window-seconds bus)
+        (format *standard-output* "~A~%" line)
         (force-output *standard-output*)
-        (uiop:quit (if (eq status :live) 0 1)))))
+        (uiop:quit exit-status))))
 
 (defun %status-token (value)
   "VALUE as one field of a --host-status line: `-` for none, a keyword's name in

@@ -62,6 +62,9 @@
                 ;; probe so the answer can be read as a value instead of being
                 ;; inferred from a process that exits as it speaks.
                 #:%liveness-line
+                ;; internal: the line and exit status --check-live answers
+                ;; with, computed without printing or exiting.
+                #:%check-live-answer
                 #:opt-wal
                 #:opt-bus
                 #:opt-after
@@ -150,7 +153,11 @@
                 #:beat-path
                 #:write-beat
                 #:beat-status
-                #:beat-liveness))
+                #:beat-liveness
+                #:hello-path
+                #:write-hello
+                #:read-hello
+                #:remove-hello))
 
 (in-package #:dsmr-mcp/tests/bus/watch-test)
 
@@ -2013,3 +2020,119 @@
   (true (opt-unpark-p (%parse-args '("--unpark"))))
   (false (opt-park-p (%parse-args '())))
   (false (opt-unpark-p (%parse-args '()))))
+
+;;; server hello ---------------------------------------------------------------
+
+(defun call-with-state-home (thunk)
+  "Run THUNK on a fresh empty directory with XDG_STATE_HOME set to it, then
+   restore the inherited value and remove the directory. The probe reads detach
+   files under the state home, and the server writes its hello there."
+  (let ((previous (uiop:getenv "XDG_STATE_HOME"))
+        (dir (ensure-directories-exist
+              (merge-pathnames
+               (format nil "dsmr-hello-state-~D-~D/"
+                       (sb-posix:getpid)
+                       (random 100000000 (make-random-state t)))
+               (uiop:temporary-directory)))))
+    (unwind-protect
+         (progn (sb-posix:setenv "XDG_STATE_HOME" (namestring dir) 1)
+                (funcall thunk dir))
+      (if previous
+          (sb-posix:setenv "XDG_STATE_HOME" previous 1)
+          (ignore-errors (sb-posix:unsetenv "XDG_STATE_HOME")))
+      (ignore-errors (uiop:delete-directory-tree dir :validate t)))))
+
+(defmacro with-state-home ((var) &body body)
+  `(call-with-state-home (lambda (,var) (declare (ignorable ,var)) ,@body)))
+
+(defun exited-pid ()
+  "The pid of a child process that has already exited and been reaped."
+  (sb-ext:process-pid (sb-ext:run-program "/bin/true" '() :wait t)))
+
+(defun plant-hello (path pid)
+  "Write a hello at PATH in the server's shape, naming PID as its writer."
+  (ensure-directories-exist path)
+  (with-open-file (out path :direction :output :if-exists :supersede
+                            :if-does-not-exist :create)
+    (prin1 (list :pid pid :bus "probe" :agent "probe" :written 0) out)))
+
+(defun probe-answer (self-id dir &key (window 100))
+  "The --check-live line and exit status for SELF-ID with its beat under DIR,
+   on the probe bus."
+  (%check-live-answer self-id (beat-path self-id dir) window "probe"))
+
+(defun ends-with-p (suffix string)
+  "True when STRING ends with SUFFIX."
+  (let ((start (- (length string) (length suffix))))
+    (and (>= start 0) (string= suffix string :start2 start))))
+
+(define-test the-verbs-field-is-rendered-last
+  ;; Appended after every other field, so a probe parsing by position keeps
+  ;; working, and only when set.
+  (is string= "live pid=42 age_s=1 bus=b readers=1 verbs=absent"
+      (%liveness-line :live 1 42 "b" 1 nil nil t))
+  (is string= "live pid=42 age_s=1 bus=b readers=1 parked=1 deaf=7 verbs=absent"
+      (%liveness-line :live 1 42 "b" 1 t 7 t))
+  (is string= "live pid=42 age_s=1 bus=b readers=1"
+      (%liveness-line :live 1 42 "b" 1 nil nil nil)))
+
+(define-test a-live-beat-without-a-hello-reads-verbs-absent
+  (with-state-home (home)
+    (with-watch-dir (dir)
+      (let ((id (agent-id "/tmp/hello-probe/" :name "probe")))
+        (write-beat (beat-path id dir) :mode :stream :baseline 0 :poll-ms 250)
+        (multiple-value-bind (line status) (probe-answer id dir)
+          (is eql 0 (search "live " line) line)
+          (true (ends-with-p " verbs=absent" line) line)
+          (is eql 0 status "a live watcher still exits 0"))))))
+
+(define-test a-live-hello-clears-the-verbs-field
+  (with-state-home (home)
+    (with-watch-dir (dir)
+      (let ((id (agent-id "/tmp/hello-probe/" :name "probe")))
+        (write-beat (beat-path id dir) :mode :stream :baseline 0 :poll-ms 250)
+        (true (write-hello (hello-path id dir) :bus "probe" :agent "probe"))
+        (is eql (sb-posix:getpid)
+            (getf (read-hello (hello-path id dir)) :pid))
+        (let ((line (probe-answer id dir)))
+          (is eql 0 (search "live " line) line)
+          (false (search "verbs=" line) line))))))
+
+(define-test a-hello-from-a-dead-server-reads-verbs-absent
+  ;; A crashed server leaves its hello behind; the pid in it is what tells.
+  (with-state-home (home)
+    (with-watch-dir (dir)
+      (let ((id (agent-id "/tmp/hello-probe/" :name "probe")))
+        (write-beat (beat-path id dir) :mode :stream :baseline 0 :poll-ms 250)
+        (plant-hello (hello-path id dir) (exited-pid))
+        (let ((line (probe-answer id dir)))
+          (true (ends-with-p " verbs=absent" line) line))))))
+
+(define-test only-a-live-beat-carries-the-verbs-field
+  ;; A stale or dead watcher already reads as not listening; the field is about
+  ;; a live one with nothing behind it.
+  (with-state-home (home)
+    (with-watch-dir (dir)
+      (let ((id (agent-id "/tmp/hello-probe/" :name "probe")))
+        (multiple-value-bind (dead status) (probe-answer id dir)
+          (is eql 0 (search "dead " dead) dead)
+          (false (search "verbs=" dead) dead)
+          (is eql 1 status))
+        (write-beat (beat-path id dir) :mode :stream :baseline 0 :poll-ms 250)
+        (multiple-value-bind (stale status) (probe-answer id dir :window -1)
+          (is eql 0 (search "stale " stale) stale)
+          (false (search "verbs=" stale) stale)
+          (is eql 1 status))))))
+
+(define-test a-missing-or-unreadable-hello-reads-as-none
+  (with-watch-dir (dir)
+    (let ((path (hello-path (agent-id "/p" :name "me") dir)))
+      (false (read-hello path))
+      (with-open-file (out path :direction :output :if-does-not-exist :create)
+        (write-string "#.(sb-ext:exit)" out))
+      (false (read-hello path))
+      (remove-hello path)
+      (false (probe-file path))
+      ;; Removing an absent hello is quiet.
+      (remove-hello path)
+      (false (probe-file path)))))
