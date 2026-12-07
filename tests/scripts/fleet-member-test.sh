@@ -71,6 +71,11 @@ cat >"$STUBS/direnv" <<'EOF'
 printf '%s\n' "$*" >>"$FMT_LOGS/direnv.log"
 case $1 in
     exec)
+        if [[ -f $FMT_LOGS/direnv-fails ]]; then
+            # direnv's message when it will not load a changed .envrc (its text)
+            printf 'direnv: error %s/.envrc is blocked. Run `direnv allow` to approve its content\n' "$2" >&2
+            exit 1
+        fi
         if [[ -f $FMT_LOGS/agent ]]; then cat "$FMT_LOGS/agent"; else basename "$2"; fi
         ;;
     *) exit 0 ;;
@@ -411,6 +416,22 @@ try "the refusal says so" "$OUT" has "not an active member of alpha"
 try "the watcher was never called" "$(watch_log)" absent "$FMT_LOGS/watch.argv"
 fm remove alpha kappa
 try "a repository outside the fleet is refused" "rc=$RC out=$OUT" rc_nonzero
+
+# A failed identity probe refuses; the directory name is never the fallback.
+fixture rm-direnv-fails
+: >"$FMT_LOGS/direnv-fails"
+config_sha=$(sha "$CFG/alpha.conf")
+fm remove alpha gamma
+try "remove refuses when direnv will not load her environment" "rc=$RC out=$OUT" rc_nonzero
+try "the refusal names direnv and her repository" "$OUT" has "direnv"
+try "the refusal says to run direnv allow" "$OUT" has "direnv allow"
+try "the config is untouched" "" same "$(sha "$CFG/alpha.conf")" "$config_sha"
+try "the watcher was never called" "$(watch_log)" absent "$FMT_LOGS/watch.argv"
+try "the refusal is not reported as removed" "$OUT" lacks "removed:"
+fm retire alpha gamma
+try "retire refuses when direnv will not load her environment" "rc=$RC out=$OUT" rc_nonzero
+try "retire left the map row" "$(cat "$MAP")" file_has "$MAP" "=gamma="
+try "retire never reaped" "$(watch_log)" absent "$FMT_LOGS/watch.argv"
 
 fixture rm-dry
 config_sha=$(sha "$CFG/alpha.conf")

@@ -276,6 +276,11 @@ fc_replace() {
     mv -f -- "$tmp" "$file"
 }
 
+# fc_track PATH: have the caller's EXIT trap remove PATH.
+fc_track() {
+    FC_TMPS+=("$1")
+}
+
 # fc_mktmp FILE: create a temporary file beside FILE and set FC_TMP to its
 # path. Called directly, never in a command substitution, so FC_TMPS records it.
 fc_mktmp() {
