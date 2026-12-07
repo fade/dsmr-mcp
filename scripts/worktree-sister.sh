@@ -69,6 +69,25 @@ precious_files() {
         done
 }
 
+# Regenerable paths left out of a nested directory at any depth; the same
+# set REGENERABLE_RE names at the worktree root. tar keeps links as links.
+NESTED_TAR_EXCLUDES=(--exclude=.ci-cache --exclude=.fasls --exclude='*.fasl')
+
+# precious_size WT: print the bytes precious_files lists would archive: file
+# sizes, and for a nested directory the size of its filtered tar stream.
+precious_size() {
+    local wt=$1 rel total=0 n
+    while IFS= read -r -d '' rel; do
+        if [[ $rel == */ ]]; then
+            n=$(tar -C "$wt/${rel%/}" "${NESTED_TAR_EXCLUDES[@]}" -cf - . 2>/dev/null | wc -c)
+        else
+            n=$(stat -c %s -- "$wt/$rel" 2>/dev/null || echo 0)
+        fi
+        total=$((total + n))
+    done < <(precious_files "$wt")
+    printf '%d\n' "$total"
+}
+
 # archive_ignored WT DEST: copy the files precious_files lists into DEST at the
 # same relative paths, keeping each file's mode. DEST and the directories made
 # under it are mode 700. Fails on the first copy that fails; the caller
@@ -83,8 +102,8 @@ archive_ignored() {
             # or a linked worktree) as one entry with a trailing slash.
             if [[ $rel == */ ]]; then
                 rel=${rel%/}
-                if [[ $rel == */* ]]; then mkdir -p -- "$dest/${rel%/*}" || exit 1; fi
-                cp -a -- "$wt/$rel" "$dest/$rel" || exit 1
+                mkdir -p -- "$dest/$rel" || exit 1
+                tar -C "$wt/$rel" "${NESTED_TAR_EXCLUDES[@]}" -cf - . | tar -C "$dest/$rel" -xpf - || exit 1
                 continue
             fi
             if [[ $rel == */* ]]; then mkdir -p -- "$dest/${rel%/*}" || exit 1; fi
@@ -128,7 +147,9 @@ teardown:
   lists them. Every other ignored file is copied into ignored-files/ beside her
   records first, at the same relative paths and with its mode, and a note gives
   the archive path and the count. An ignored directory, such as a nested
-  repository, is copied whole with its links kept as links and counts as one.
+  repository, is copied with its links kept as links, leaving out .ci-cache,
+  .fasls, and *.fasl at any depth, and counts as one. The dry run and the note
+  give the count and the size.
   When that copy fails nothing is removed.
   Her records move to sisters-retired/ in the bucket, and the branch is kept.
   The worktree's member line leaves the fleet config recorded at create.
@@ -538,7 +559,7 @@ cmd_teardown() {
     [[ -s $sdir/BLOCKED.md ]] && soft+=("$sdir/BLOCKED.md is open; resolve it first")
 
     # Work that exists only in this worktree.
-    local ignored="" precious_n=0
+    local ignored="" precious_n=0 precious_bytes=0
     if ((listed)) && [[ -d $wt ]]; then
         # Modified and untracked files refuse. Regenerable ignored caches are
         # deleted with the worktree and listed in a note; every other ignored
@@ -552,6 +573,7 @@ cmd_teardown() {
                       grep -vxE '\.planning|\.envrc' || true)
         ignored=$(grep -E "$REGENERABLE_RE" <<<"$ignored_all" || true)
         precious_n=$(precious_files "$wt" | tr -cd '\0' | wc -c)
+        if ((precious_n > 0)); then precious_bytes=$(precious_size "$wt"); fi
         local unpushed
         unpushed=$(git -C "$wt" rev-list --count HEAD --not --remotes 2>/dev/null || echo unknown)
         [[ $unpushed == 0 ]] ||
@@ -591,7 +613,7 @@ cmd_teardown() {
         printf 'would remove the worktree %s (branch %s is kept)\n' "$wt" "$branch"
         printf 'would archive %s to %s\n' "$sdir" "$archive"
         if ((precious_n > 0)); then
-            printf 'would archive %d ignored file(s) in %s/ignored-files\n' "$precious_n" "$archive"
+            printf 'would archive %d ignored file(s) in %s/ignored-files (about %d bytes)\n' "$precious_n" "$archive" "$precious_bytes"
         fi
         if [[ -f $conf ]]; then
             printf 'would remove the member line for %s from %s\n' "$wt" "$conf"
@@ -643,7 +665,7 @@ cmd_teardown() {
 
     printf 'removed   %s\nbranch    %s (kept)\narchived  %s\n' "$wt" "$branch" "$archive"
     if ((precious_n > 0)); then
-        printf 'note: archived %d ignored file(s) in %s/ignored-files\n' "$precious_n" "$archive"
+        printf 'note: archived %d ignored file(s) in %s/ignored-files (about %d bytes)\n' "$precious_n" "$archive" "$precious_bytes"
     fi
     if ((left_forced)); then
         printf 'she never left the bus; disenroll her with:\n'

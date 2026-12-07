@@ -657,12 +657,18 @@ git init -q "$WT/.claude/worktrees/agent-1"
 printf 'inner\n' >"$WT/.claude/worktrees/agent-1/work.txt"
 git -C "$WT/.claude/worktrees/agent-1" add work.txt
 git -C "$WT/.claude/worktrees/agent-1" commit -qm inner
+mkdir -p "$WT/.claude/worktrees/agent-1/.ci-cache/test-core" "$WT/.claude/worktrees/agent-1/src" "$WT/.claude/worktrees/agent-1/sub/.fasls"
+printf 'core\n' >"$WT/.claude/worktrees/agent-1/.ci-cache/test-core/x.core"
+printf 'fasl\n' >"$WT/.claude/worktrees/agent-1/src/x.fasl"
+printf 'fasl\n' >"$WT/.claude/worktrees/agent-1/sub/.fasls/y"
 mkdir -p "$WORK/outside-target"
 printf 'outside\n' >"$WORK/outside-target/secret.txt"
 ln -s "$WORK/outside-target" "$WT/.claude/worktrees/agent-1/link-to-outside"
 td -n repo-integration
 try "a dry run with an ignored nested repository exits 0" "rc=$RC out=$OUT" same "$RC" 0
 try "the dry run counts the settings file and the nested repository" "$OUT" has "$OUT" "would archive 2 ignored file(s)"
+dry_size=$(grep -o 'about [0-9]* bytes' <<<"$OUT" | head -n 1)
+try "the dry run reports the archived size" "$OUT" test -n "$dry_size"
 td repo-integration
 try "an ignored nested repository does not block the removal" "rc=$RC out=$OUT" same "$RC" 0
 try "the worktree is gone" "$OUT" gone
@@ -673,6 +679,11 @@ try "a link in it stays a link" "" test -L "$A/ignored-files/.claude/worktrees/a
 try "the link still names the outside directory" "" same "$(readlink "$A/ignored-files/.claude/worktrees/agent-1/link-to-outside")" "$WORK/outside-target"
 try "the outside target is untouched" "" same "$(cat "$WORK/outside-target/secret.txt")" outside
 try "the removal notes the count" "$OUT" has "$OUT" "archived 2 ignored file(s) in $A/ignored-files"
+try "the removal reports the size the dry run did" "dry: $dry_size" has "$OUT" "$dry_size"
+try "a cache inside the nested repository is not archived" "" test ! -e "$A/ignored-files/.claude/worktrees/agent-1/.ci-cache"
+try "a compiled file inside it is not archived" "" test ! -e "$A/ignored-files/.claude/worktrees/agent-1/src/x.fasl"
+try "a .fasls directory inside it is not archived" "" test ! -e "$A/ignored-files/.claude/worktrees/agent-1/sub/.fasls"
+try "the rest of the directory under the same names is archived" "" test -d "$A/ignored-files/.claude/worktrees/agent-1/sub"
 
 # A failed copy refuses and removes nothing.
 sister precious-unwritable
