@@ -126,7 +126,10 @@ case $verb in
         case $mode in
             no-watcher) emit check-live-dead-parked; exit 1 ;;
             unparkable) emit check-live-live ;;
-            *) if [[ -f $FMT_LOGS/parked ]]; then emit check-live-parked; else emit check-live-live; fi ;;
+            *) if [[ -f $FMT_LOGS/parked ]]; then
+                   # live-edit holds a sed expression applied to the recorded parked line
+                   if [[ -f $FMT_LOGS/live-edit ]]; then emit check-live-parked | sed -f "$FMT_LOGS/live-edit"; else emit check-live-parked; fi
+               else emit check-live-live; fi ;;
         esac
         ;;
     --reap)
@@ -375,6 +378,31 @@ try "the failure names the line it read" "$OUT" has "live pid=304738 age_s=0 bus
 try "the failure says how to park by hand" "$OUT" has "--park --all-buses --agent gamma --namespace $WS/gamma/"
 try "her config line stays commented" "$(cat "$CFG/alpha.conf")" file_has "$CFG/alpha.conf" "#gamma"
 try "the failure is not reported as removed" "$OUT" lacks "removed:"
+
+# Suffixes after parked=1 (` deaf=<epoch>`, ` verbs=absent`) come from the
+# usage text of --check-live in src/bus/watch.lisp, appended to the recorded
+# check-live-parked.out line; no capture of the real binary exists for them.
+for suffix in ' deaf=1796575100' ' verbs=absent' ' deaf=1796575100 verbs=absent'; do
+    fixture "rm-suffix${suffix// /-}"
+    printf 's/$/%s/\n' "$suffix" >"$FMT_LOGS/live-edit"
+    fm remove alpha gamma
+    try "parked=1 followed by${suffix} reads as removed" "rc=$RC out=$OUT" rc_is 0
+    try "the report says removed (${suffix# })" "$OUT" \
+        last_line_is "removed: gamma (config line commented, watch parked on alpha)"
+done
+
+# Controls: a field that only resembles parked=1 does not count.
+fixture rm-parked10
+printf 's/parked=1/parked=10/\n' >"$FMT_LOGS/live-edit"
+fm remove alpha gamma
+try "parked=10 does not count as parked" "rc=$RC out=$OUT" rc_nonzero
+try "parked=10 is not reported as removed" "$OUT" lacks "removed:"
+
+fixture rm-xparked
+printf 's/ parked=1/ xparked=1/\n' >"$FMT_LOGS/live-edit"
+fm remove alpha gamma
+try "xparked=1 does not count as parked" "rc=$RC out=$OUT" rc_nonzero
+try "xparked=1 is not reported as removed" "$OUT" lacks "removed:"
 
 fixture rm-refused
 fm remove alpha lambda

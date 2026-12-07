@@ -497,6 +497,17 @@ by_hand() {
     printf '%s %s --all-buses --agent %s --namespace %s' "$WATCH" "$1" "$AGENT" "$NAMESPACE"
 }
 
+# has_field LINE FIELD: succeed when a space-separated field of LINE equals
+# FIELD. The watcher appends fields after parked=1, so position is not used.
+has_field() {
+    local f fields
+    read -ra fields <<<"$1"
+    for f in "${fields[@]}"; do
+        [[ $f == "$2" ]] && return 0
+    done
+    return 1
+}
+
 cmd_remove() {
     parse_args remove "$@"
     load_fleet "$M_LEADER"
@@ -529,9 +540,9 @@ cmd_remove() {
     live=${live_out%%$'\n'*}
     printf 'check %s %s\n' "$name" "$live"
 
-    if [[ $live == "live "* && $live == *" parked=1" ]]; then
+    if [[ $live == "live "* ]] && has_field "$live" parked=1; then
         printf 'removed: %s (config line commented, watch parked on %s)\n' "$name" "${buses:-$FC_BUS}"
-    elif ((none)) && [[ $live == "dead "* && $live != *" parked=1"* ]]; then
+    elif ((none)) && [[ $live == "dead "* ]] && ! has_field "$live" parked=1; then
         printf 'removed: %s (config line commented, no watcher was running)\n' "$name"
     else
         printf '%s: %s: her config line stays commented, but her watch is not parked: %s\n' "$PROG" "$name" "${live:-no answer from $WATCH}" >&2
