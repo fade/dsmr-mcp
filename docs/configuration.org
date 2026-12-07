@@ -195,10 +195,15 @@ the deployed copy. =sisters.sh= with no argument lists the configured fleets.
 - A line holding one field is a member: a name under =$LISP_WORKSPACE= (default
   =~/SourceCode/lisp=), an absolute path, or a =~/= path. Trailing slashes are
   dropped. A name is case-sensitive and matches the directory on disk.
-- A line holding only =#NAME=, with no space after the =#=, is a disabled
-  member. It stays out of the next bring-up and is still a member of record.
-  =fleet-member.sh remove= writes this form, and =fleet-member.sh add= turns it
-  back into a member line.
+- A line =# member NAME= is a disabled member. It stays out of the next
+  bring-up and is still a member of record. =fleet-member.sh remove= writes this
+  form, and =fleet-member.sh add= turns it back into a member line. The older
+  =#NAME=, with no space after the =#=, is still read when =NAME= is a
+  repository name, an absolute path, or a =~/= path. A one-word comment such as
+  =#TODO= therefore reads as a disabled member; =fleet-member.sh list= and
+  =check= report one that names no directory as =unresolvable-disabled=.
+  For a member that the fleet's scan starts, =remove= and =retire= write an
+  =exclude NAME= line instead.
 - A line holding two fields whose first is a directive key is a setting.
 - A =#= anywhere else starts a comment that runs to the end of the line. Prose
   comments put a space after the =#=. Blank lines are ignored.

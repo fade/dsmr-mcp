@@ -21,9 +21,10 @@
 # A line of one field is a member: a name under $LISP_WORKSPACE, an absolute
 # path, or a ~/ path. Names are case-sensitive and match the directory on disk.
 #
-# A # starts a comment. A line holding only #NAME, with no space after the #,
-# is a disabled member and stays out of the next bring-up. Prose comments put a
-# space after the #. Blank lines are ignored.
+# A # starts a comment. A line "# member NAME" is a disabled member and stays
+# out of the next bring-up. The older "#NAME" form, with no space after the #,
+# is still read when NAME is a repository name, an absolute path, or a ~/ path.
+# Prose comments put a space after the #. Blank lines are ignored.
 
 # scan no is required, not a tuning choice. This fleet's repositories sit in
 # the workspace beside many that are not members: dependency forks and retired

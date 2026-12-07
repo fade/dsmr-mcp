@@ -801,7 +801,7 @@ Removing and retiring are different acts:
 |--------------------------------+-----------------------------------------------------+------------------------------------------------------------|
 | Use it for                     | a sister that stops starting and may come back      | an identity that is going away for good                   |
 | Instruction to a running sister | =PARK=                                             | =LEAVE=                                                    |
-| Config line                    | commented out (=#alpha=)                            | deleted                                                    |
+| Config line                    | commented out (=# member alpha=)                    | deleted                                                    |
 | Map row                        | kept: a disabled member is still a member of record | deleted                                                    |
 | Watcher                        | kept running, marked parked on every bus            | reaped                                                     |
 | Bus roster                     | still enrolled                                      | disenrolled                                                |
@@ -837,8 +837,12 @@ retires it. The steps below are what it runs.
      printed =none bus=*= and the probe reads =dead=.
 
    Any other answer exits 1. The config line stays commented out, the watch is
-   not parked, and the message prints the park command to run by hand. =remove=
-   refuses a sister whose config line is not active.
+   not parked, and the message prints the park command to run by hand. Run
+   =remove= again to retry the park: a member that is already disabled or
+   excluded goes straight to the park. A member that the fleet's scan starts has
+   no line to comment, so =remove= writes an =exclude NAME= line instead.
+   =remove= refuses a repository that the config, the map, and the scan do not
+   name.
 
 A parked watcher raises no deafness alarm while the sister is down.
 =/launch-sister= brings the sister back, and its =fleet-member.sh add=
@@ -856,9 +860,11 @@ uncomments the config line.
    fleet-member.sh retire my-fleet alpha
    #+end_src
 
-   It deletes the sister's config line, active or commented out, and its map
-   row, then reaps any watcher that remains with =dsmr-bus-watch --reap
-   --all-buses=. =reap alpha none bus=*= is the usual answer, since the sister
+   It reaps any watcher that remains with =dsmr-bus-watch --reap --all-buses=,
+   then deletes the sister's config line, active or commented out, and its map
+   row. A member that the fleet's scan starts gets an =exclude NAME= line
+   instead of a deleted line. A failed reap changes neither file, so running
+   =retire= again repeats the reap. =reap alpha none bus=*= is the usual answer, since the sister
    reaped its own watcher on =LEAVE=; a =reaped= line means a watcher remained
    and is now stopped. Success ends with:
 
@@ -868,7 +874,7 @@ uncomments the config line.
 
    Any other reap answer exits 1 and prints the reap to run by hand. Do not
    disenroll a sister whose watcher still runs. =retire= refuses a repository
-   that neither the config nor the map names.
+   that none of the config, the map, and the scan names.
 3. Disenroll the sister with the =bus-roster= verb, action =disenroll=, giving
    its full id: the repository path, a separator, then its bus agent name.
 4. For a worktree sister only, run teardown from the main checkout:
@@ -881,8 +887,11 @@ uncomments the config line.
    never overrides that. Short of =--force=, it also refuses when the sister has
    not left, when its park record does not hold exactly one =sha:= line naming
    the worktree's HEAD, when the worktree holds uncommitted or untracked files,
-   or when a commit is on no remote. Ignored files, such as build caches, do not
-   refuse: a note lists what removal deletes. Teardown keeps the branch and
+   or when a commit is on no remote. Ignored files refuse too, unless every one
+   is regenerable (=*.fasl=, =.fasls/=, =.ci-cache/=): then a note lists what
+   removal deletes. Any other ignored file, such as a handoff file or a
+   research directory, refuses and is named; =--force= removes it anyway.
+   Teardown keeps the branch and
    moves the sister's records to =sisters-retired= in the planning bucket. Its
    =config= line reads =held no line=, because =retire= already deleted it.
 
@@ -906,7 +915,7 @@ active    alpha                    /home/user/SourceCode/lisp/alpha
 disabled  beta                     /home/user/SourceCode/lisp/beta
 #+end_example
 
-A member's state is =active=, =disabled= (a =#NAME= line), =scanned= (found by
+A member's state is =active=, =disabled= (a =# member NAME= line), =scanned= (found by
 the fleet's scan), or =excluded= (in the scanned directory and named by an
 =exclude= line). A fleet with no =stagger= line prints =stagger default=, and
 one with no =map= line prints =map none=.
@@ -973,9 +982,9 @@ also writes the local exclude that =link= and =first-commit= require.
 | =hooks=                                   | all                 | Installs the shared commit hooks (=dsmr-workproduct-lint.sh=, =dsmr-shell-lint.sh=, =commit-msg=), and =pre-commit= only where none exists                      |
 | =prove-load [--system NAME]=              | all                 | Loads the repository's system in a fresh SBCL with no user or system init, the repository first on the source registry, and prints =loaded NAME from REPO=. Exits 4 when the system loaded from somewhere else |
 | =lists=                                   | all                 | Reports each ignore pattern list against the pattern source of record; see [[file:project-doctor.org::*The pattern set comes from one record][the pattern source]]. Exits 3 when no record is configured |
-| =trust [--claude-config F]=               | ours, forked        | Sets the repository's folder-trust flag in the Claude Code config (default =~/.claude.json=) after a mode 600 backup. Changes that one value and prints no content |
+| =trust [--claude-config F]=               | ours, forked        | Sets the repository's folder-trust flag in the Claude Code config (default =~/.claude.json=) after a mode 600 backup. Changes that one value and prints no content. Nothing locks the file, so a write by a running session between the last comparison and the rename is still lost |
 | =gitignore --lines-from F [--branch NAME]= | ours, forked       | On a new branch (default =local-ignores=), removes the given lines from the tracked =.gitignore=, or removes the file when only comments remain, as one commit. Each line must already be in the local exclude. Returns to the starting branch and never pushes |
-| =first-commit [--subject S]=              | ours, forked        | Commits the working tree of a repository with no commit, under the subject =chore: initial commit= unless =--subject= names another. Refuses when a staged path matches an ignore rule |
+| =first-commit [--subject S]=              | ours, forked        | Commits the working tree of a repository with no commit, under the subject =chore: initial commit= unless =--subject= names another. Refuses when a staged path matches an ignore rule, or when an untracked path matches the doctor's exclude patterns and is not yet ignored |
 | =github=                                  | ours                | Creates a private GitHub repository with =gh= and pushes to it. Needs a commit and no =origin= remote. Runs =gh= once and never retries                        |
 
 =check= prints =planning= as =tracked=, =link=, =wrong-target=,
@@ -984,7 +993,9 @@ also writes the local exclude that =link= and =first-commit= require.
 =first-commit= end the commit message with the attribution line the commit
 hook derives for the repository. =trust= rebuilds its change when the config
 file changes underneath it, since a running Claude Code session also writes
-that file, and refuses after three attempts.
+that file, and refuses after three attempts. It compares the file's inode,
+size, time, and hash immediately before the rename; a write that lands after
+that comparison is lost.
 
 A contributing repository gets =link=, =gsd=, =hooks= and =prove-load=, and
 nothing a maintainer can see: no commit, no branch, no =.gitignore= edit, no

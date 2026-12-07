@@ -176,13 +176,13 @@ trailer on a picked or rebased commit is not caught.
 
 A file that holds the planning directory name as data, such as an ignore pattern and its tests,
 can be listed in =.dsmr-workproduct-planning-exempt=, a tracked file at the repository root. Write
-one git glob pathspec per line, relative to the root; =#= starts a comment. A listed file skips the
-check on planning file pointers and nothing else: the attribution, planning-index, and style checks
-still run on it. The hooks read the list from the index, so an unstaged edit to it exempts nothing,
-and a staged edit applies to the commit that carries it. The hooks print a notice and refuse an
-entry that would cover every path, such as =*= or =.=, or that git does not accept as a path in the
-repository; the other entries still apply. A repository with no list in its index gets the full
-check.
+one literal path per line, relative to the root: a file, or a directory with a trailing slash; =#=
+starts a comment. A listed file skips the check on planning file pointers and nothing else: the
+attribution, planning-index, and style checks still run on it. The hooks read the list from HEAD,
+so an edit to it, staged or not, exempts nothing in the commit that carries it and applies from the
+next commit. The hooks print a notice and refuse an entry with a glob character, a leading colon, a
+=.= or =..= component, or an absolute path, and a bare name that is a directory; the other entries
+still apply. A repository with no list at HEAD gets the full check.
 
 Check a pull request description before you post it. =--check-file= reads the setting of the
 repository it runs in, so check a third party's pull request from inside your checkout of it:
