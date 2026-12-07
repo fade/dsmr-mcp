@@ -218,7 +218,9 @@ repository as brought up to shape when it was not.")
 ;;; ---------------------------------------------------------------------------
 
 (defvar *repair-writer* 'write-file-string-atomically
-  "The function name a repair commits its content to disk with.
+  "The function name a repair commits its content to disk with. Called with the
+path and the content, and with :KEEP-MODE T when the file must keep the
+permission bits of the one it replaces.
 
 Held in a variable for one reason, and it is a property of the safety design
 rather than a convenience. The ordering claim this module rests on is that an
@@ -424,16 +426,20 @@ not consulted, exactly as the existing installer does for the script it copies."
 ;;; The write, jailed
 ;;; ---------------------------------------------------------------------------
 
-(defun %write-repair (destination content jail)
+(defun %write-repair (destination content jail &key keep-mode)
   "Write CONTENT to DESTINATION, which must resolve inside JAIL. Return the path.
 
 Every destination goes through the symlink-safe containment check before any
 byte is written, so a catalogue path that has been made to point elsewhere cannot
-carry a repair out of the repository it was aimed at."
+carry a repair out of the repository it was aimed at. KEEP-MODE true passes
+:KEEP-MODE T to *REPAIR-WRITER*, so the file keeps the permission bits of the
+one it replaces from the moment it is in place."
   (let ((resolved (ensure-write-path (namestring destination) jail)))
     (unless resolved
       (error 'write-outside-root-error :path destination :root jail))
-    (funcall *repair-writer* resolved content)
+    (if keep-mode
+        (funcall *repair-writer* resolved content :keep-mode t)
+        (funcall *repair-writer* resolved content))
     resolved))
 
 ;;; ---------------------------------------------------------------------------
@@ -806,29 +812,22 @@ DRY-RUN writes nothing and reports :WOULD-CREATE."
                  nil
                  report))))))
 
-(defun %file-mode (path)
-  "Return PATH's permission bits, or NIL when they cannot be read."
-  (handler-case
-      (logand (sb-posix:stat-mode (sb-posix:stat (uiop:native-namestring path)))
-              #o7777)
-    (sb-posix:syscall-error () nil)))
-
-(defun %set-file-mode (path mode)
-  "Give PATH the permission bits MODE. Returns NIL.
-A failure is ignored: the write it follows has already completed."
-  (handler-case (sb-posix:chmod (uiop:native-namestring path) mode)
-    (sb-posix:syscall-error () nil))
-  nil)
+(defun %envrc-allow-step (target)
+  "Return the step that makes direnv load the changed .envrc at TARGET again."
+  (format nil "The .envrc changed, and direnv blocks a changed .envrc until it is allowed again: run direnv allow ~A"
+          (uiop:native-namestring (uiop:pathname-directory-pathname target))))
 
 (defun %ensure-envrc-declarations (root jail silent &optional pending)
   "Give the .envrc that records ROOT's disposition every managed declaration it
 lacks. Return NIL when it lacks none, else a plist (:PATH P :ADDED NAMES
-:ACTION-TAKEN A).
+:ACTION-TAKEN A), with :NEXT-STEP S when the file was written.
 
 NAMES are the variables added, in table order. A is :UPDATED or :CREATED, or
 under SILENT :WOULD-UPDATE or :WOULD-CREATE, and nothing is written. Every line
 already present stays byte-identical, and an existing file keeps its permission
-bits. PENDING is the text a SILENT run would have created the file with; it
+bits from the moment the new content is in place (no umask window). S tells the
+operator to run direnv allow, which direnv requires after any change to the
+file. PENDING is the text a SILENT run would have created the file with; it
 stands in for a file that does not exist yet.
 
 A .envrc that is tracked, lies outside JAIL, or does not decode is not written:
@@ -850,16 +849,19 @@ A is :NOT-WRITTEN and the plist carries :REASON."
                            (t "")))
                (added (names text)))
           (when added
-            (list :path target
-                  :added added
-                  :action-taken
-                  (cond (silent (if existed :would-update :would-create))
-                        (t (let ((mode (and existed (%file-mode target))))
-                             (%write-repair target
-                                            (ensure-managed-declarations text root)
-                                            jail)
-                             (when mode (%set-file-mode target mode))
-                             (if existed :updated :created)))))))
+            (if silent
+                (list :path target
+                      :added added
+                      :action-taken (if existed :would-update :would-create))
+                (progn
+                  (%write-repair target
+                                 (ensure-managed-declarations text root)
+                                 jail
+                                 :keep-mode existed)
+                  (list :path target
+                        :added added
+                        :action-taken (if existed :updated :created)
+                        :next-step (%envrc-allow-step target))))))
       (project-disposition-not-recordable (condition)
         (let* ((path (disposition-not-recordable-path condition))
                (added (ignore-errors (names (uiop:read-file-string path)))))

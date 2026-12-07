@@ -337,8 +337,8 @@ LICENSE makes the same comparison report LICENSE as changed."
              (licence (merge-pathnames "LICENSE" root))
              (original *repair-writer*)
              (*repair-writer*
-               (lambda (path content)
-                 (prog1 (funcall original path content)
+               (lambda (path content &rest options)
+                 (prog1 (apply original path content options)
                    (with-open-file (out licence :direction :output
                                                 :if-exists :append)
                      (write-line "appended" out))))))

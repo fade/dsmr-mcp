@@ -338,6 +338,12 @@ bits. The reply's =envrc= field names the variables added, in this order, and th
 not written: the action is =not-written=, with a =reason=. The field is null when nothing is
 missing.
 
+direnv blocks an =.envrc= whose content has changed until it is allowed again. When the
+repair writes the file, the field's =next_step= and the text reply both give the
+=direnv allow= command for the repository, so run it before the next session loads its
+bus identity from that file. The new content goes in place at the file's own permission
+bits, so an =.envrc= kept at =600= is never readable by others during the write.
+
 ** A tracked .gitignore that lists local patterns
 
 A tracked =.gitignore= that names a local pattern publishes the tooling it hides. Every run

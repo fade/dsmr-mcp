@@ -147,7 +147,9 @@ from the linter's rule category. A contributing repository gets no frozen lint \
 baseline under any policy; in ours and forked, a repair measures the lint sites \
 present and records them in .gate-baseline.md. A repair also gives the recorded .envrc every \
 managed declaration it lacks (bus identity, bus selector, direct addressing, the \
-Slynk pair) without changing a line already there, and names them in envrc. \
+Slynk pair) without changing a line already there, keeping the file's \
+permission bits, and names them in envrc, whose next_step gives the direnv \
+allow command the changed file needs before direnv loads it again. \
 Every run reports a tracked .gitignore that lists local tooling patterns, with \
 the lines to strip, in gitignore_leak, and never edits it; and reports in \
 not_in_record each pattern the local exclude carries that the pattern source of \
@@ -294,8 +296,8 @@ without reading the repository."
 
 (defun %envrc-hash (envrc)
   "Return the wire hash for the managed .envrc step ENVRC, or NIL.
-Carries path, added (variable names), action_taken, and reason when the file
-was not written."
+Carries path, added (variable names), action_taken, reason when the file was
+not written, and next_step when it was."
   (and envrc
        (let ((hash (make-ht "path"         (or (%path-string (getf envrc :path))
                                                'null)
@@ -306,6 +308,8 @@ was not written."
                                                'null))))
          (when (getf envrc :reason)
            (setf (gethash "reason" hash) (getf envrc :reason)))
+         (when (getf envrc :next-step)
+           (setf (gethash "next_step" hash) (getf envrc :next-step)))
          hash)))
 
 (defun %gitignore-leak-hash (leak)
@@ -372,10 +376,11 @@ item. An entry naming no item is the local exclude."
 
 The counts line comes first, then one line per changed, recorded-as-debt,
 accepted and unresolved entry, in that order. Already-correct items are counted
-only."
+only. After the warnings comes the step a written .envrc needs before direnv
+loads it again."
   (format nil "project-doctor over ~A: disposition ~A (~A), assessed as ~A.~%~
 ~D changed, ~D already correct, ~D recorded as debt, ~D accepted, ~D unresolved.~
-~{~%~A~}~{~%Warning: ~A~}~@[~%~A~]~@[~%~A~]"
+~{~%~A~}~{~%Warning: ~A~}~@[~%~A~]~@[~%~A~]~@[~%~A~]"
           (%path-string (report-root report))
           (%name-string (report-disposition report))
           (%source-string (report-disposition-source report))
@@ -393,6 +398,7 @@ only."
                 nconc (mapcar (lambda (entry) (%entry-line label entry))
                               entries))
           (report-warnings report)
+          (getf (report-envrc report) :next-step)
           (when (report-dry-run report)
             "This was a dry run. Nothing was written.")
           (unless policy

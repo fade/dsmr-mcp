@@ -417,10 +417,10 @@ here, and this is the only test in the file that would go red."
         (let* ((seen '())
                (head (git-head-sha root))
                (*repair-writer*
-                 (lambda (path content)
+                 (lambda (path content &rest options)
                    (when (string= ".envrc" (file-namestring path))
                      (push (ignored-p) seen))
-                   (write-file-string-atomically path content))))
+                   (apply #'write-file-string-atomically path content options))))
           (normalise-repository root :policy :repair :disposition :ours)
           (true seen "the managed declarations went through the repair writer")
           (true (every #'identity seen)
@@ -1371,6 +1371,73 @@ file lacks, once."
         (let ((again (normalise-repository root :policy :repair)))
           (false (report-envrc again)
                  "a second run finds nothing missing and reports no step"))))))
+
+(defun %mode-bits (path)
+  "Return PATH's permission bits."
+  (logand #o777 (sb-posix:stat-mode (sb-posix:stat (uiop:native-namestring path)))))
+
+(define-test a-repaired-envrc-keeps-its-mode-and-asks-for-direnv-allow
+  "A repair that edits .envrc has the file at its own permission bits as soon as
+it is in place, and the report says direnv must allow the changed file again."
+  (with-fixture-template ()
+    (with-temp-git-repo (root :origin-url +ours-origin-url+
+                              :initial-file "README.md" :initial-content "x")
+      (%foreign-fixture root)
+      (write-fixture-file root ".envrc" (format nil "export TOKEN=secret~%"))
+      (sb-posix:chmod (uiop:native-namestring (%envrc-file root)) #o600)
+      (let* ((seen '())
+             (*repair-writer*
+               (lambda (path content &rest options)
+                 (prog1 (apply #'write-file-string-atomically path content options)
+                   (when (string= ".envrc" (file-namestring path))
+                     (push (%mode-bits path) seen)))))
+             (report (normalise-repository root :policy :repair
+                                                :disposition :ours))
+             (entry (report-envrc report))
+             (next (or (getf entry :next-step) "")))
+        (is eq :updated (getf entry :action-taken))
+        (is equal '(#o600) seen
+            "the file was at #o600 the moment the write put it in place")
+        (is = #o600 (%mode-bits (%envrc-file root)))
+        (true (search "direnv allow" next) "the report names direnv allow: ~S" next)
+        (true (search (uiop:native-namestring (uiop:ensure-directory-pathname root))
+                      next)
+              "and the directory to allow: ~S" next)))))
+
+(define-test a-kept-mode-write-holds-content-only-at-owner-bits
+  "With KEEP-MODE, the temporary file a write fills is owner-only, so the
+content of a #o600 file is never readable by others mid-write. The write is
+made to fail while its temporary file holds content, and the file is read then."
+  (let* ((dir (ensure-directories-exist
+               (merge-pathnames
+                (format nil "dsmr-kept-mode-~D-~D/" (sb-posix:getpid)
+                        (random 100000000 (make-random-state t)))
+                (uiop:temporary-directory))))
+         (path (merge-pathnames "secret.txt" dir))
+         (modes '()))
+    (unwind-protect
+         (progn
+           (with-open-file (out path :direction :output :if-does-not-exist :create)
+             (write-string "old" out))
+           (sb-posix:chmod (uiop:native-namestring path) #o600)
+           (handler-case
+               (handler-bind
+                   ((error (lambda (condition)
+                             (declare (ignore condition))
+                             (dolist (file (uiop:directory-files dir))
+                               (unless (equal (uiop:native-namestring file)
+                                              (uiop:native-namestring path))
+                                 (push (%mode-bits file) modes))))))
+                 (write-file-string-atomically
+                  path (format nil "new ~C" (code-char 9731))
+                  :keep-mode t :external-format :latin-1))
+             (error () nil))
+           (true modes "the write failed with its temporary file in place")
+           (true (every (lambda (mode) (zerop (logand mode #o077))) modes)
+                 "the temporary file was owner-only: ~{~O~^ ~}" modes)
+           (is string= "old" (uiop:read-file-string path)
+               "the file itself is untouched"))
+      (uiop:delete-directory-tree dir :validate t))))
 
 (define-test a-dry-run-names-the-envrc-lines-it-would-add
   "A dry run leaves .envrc byte-identical and names every declaration a writing

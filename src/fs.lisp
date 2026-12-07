@@ -118,7 +118,10 @@ The original file is preserved on failure (unwind-protect cleanup).
 
 KEEP-MODE true gives the new file the permission bits, owner and group of the
 file it replaces, where the process may set them; otherwise the new file takes
-the process umask. EXTERNAL-FORMAT is the encoding CONTENT is written in.
+the process umask. With KEEP-MODE and an existing file, the temporary file is
+created owner-only before any content is written and takes the replaced file's
+bits before the rename, so the content is never readable more widely than the
+file it replaces. EXTERNAL-FORMAT is the encoding CONTENT is written in.
 
 The rename-done flag ensures the unwind-protect cleanup only deletes the
 temp file when the rename did not complete.  A post-rename failure (e.g.
@@ -128,15 +131,26 @@ in log-event) cannot delete the now-live destination file."
               :name (format nil ".~A.tmp" (pathname-name pathname))
               :type (pathname-type pathname)
               :defaults pathname))
+        (keep (and keep-mode (probe-file pathname) t))
         (rename-done nil))
     (unwind-protect
          (progn
-           (with-open-file (out tmp :direction :output :if-exists :supersede
+           (when keep
+             ;; Created owner-only and emptied before the content goes in; a
+             ;; leftover temporary file is narrowed too.
+             (let ((fd (sb-posix:open (uiop:native-namestring tmp)
+                                      (logior sb-posix:o-wronly sb-posix:o-creat
+                                              sb-posix:o-trunc)
+                                      #o600)))
+               (unwind-protect (sb-posix:fchmod fd #o600)
+                 (sb-posix:close fd))))
+           (with-open-file (out tmp :direction :output
+                                    :if-exists (if keep :overwrite :supersede)
                                     :if-does-not-exist :create :element-type 'character
                                     :external-format external-format)
              (write-string content out)
              (finish-output out))
-           (when (and keep-mode (probe-file pathname))
+           (when keep
              (%copy-file-mode pathname tmp))
            (rename-file tmp pathname)
            (setf rename-done t)
