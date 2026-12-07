@@ -20,10 +20,10 @@ So the feature has two halves that must not be confused:
 
 - *Our apparatus*, which we install and which are invisible to the project:
   =.mallet.lisp= (the mallet linter's config), =scripts/lint-lisp.sh=, the lint gate, the
-  entries in =.git/info/exclude=, and =.gate-baseline.md= holding the baseline of
-  pre-existing lint findings. In a repository we do not own, every one of these is present on
-  disk and excluded from version control. The gate lives inside =.git/= and so is invisible by
-  construction.
+  entries in =.git/info/exclude=, and, in a repository of ours or a fork, =.gate-baseline.md=
+  holding the baseline of pre-existing lint findings. In a repository we do not own, every one
+  of these except the baseline is present on disk and excluded from version control, and no
+  baseline is written. The gate lives inside =.git/= and so is invisible by construction.
 - *The project's own layout*, which is theirs: the system definition, the source tree, the test
   tree, and the licence. We read it. We do not write it.
 
