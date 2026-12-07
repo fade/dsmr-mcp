@@ -10,7 +10,7 @@ description: "Add one repository to a running fleet from the leader's terminal a
 ```
 
 - `LEADER` names the fleet. Its config is `LEADER.conf` in the fleet config directory
-  (`~/.config/dsmr-mcp/fleet` unless `FLEET_CONFIG_DIR` says otherwise), and that file's `bus`
+  (`~/.config/dsmr-mcp/fleet` unless `DSMR_FLEET_CONFIG_DIR` says otherwise), and that file's `bus`
   setting is the bus she joins.
 - `PATH` is her repository: an absolute path, a `~/` path, or a name under `$LISP_WORKSPACE`, the
   forms `fleet-member.sh` accepts. Resolve it to one absolute spelling and use that everywhere below.
