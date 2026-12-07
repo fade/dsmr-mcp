@@ -357,9 +357,9 @@ bounded by JAIL."
 
 The frozen baseline is the item this excludes. Its content is a record of what a
 particular tree contained at a particular moment, so it has no generator and
-cannot be rendered from a template. It is written by recording debt, which is a
-different decision from repairing a missing file, and offering to repair it would
-produce a document describing no repository at all."
+cannot be rendered from a template. It is written from a measurement of the
+repository by %RECORD-DEBT-BASELINE, under a repair or a record-as-debt policy;
+rendering it would produce a document describing no repository at all."
   (or (%gate-item-p item)
       (and (shape-item-generator item) t)))
 
@@ -768,6 +768,44 @@ we only contribute to."
                                  "the gate was installed but the debt was not enumerated: no scanner at ~A"
                                  (gate-scanner-unavailable-path condition)))))))))))
 
+(defun %baseline-deviation-p (deviation)
+  "Return true when DEVIATION is about the frozen gate baseline."
+  (let ((item (deviation-item deviation)))
+    (and item (eq :gate-baseline (shape-item-key item)) t)))
+
+(defun %repair-baseline (deviation root catalog bindings jail dry-run disposition
+                         severity)
+  "Repair DEVIATION, a missing frozen baseline, by measuring the repository and
+recording it through %RECORD-DEBT-BASELINE.
+
+Returns three values: the change entry or NIL, the unresolved entry or NIL, and
+the report plist %RECORD-DEBT-BASELINE returned or NIL. A baseline the run could
+not record is unresolved with its reason and the outcomes the finding admits.
+DRY-RUN writes nothing and reports :WOULD-CREATE."
+  (multiple-value-bind (report reason)
+      (%record-debt-baseline root catalog bindings jail dry-run disposition
+                             severity)
+    (flet ((entry (&rest more)
+             (list* :deviation deviation :item :gate-baseline more)))
+      (cond
+        ((null report)
+         (values nil
+                 (entry :restarts (available-restarts deviation)
+                        :reason "a contributing repository keeps no frozen baseline")
+                 nil))
+        (reason
+         (values nil
+                 (entry :path (getf report :path)
+                        :action-taken (getf report :action-taken)
+                        :restarts (available-restarts deviation)
+                        :reason reason)
+                 report))
+        (t
+         (values (entry :path (getf report :path)
+                        :action-taken (getf report :action-taken))
+                 nil
+                 report))))))
+
 (defun %file-mode (path)
   "Return PATH's permission bits, or NIL when they cannot be read."
   (handler-case
@@ -876,6 +914,11 @@ hook already there. The wiring is reported like a file: a change when written,
 unresolved when an existing hook.lisp-gate entry differs. Where git cannot run
 configured hooks, neither is written and the gate is reported unresolved.
 
+The frozen gate baseline is measured from the repository, never rendered. In a
+repository of ours or a fork, a repair records it and reports it as a change and
+as the debt baseline. A contributing repository is not held to one, and no
+policy writes it there.
+
 Returns a DOCTOR-REPORT."
   (let* ((root (uiop:ensure-directory-pathname root))
          (jail (or session-root root))
@@ -939,13 +982,20 @@ Returns a DOCTOR-REPORT."
                         (lambda () (signal-deviation deviation))
                         :policy policy)
                   (:repaired
-                   (multiple-value-bind (entries problems keys)
-                       (%repair-deviation deviation root catalog bindings jail
-                                          dry-run severity exclude
-                                          (disposition-gate-profile declared))
-                     (dolist (entry entries) (push entry changed))
-                     (dolist (problem problems) (push problem unresolved))
-                     (dolist (key keys) (pushnew key kept))))
+                   (if (%baseline-deviation-p deviation)
+                       (multiple-value-bind (entry problem report)
+                           (%repair-baseline deviation root catalog bindings
+                                             jail dry-run declared severity)
+                         (setf baseline report)
+                         (when entry (push entry changed))
+                         (when problem (push problem unresolved)))
+                       (multiple-value-bind (entries problems keys)
+                           (%repair-deviation deviation root catalog bindings
+                                              jail dry-run severity exclude
+                                              (disposition-gate-profile declared))
+                         (dolist (entry entries) (push entry changed))
+                         (dolist (problem problems) (push problem unresolved))
+                         (dolist (key keys) (pushnew key kept)))))
                   (:recorded-as-debt
                    (unless baseline
                      (multiple-value-bind (report reason)

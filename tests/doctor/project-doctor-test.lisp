@@ -754,6 +754,121 @@ disposition is exempt, not because the item vanished everywhere."
                 "~(~A~): the assessment reports the baseline finding"
                 disposition))))))
 
+(defun %baseline-entry (entries)
+  "Return the first of ENTRIES about the frozen gate baseline, or NIL."
+  (find-if (lambda (entry)
+             (or (eq :gate-baseline (getf entry :item))
+                 (let* ((deviation (getf entry :deviation))
+                        (item (and deviation (deviation-item deviation))))
+                   (and item (eq :gate-baseline (shape-item-key item))))))
+           entries))
+
+(define-test repair-records-the-gate-baseline-for-ours-and-forked
+  "In a repository of ours or a fork, the baseline finding offers REPAIR and a
+repair performs it: the measured baseline is written, reported as a change and
+as the debt baseline, and nothing is left unresolved.
+
+Branches on the linter being installed: absent, the repair says the debt was
+not enumerated and writes nothing."
+  (dolist (disposition '(:ours :forked))
+    (with-fixture-template ()
+      (with-temp-git-repo (root :origin-url +ours-origin-url+
+                                :initial-file "README.md" :initial-content "x")
+        (%foreign-fixture root)
+        (fixture-commit-file root "src/violating.lisp" +violating-source+)
+        (let* ((baseline (merge-pathnames ".gate-baseline.md" root))
+               (finding (%baseline-entry
+                         (report-unresolved
+                          (normalise-repository root :disposition disposition)))))
+          (true finding "~(~A~): the assessment reports the baseline" disposition)
+          (true (member :repair (getf finding :restarts))
+                "~(~A~): and offers REPAIR among its outcomes" disposition)
+          (false (probe-file baseline) "precondition: no baseline exists")
+          (let* ((repair (normalise-repository root :policy :repair
+                                                    :disposition disposition))
+                 (change (%baseline-entry (report-changed repair))))
+            (if (gate-scanner-available-p (linter-path))
+                (progn
+                  (true (probe-file baseline)
+                        "~(~A~): the repair wrote the baseline" disposition)
+                  (when (probe-file baseline)
+                    (true (search "| src/violating.lisp:"
+                                  (uiop:read-file-string baseline))
+                          "holding the measured site"))
+                  (true change "the baseline is reported as a change")
+                  (is eq :created (getf change :action-taken))
+                  (is eq :created
+                      (getf (report-debt-baseline repair) :action-taken)
+                      "and as the debt baseline")
+                  (false (%baseline-entry (report-unresolved repair))
+                         "nothing about the baseline is unresolved")
+                  (if (configured-hooks-supported-p root)
+                      (is equal '() (report-unresolved repair)
+                          "~(~A~): the repair leaves nothing unresolved"
+                          disposition)
+                      (true (every (lambda (key) (eq key :pre-commit))
+                                   (%unresolved-keys repair))
+                            "only the gate this git cannot run is left")))
+                (progn
+                  (false (probe-file baseline) "no linter, no baseline")
+                  (is eq :not-enumerated
+                      (getf (report-debt-baseline repair) :action-taken)
+                      "the repair says the debt was not enumerated")))))))))
+
+(define-test a-dry-run-reports-the-baseline-it-would-record
+  "A dry repair of a repository of ours writes no baseline and reports the one it
+would record, with the sites it measured."
+  (with-fixture-template ()
+    (with-temp-git-repo (root :origin-url +ours-origin-url+
+                              :initial-file "README.md" :initial-content "x")
+      (%foreign-fixture root)
+      (fixture-commit-file root "src/violating.lisp" +violating-source+)
+      (let* ((baseline (merge-pathnames ".gate-baseline.md" root))
+             (dry (normalise-repository root :policy :repair :dry-run t
+                                             :disposition :ours))
+             (change (%baseline-entry (report-changed dry))))
+        (false (probe-file baseline) "a dry run writes no baseline")
+        (if (gate-scanner-available-p (linter-path))
+            (progn
+              (true change "the baseline it would record is reported")
+              (is eq :would-create (getf change :action-taken))
+              (is eq :would-create
+                  (getf (report-debt-baseline dry) :action-taken))
+              (true (plusp (or (getf (report-debt-baseline dry) :site-count) 0))
+                    "with the sites it measured"))
+            (is eq :not-enumerated
+                (getf (report-debt-baseline dry) :action-taken)
+                "with no linter installed the debt is not enumerated"))))))
+
+(define-test a-second-repair-leaves-the-baseline-alone
+  "A second repair finds the baseline already correct and leaves the file
+byte-identical. The first run is required to have written it."
+  (with-fixture-template ()
+    (with-temp-git-repo (root :origin-url +ours-origin-url+
+                              :initial-file "README.md" :initial-content "x")
+      (%foreign-fixture root)
+      (fixture-commit-file root "src/violating.lisp" +violating-source+)
+      (if (not (gate-scanner-available-p (linter-path)))
+          (let ((report (normalise-repository root :policy :repair
+                                                   :disposition :ours)))
+            (is eq :not-enumerated
+                (getf (report-debt-baseline report) :action-taken)
+                "with no linter installed there is no baseline to leave alone"))
+          (let ((baseline (merge-pathnames ".gate-baseline.md" root)))
+            (normalise-repository root :policy :repair :disposition :ours)
+            (true (probe-file baseline) "the first repair wrote the baseline")
+            (when (probe-file baseline)
+              (let ((written (file-write-date baseline))
+                    (octets (%octets baseline))
+                    (second (normalise-repository root :policy :repair)))
+                (false (%baseline-entry (report-changed second))
+                       "the second repair reports no baseline change")
+                (true (member :gate-baseline (report-already-correct second))
+                      "and finds it already correct")
+                (is = written (file-write-date baseline) "it was not rewritten")
+                (is equalp octets (%octets baseline)
+                    "and is byte-identical"))))))))
+
 ;;; ---------------------------------------------------------------------------
 ;;; CONTROL 8: a repair writes our apparatus and nothing else
 ;;; ---------------------------------------------------------------------------

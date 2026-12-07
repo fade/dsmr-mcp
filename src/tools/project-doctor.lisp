@@ -143,13 +143,17 @@ ours is, with our agent and lint files tracked, except that it keeps the \
 licence it came with and no licence text is written. Under every disposition \
 the gate appends every finding it shows to \
 lisp-gate/findings.tsv under the git common directory, classed functional or style \
-from the linter's rule category. A repair also gives the recorded .envrc every \
+from the linter's rule category. A contributing repository gets no frozen lint \
+baseline under any policy; in ours and forked, a repair measures the lint sites \
+present and records them in .gate-baseline.md. A repair also gives the recorded .envrc every \
 managed declaration it lacks (bus identity, bus selector, direct addressing, the \
 Slynk pair) without changing a line already there, and names them in envrc. \
 Every run reports a tracked .gitignore that lists local tooling patterns, with \
 the lines to strip, in gitignore_leak, and never edits it; and reports in \
 not_in_record each pattern the local exclude carries that the pattern source of \
-record lacks.")
+record lacks. The text content names each changed, recorded-as-debt, accepted \
+and unresolved item with its path, and each unresolved one with its reason and \
+the outcomes it admits.")
    (dsmr-mcp/src/tools/base::input-schema
     :allocation :class
     :initform '(:object
