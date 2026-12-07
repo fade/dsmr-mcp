@@ -62,8 +62,8 @@ last_line_is() { [[ ${OUT##*$'\n'} == "$1" ]]; }
 
 # Stubs. Each logs under $FMT_LOGS, which every fixture points at its own
 # directory. direnv answers `exec DIR printenv NAME` with the agent name in
-# $FMT_LOGS/agent, else the directory's name; the real command prints the
-# variable's value and nothing else.
+# $FMT_LOGS/agent, else the directory's name. The real command prints the
+# value on stdout and, for an allowed .envrc, "direnv: loading ..." on stderr.
 STUBS=$WORK/bin
 mkdir -p "$STUBS"
 cat >"$STUBS/direnv" <<'EOF'

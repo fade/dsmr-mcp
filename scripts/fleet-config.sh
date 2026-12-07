@@ -96,7 +96,7 @@ _fc_disabled_token() {
 #   FC_MAP             map file with ~/ expanded, or empty
 #   FC_ENTRIES         active member entries, trailing slashes dropped
 #   FC_ENTRY_LINES     line number of each entry
-#   FC_DISABLED        disabled member tokens (#NAME lines)
+#   FC_DISABLED        disabled member tokens ("# member NAME" and #NAME lines)
 #   FC_DISABLED_LINES  line number of each disabled token
 #   FC_DIRECTIVE_COUNT number of directive lines
 #
@@ -193,7 +193,7 @@ fc_read() {
                 ;;
             stagger)
                 if [[ ! $value =~ ^([0-9]+)-([0-9]+)$ ]] || ((10#${BASH_REMATCH[1]} > 10#${BASH_REMATCH[2]})); then
-                    _fc_err "$lineno" "stagger wants MIN-MAX in whole seconds, minimum first, e.g. 3-10: $value"
+                    _fc_err "$lineno" "stagger takes MIN-MAX in whole seconds, minimum first, e.g. 3-10: $value"
                     return 1
                 fi
                 FC_STAGGER=$value
@@ -378,8 +378,9 @@ _fc_classify() {
 }
 
 # fc_member_state FILE WORKSPACE ENTRY: set FC_STATE to active, disabled, or
-# absent, by whether FILE holds a member line, a #NAME line, or neither that
-# resolves to the directory ENTRY names. Reads without the lock.
+# absent, by whether FILE holds a member line, a disabled-member line ("# member
+# NAME" or #NAME), or neither that resolves to the directory ENTRY names. Reads
+# without the lock.
 fc_member_state() {
     local file=$1 ws=$2 entry=$3 target line found_disabled=0
     target=$(fc_resolve_entry "$entry" "$ws") || {

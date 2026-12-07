@@ -90,10 +90,11 @@ REPO is a name under $WORKSPACE, an absolute path, or a ~/ path.
           registrations on the fleet's bus. Prints only-config, only-map,
           unlisted-registration, unreadable-map-row (a Members row whose repo
           cell lacks =name= markup), and the notes not-registered and
-          unresolvable-disabled (a "#word" comment naming no directory).
-          Exits 1 on any line but a note. A comment line "# member NAME" is
-          a disabled member; remove writes that form. A config line naming a linked worktree by
-          absolute path needs no map row.
+          unresolvable-disabled (a "# member NAME" or "#word" line naming no
+          directory). Exits 1 on any line but a note. A comment line
+          "# member NAME" is a disabled member; remove writes that form. A
+          config line naming a linked worktree by absolute path needs no map
+          row.
 
   --no-launch   record her and tag her, but open no tab
   --dry-run     print every step as "would ..." and change nothing
