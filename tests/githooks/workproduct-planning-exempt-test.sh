@@ -60,17 +60,18 @@ if [ "${1:-}" = "--red-controls" ]; then
   red_control "no exemptions" 'planning_exempt_excludes() {' 'plan_ex=(); return 0' \
     "listed directory passes" "listed file passes" \
     "entry outside the repository refused, valid entry kept" \
-    "staged list edit applies in the same commit" "list with CRLF line endings applies"
-  red_control "no all-path refusal" 'exempt_entry_covers_all() {' 'return 1' \
-    "entry '**' refused" "entry '.' refused" "entry './' refused" \
-    "entry '**/*' refused" "entry '*' refused"
-  red_control "git probe accepts everything" 'exempt_entry_git_ok() {' 'return 0' \
-    "outside-repository entry does not open the check" \
-    "entry outside the repository refused, valid entry kept"
+    "staged list edit applies from the next commit" "list with CRLF line endings applies"
+  red_control "every entry accepted as literal" 'exempt_entry_literal() {' 'exempt_reason=; return 0' \
+    "entry '**' refused" "entry '[!.]*' refused" "entry '**/[a-z]*' refused" \
+    "entry 'tests/*.lisp' refused" "entry '../outside' refused"
+  # shellcheck disable=SC2016  # the insert is code for the hook copy, expanded there
+  red_control "list read from the index" 'planning_exempt_list() {' \
+    'git show ":0:$PLANNING_EXEMPT_FILE" 2>/dev/null; return 0' \
+    "staged list edit does not apply in the same commit"
   # shellcheck disable=SC2016  # the insert is code for the hook copy, expanded there
   red_control "list read from the working tree" 'planning_exempt_list() {' \
     'cat "$PLANNING_EXEMPT_FILE"; return 0' \
-    "unstaged list edit does not widen" "staged list removal applies in the same commit"
+    "unstaged list edit does not widen"
   echo "red controls: $red_fired fired, $red_silent silent"
   [ "$red_fired" -eq 4 ] && [ "$red_silent" -eq 0 ]
   exit
@@ -165,24 +166,47 @@ run_case "near-miss path refused" refused "AI-attribution or"
 put tests/exclude/attribution.lisp ";; ${ATTR}"
 run_case "listed file: attribution refused" refused "$ATTR"
 
-# 8. An entry that covers every path is refused.
-put_list '**'
-put tests/other/exclude-record "$PLANLINE"
-run_case "entry '**' refused" refused "refused exemption '**'" "AI-attribution or"
+# The list in force is the one in HEAD. use_list ENTRY...: make a commit holding
+# the repository's own list plus the given entries the new base; the commit
+# skips the hooks because the entries under test are not the subject of it.
+put tests/exclude/keep.txt "keep"
+git -C "$repo" commit -q --no-verify -m "a tracked directory"
+base=$(git -C "$repo" rev-parse HEAD)
+good_base=$base
+use_list() {
+  git -C "$repo" reset -q --hard "$good_base"
+  put_list "$@"
+  git -C "$repo" commit -q --no-verify -m "list under test"
+  base=$(git -C "$repo" rev-parse HEAD)
+}
 
-# 9. An entry git rejects is refused and the valid entry still applies.
-put_list '../outside' '/abs'
+# 8. Entries that are not literal paths are refused, and the listed path is
+# still checked. Each entry is a glob, magic, parent, absolute, or directory-
+# without-slash form that would exempt more than one path.
+for e in '**' '*' '.' './' '**/*' '[!.]*' '**/[a-z]*' 'tests/*.lisp' 'src?' ':(top)x' '../outside' '/abs' 'a/../b' 'a//b' './x' 'tests/exclude'; do
+  use_list "$e"
+  put tests/other/exclude-record "$PLANLINE"
+  run_case "entry '$e' refused" refused "refused exemption '$e'" "$PLANLINE"
+done
+
+# 9. A refused entry leaves the valid entries of the same list in force.
+use_list '../outside' '/abs'
 put tests/exclude/fixtures/exclude-record/exclude "$PLANLINE"
 run_case "entry outside the repository refused, valid entry kept" accepted \
   "refused exemption '../outside'" "refused exemption '/abs'"
+use_list '../outside'
+put tests/other/exclude-record "$PLANLINE"
+run_case "outside-repository entry does not open the check" refused "$PLANLINE" "refused exemption '../outside'"
 
 # Planning index and long dash on listed paths still refuse.
+use_list
 put tests/exclude/index.lisp ";; Run ${IDX} first."
 run_case "listed file: planning index refused" refused "internal planning/coordination index"
 put tests/exclude/notes.md "The exclude list ${EM} here."
 run_case "listed prose file: long dash refused" refused "long dash in prose"
 
-# The list is read from the index.
+# The list is read from HEAD: nothing staged or unstaged changes it for the
+# commit that carries the change.
 printf '%s\n' 'tests/other/' >> "$repo/$LIST"
 if git -C "$repo" diff --quiet -- "$LIST"; then
   fixture_fail "unstaged list edit does not widen" "working-tree list was not changed"
@@ -191,36 +215,38 @@ put tests/other/exclude-record "$PLANLINE"
 run_case "unstaged list edit does not widen" refused "$PLANLINE"
 put_list 'tests/other/'
 put tests/other/exclude-record "$PLANLINE"
-run_case "staged list edit applies in the same commit" accepted
+run_case "staged list edit does not apply in the same commit" refused "$PLANLINE"
+use_list 'tests/other/'
+put tests/other/exclude-record "$PLANLINE"
+run_case "staged list edit applies from the next commit" accepted
+# A pathspec-magic list added with a wide glob and planning paths in one commit.
+put_list '**/[a-z]*'
+put src/wide.lisp "(defparameter *p* \"${PLANDIR}\")"
+run_case "a wide glob added with planning paths exempts nothing" refused "(defparameter *p*"
+use_list
 git -C "$repo" rm --cached -q -- "$LIST"
-[ -f "$repo/$LIST" ] || fixture_fail "staged list removal applies in the same commit" "working-tree list is gone"
+[ -f "$repo/$LIST" ] || fixture_fail "staged list removal applies from the next commit" "working-tree list is gone"
 put tests/exclude/fixtures/exclude-record/exclude "$PLANLINE"
-run_case "staged list removal applies in the same commit" refused "$PLANLINE"
+run_case "staged list removal applies from the next commit" accepted
+git -C "$repo" rm -q -f -- "$LIST"
+git -C "$repo" commit -q --no-verify -m "drop the list"
+base=$(git -C "$repo" rev-parse HEAD)
+put tests/exclude/fixtures/exclude-record/exclude "$PLANLINE"
+run_case "after the removal is committed the path is refused" refused "$PLANLINE"
 
 # The list is always scanned, even when it names itself.
+use_list
 put_list "$LIST" "# ${PLANLINE}"
 run_case "list naming itself is still scanned" refused "# ${PLANLINE}"
 
-# Entries covering every path are refused.
-for e in . ./ '**/*'; do
-  put_list "$e"
-  put tests/other/exclude-record "$PLANLINE"
-  run_case "entry '$e' refused" refused "refused exemption '$e'" "$PLANLINE"
-done
-put_list '*'
-put exclude-record.txt "$PLANLINE"
-run_case "entry '*' refused" refused "refused exemption '*'" "$PLANLINE"
-
-# A rejected entry never empties the scan for the rest of the commit.
-put_list '../outside'
-put tests/other/exclude-record "$PLANLINE"
-run_case "outside-repository entry does not open the check" refused "$PLANLINE" "refused exemption '../outside'"
-
 # CRLF line endings in the list.
+git -C "$repo" reset -q --hard "$good_base"
 printf '# crlf list\r\ntests/exclude/\r\n' > "$repo/$LIST"
 git -C "$repo" add -- "$LIST"
-git -C "$repo" show ":0:$LIST" > "$scratch/blob"
-grep -aqF -- "$(printf '\r')" "$scratch/blob" || fixture_fail "list with CRLF line endings applies" "staged list holds no CR"
+git -C "$repo" commit -q --no-verify -m "crlf list"
+base=$(git -C "$repo" rev-parse HEAD)
+git -C "$repo" show "HEAD:$LIST" > "$scratch/blob"
+grep -aqF -- "$(printf '\r')" "$scratch/blob" || fixture_fail "list with CRLF line endings applies" "committed list holds no CR"
 put tests/exclude/fixtures/exclude-record/exclude "$PLANLINE"
 run_case "list with CRLF line endings applies" accepted
 

@@ -36,14 +36,15 @@
 # does not block unrelated commits — you fix what you touch.
 #
 # A repository can exempt files from the planning-path check, and from that
-# check only, by listing git glob pathspecs, one per line, in a tracked file at
-# its root named .dsmr-workproduct-planning-exempt (# starts a comment). The
-# attribution, strict and style checks still run on listed files. The list is
-# read from the index: an unstaged edit exempts nothing, and a staged edit
-# applies to the commit that carries it. An entry that would cover every path,
-# or that git rejects as a pathspec, is refused with a printed notice and the
-# other entries still apply. The list file is always scanned, even when it lists
-# itself. A repository with no list in its index gets the full check.
+# check only, by listing literal paths, one per line, in a tracked file at its
+# root named .dsmr-workproduct-planning-exempt (# starts a comment): a file, or
+# a directory with a trailing slash. The attribution, strict and style checks
+# still run on listed files. The list is read from HEAD: an unstaged or staged
+# edit exempts nothing, and an added or changed list applies from the next
+# commit. An entry with a glob character, a leading colon, a . or .. component,
+# or an absolute path is refused with a printed notice and the other entries
+# still apply. The list file is always scanned, even when it lists itself. A
+# repository with no list at HEAD gets the full check.
 
 set -u
 
@@ -249,28 +250,37 @@ lint_copy_excludes() {
   return 0
 }
 
-# planning_exempt_list: print the staged (stage 0) planning-path exemption list,
-# or nothing when the index holds none.
+# planning_exempt_list: print the planning-path exemption list as committed at
+# HEAD, or nothing when HEAD holds none. The index is not read, so a commit
+# cannot exempt itself; an added or changed list applies from the next commit.
 planning_exempt_list() {
-  git show ":0:$PLANNING_EXEMPT_FILE" 2>/dev/null || true
+  git show "HEAD:$PLANNING_EXEMPT_FILE" 2>/dev/null || true
   return 0
 }
 
-# exempt_entry_covers_all ENTRY: succeed when ENTRY holds only . / * ? and so
-# matches every path.
-exempt_entry_covers_all() {
-  case "$1" in
-    ''|*[!./*?]*) return 1 ;;
+# exempt_entry_literal ENTRY: succeed when ENTRY is a literal repository path: a
+# file, or a directory with a trailing slash. Sets exempt_reason otherwise.
+# Refused: glob characters, a leading colon (pathspec magic), an absolute path,
+# a . or .. or empty component, and a bare name that is a directory at HEAD.
+exempt_entry_literal() {
+  local e="$1"
+  exempt_reason=''
+  case "$e" in
+    *[\*\?\[\]\\]*) exempt_reason='it holds a glob character; list literal paths' ;;
+    :*) exempt_reason='it starts with a colon' ;;
+    /*) exempt_reason='it is an absolute path' ;;
+    .|./*|*/./*|*/.|..|../*|*/../*|*/..) exempt_reason='it holds a . or .. component' ;;
+    *//*) exempt_reason='it holds an empty path component' ;;
+    *) ;;
   esac
-  return 0
-}
-
-# exempt_entry_git_ok ENTRY: succeed when git accepts ENTRY as an exclude
-# pathspec. git aborts the whole diff on a pathspec outside the repository and
-# text_plan discards git's status, so one such entry would empty the planning
-# scan for every file.
-exempt_entry_git_ok() {
-  GIT_LITERAL_PATHSPECS=0 git diff --cached --name-only -- . ":(exclude,glob)$1" >/dev/null 2>&1
+  if [ -z "$exempt_reason" ]; then
+    case "$e" in
+      */) ;;
+      *) [ "$(git cat-file -t "HEAD:$e" 2>/dev/null)" = tree ] &&
+           exempt_reason='it names a directory; end it with a slash' ;;
+    esac
+  fi
+  [ -z "$exempt_reason" ]
 }
 
 # planning_exempt_excludes: set the array plan_ex to one exclude pathspec per
@@ -283,14 +293,11 @@ planning_exempt_excludes() {
     line="${line#"${line%%[![:space:]]*}"}"
     line="${line%"${line##*[![:space:]]}"}"
     case "$line" in ''|'#'*) continue ;; esac
-    if exempt_entry_covers_all "$line"; then
-      reason='it would exempt every path'
-    elif ! exempt_entry_git_ok "$line"; then
-      reason='git does not accept it as a path in this repository'
-    else
-      plan_ex+=(":(exclude,glob)$line")
+    if exempt_entry_literal "$line"; then
+      plan_ex+=(":(exclude,literal)$line")
       continue
     fi
+    reason=$exempt_reason
     echo "refused exemption '$line' in $PLANNING_EXEMPT_FILE: $reason; the planning-path check still runs on those paths."
   done < <(planning_exempt_list)
   return 0
