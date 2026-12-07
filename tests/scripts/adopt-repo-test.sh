@@ -18,6 +18,10 @@ REPORT_FIXTURE=$REPO_ROOT/tests/exclude/fixtures/exclude-record/report.out
 PLAN=.planning
 # Captured before HOME is replaced.
 GSD_TOOLS=$HOME/.claude/gsd-core/bin/gsd-tools.cjs
+ORIG_HOME=$HOME
+# Count of trust backups in the original HOME; only the names are listed, no config is read.
+count_orig_backups() { find "$ORIG_HOME" -maxdepth 1 -name '.claude.json.bak-adopt-*' | wc -l; }
+BACKUPS_BEFORE=$(count_orig_backups)
 REAL_SBCL=$(command -v sbcl || true)
 
 # Isolation: no DSMR_ setting or git configuration from the calling shell.
@@ -61,7 +65,9 @@ OUT=$WORK/out
 ERR=$WORK/err
 RC=0
 # run CMD...: capture stdout in $OUT, stderr in $ERR, status in $RC.
-run() { "$@" >"$OUT" 2>"$ERR"; RC=$?; }
+ALLOUT=$WORK/allout
+: >"$ALLOUT"
+run() { "$@" >"$OUT" 2>"$ERR"; RC=$?; cat "$OUT" "$ERR" >>"$ALLOUT"; }
 adopt() { run "$SCRIPT" "$@"; }
 has() { grep -qF -- "$2" "$1"; }
 lacks() { ! grep -qF -- "$2" "$1"; }
@@ -382,6 +388,140 @@ adopt lists --repo "$R"
 try "with no global excludes file the hook list alone is compared" "$(cat "$STUB_LOG.compare")" \
     test "$(awk -F: '{print NF}' "$STUB_LOG.compare")" -eq 1
 unset SBCL DSMR_CORE DSMR_GIT_EXCLUSION_JS STUB_LOG STUB_REPORT
+
+note "trust"
+# Every trust case runs against a scratch config under the scratch HOME. The
+# project entries are built from the key names recorded from a real trusted
+# entry (tests/scripts/fixtures/claude-trust/SOURCE); the values are
+# placeholders. The sentinel stands for a secret that must never be printed.
+KEYS=$REPO_ROOT/tests/scripts/fixtures/claude-trust/project-entry-keys.txt
+SENTINEL=TOKEN-SENTINEL
+REAL_JQ=$(command -v jq || true)
+if [[ -z $REAL_JQ ]]; then
+    skip "trust cases: no jq on PATH"
+else
+    # mkconfig FILE [REPO]: two other project entries, secret-bearing blocks, other
+    # top-level keys, and (when REPO is given) its entry with the flag false.
+    mkconfig() {
+        mkdir -p "$(dirname -- "$1")"
+        (
+            umask 077
+            jq -n --rawfile keys "$KEYS" --arg s "$SENTINEL" --arg other "$WORK/repos/other-project" --arg repo "${2:-}" '
+                ($keys | split("\n") | map(select(length > 0))) as $names
+                | ($names | map({(.): "recorded"}) | add) as $base
+                | {numStartups: 7, theme: "dark", mcpServers: {svc: {env: {API_TOKEN: $s}}},
+                   projects: ({($other): ($base + {hasTrustDialogAccepted: true, mcpServers: {svc: {env: {API_TOKEN: $s}}}}),
+                               "/scratch/untrusted": ($base + {hasTrustDialogAccepted: false})}
+                              + (if $repo == "" then {} else {($repo): ($base + {hasTrustDialogAccepted: false})} end))}' >"$1"
+        )
+    }
+    mode_of() { stat -c %a -- "$1"; }
+    backups_of() { find "$(dirname -- "$1")" -maxdepth 1 -name "${1##*/}.bak-adopt-*"; }
+    # outside_same A B KEY: the documents agree outside KEY's entry.
+    outside_same() {
+        [[ $(jq -S --arg k "$3" 'del(.projects[$k])' "$1") == "$(jq -S --arg k "$3" 'del(.projects[$k])' "$2")" ]]
+    }
+    entry_rest_same() {
+        [[ $(jq -S --arg k "$3" '.projects[$k] | del(.hasTrustDialogAccepted)' "$1") == "$(jq -S --arg k "$3" '.projects[$k] | del(.hasTrustDialogAccepted)' "$2")" ]]
+    }
+    flag_of() { jq -r --arg k "$2" '.projects[$k].hasTrustDialogAccepted' "$1"; }
+
+    R=$(mkrepo trustours ours)
+    CFG=$WORK/cfg-ours/.claude.json
+    mkconfig "$CFG" "$R"
+    cp -- "$CFG" "$WORK/cfg-ours.before"
+    adopt trust --repo "$R" --claude-config "$CFG"
+    try "trust exits 0 and reports the key set" "$(report)" rc_has 0 "$OUT" "trust $R set"
+    try "the flag is true afterwards" "$(flag_of "$CFG" "$R")" test "$(flag_of "$CFG" "$R")" = true
+    try "everything outside the repository's entry is unchanged" "" outside_same "$WORK/cfg-ours.before" "$CFG" "$R"
+    try "the entry's other keys are unchanged" "" entry_rest_same "$WORK/cfg-ours.before" "$CFG" "$R"
+    try "the other trusted entry is still trusted" "" \
+        test "$(flag_of "$CFG" "$WORK/repos/other-project")" = true
+    try "the untrusted entry is still untrusted" "" test "$(flag_of "$CFG" /scratch/untrusted)" = false
+    try "one backup exists" "$(backups_of "$CFG")" test "$(backups_of "$CFG" | wc -l)" -eq 1
+    BAK=$(backups_of "$CFG" | head -n 1)
+    try "the backup is mode 600" "$(mode_of "$BAK")" test "$(mode_of "$BAK")" = 600
+    try "the backup holds the original bytes" "" cmp -s "$WORK/cfg-ours.before" "$BAK"
+    try "the config stays mode 600" "$(mode_of "$CFG")" test "$(mode_of "$CFG")" = 600
+    try "no temporary file is left beside the config" "" \
+        test "$(find "$(dirname -- "$CFG")" -maxdepth 1 -name '.claude.json.adopt-*' | wc -l)" -eq 0
+    adopt trust --repo "$R" --claude-config "$CFG"
+    try "a second run reports already trusted" "$(report)" rc_has 0 "$OUT" "already trusted"
+    try "the second run wrote no new backup" "" test "$(backups_of "$CFG" | wc -l)" -eq 1
+    adopt check --repo "$R" --claude-config "$CFG"
+    try "check reports trust yes" "$(report)" has "$OUT" "trust yes"
+
+    R=$(mkrepo trustforked forked)
+    CFG=$WORK/cfg-forked/.claude.json
+    mkconfig "$CFG"
+    cp -- "$CFG" "$WORK/cfg-forked.before"
+    adopt check --repo "$R" --claude-config "$CFG"
+    try "check reports trust no for an absent entry" "$(report)" has "$OUT" "trust no"
+    adopt trust --repo "$R" --claude-config "$CFG"
+    try "trust creates the entry for a forked repository" "$(report)" rc_has 0 "$OUT" "trust $R set"
+    try "the created entry holds the flag true" "" test "$(flag_of "$CFG" "$R")" = true
+    try "the document outside the new entry is unchanged" "" outside_same "$WORK/cfg-forked.before" "$CFG" "$R"
+
+    R=$(mkrepo trustcontrib contributing)
+    CFG=$WORK/cfg-contrib/.claude.json
+    mkconfig "$CFG" "$R"
+    cp -- "$CFG" "$WORK/cfg-contrib.before"
+    adopt trust --repo "$R" --claude-config "$CFG"
+    try "trust refuses a contributing repository" "$(report)" rc_has 1 "$ERR" "contributing"
+    try "the config is byte-identical after the refusal" "" cmp -s "$WORK/cfg-contrib.before" "$CFG"
+    try "the refusal wrote no backup" "" test "$(backups_of "$CFG" | wc -l)" -eq 0
+    adopt check --repo "$R" --claude-config "$CFG"
+    try "check reports trust no for the contributing repository" "$(report)" has "$OUT" "trust no"
+
+    R=$(mkrepo trustnofile ours)
+    adopt trust --repo "$R" --claude-config "$WORK/absent/.claude.json"
+    try "trust refuses a config that does not exist" "$(report)" rc_has 1 "$ERR" "no Claude Code config"
+    adopt check --repo "$R" --claude-config "$WORK/absent/.claude.json"
+    try "check reports trust unknown with no config" "$(report)" has "$OUT" "trust unknown"
+    mkdir -p "$WORK/cfg-bad"
+    printf '{ not json %s\n' "$SENTINEL" >"$WORK/cfg-bad/.claude.json"
+    adopt trust --repo "$R" --claude-config "$WORK/cfg-bad/.claude.json"
+    try "trust refuses an unparsable config" "$(report)" rc_has 1 "$ERR" "valid JSON"
+
+    # A jq wrapper changes the config once, right after the build, as a running
+    # session rewriting it would.
+    R=$(mkrepo trustrace ours)
+    CFG=$WORK/cfg-race/.claude.json
+    mkconfig "$CFG" "$R"
+    mkdir -p "$WORK/wrap"
+    cat >"$WORK/wrap/jq" <<'EOF'
+#!/usr/bin/env bash
+"$WRAP_REAL_JQ" "$@"
+rc=$?
+if [[ $* == *'hasTrustDialogAccepted: true'* ]]; then
+    echo build >>"$WRAP_LOG"
+    if [[ ! -e $WRAP_FLAG ]]; then
+        : >"$WRAP_FLAG"
+        umask 077
+        "$WRAP_REAL_JQ" '. + {concurrentChange: "kept"}' "$WRAP_TARGET" >"$WRAP_TARGET.new" && mv -f "$WRAP_TARGET.new" "$WRAP_TARGET"
+    fi
+fi
+exit "$rc"
+EOF
+    chmod 755 "$WORK/wrap/jq"
+    export WRAP_REAL_JQ=$REAL_JQ WRAP_LOG=$WORK/wrap.log WRAP_FLAG=$WORK/wrap.flag WRAP_TARGET=$CFG
+    : >"$WRAP_LOG"
+    rm -f "$WRAP_FLAG"
+    PATH=$WORK/wrap:$PATH adopt trust --repo "$R" --claude-config "$CFG"
+    try "trust succeeds after a concurrent change" "$(report)" rc_has 0 "$OUT" "trust $R set"
+    try "the rewrite was built twice (one retry)" "$(cat "$WRAP_LOG")" test "$(wc -l <"$WRAP_LOG")" -eq 2
+    try "the concurrent change survived (no lost update)" "" \
+        test "$(jq -r '.concurrentChange' "$CFG")" = kept
+    try "the flag is true after the retry" "" test "$(flag_of "$CFG" "$R")" = true
+    try "the config stays mode 600 after the retry" "$(mode_of "$CFG")" test "$(mode_of "$CFG")" = 600
+    unset WRAP_REAL_JQ WRAP_LOG WRAP_FLAG WRAP_TARGET
+
+    try "no case printed the secret" "" lacks "$ALLOUT" "$SENTINEL"
+    BACKUPS_AFTER=$(count_orig_backups)
+    printf '        original-HOME trust backups before %s, after %s\n' "$BACKUPS_BEFORE" "$BACKUPS_AFTER"
+    try "the original HOME gained no trust backup (the scratch redirect held)" "" \
+        test "$BACKUPS_BEFORE" -eq "$BACKUPS_AFTER"
+fi
 
 printf '\n%s passed, %s failed\n' "$PASSED" "$FAILED"
 [[ $FAILED -eq 0 ]]

@@ -10,6 +10,10 @@
 #   hooks       install the shared commit hooks
 #   prove-load  load the repository's system in a fresh SBCL
 #   lists       report the ignore pattern lists against the source of record
+#   trust       set the repository's folder trust in a Claude Code config file
+#   gitignore   remove machine-local lines from a tracked .gitignore on a branch
+#   first-commit  make the first commit of a repository that has none
+#   github      create a private GitHub repository for the repository
 #
 # Every subcommand reads the repository's disposition from the line
 # `export DSMR_PROJECT_DISPOSITION=<value>` in its .envrc, never sourcing it and
@@ -68,16 +72,31 @@ Subcommands:
   prove-load          load R's system in a fresh SBCL with no user init and fail
                       unless it loaded from R.   [--system NAME]
   lists               report each ignore pattern list against the source of record.
+  trust               set R's folder trust in the Claude Code config. Ours or forked
+                      only. Backs the file up at mode 600, changes one value, and
+                      prints no content.   [--claude-config FILE]
+  gitignore           on a new branch, remove the given lines from the tracked
+                      .gitignore as one commit. Ours or forked only; each line must
+                      already be in the local exclude. Never pushes.
+                      --lines-from FILE  [--branch NAME]
+  first-commit        commit the working tree of a repository with no commit. Ours
+                      or forked only.   [--subject S]
+  github              create a private GitHub repository from R and push it. Ours
+                      only, with no origin and one commit; gh runs once.
 
 Options:
   --repo R            repository (default: the one containing the working directory)
+  --claude-config F   Claude Code config for trust and check (default: \$HOME/.claude.json)
+  --lines-from F      file with one .gitignore pattern per line (gitignore)
+  --branch NAME       branch for the .gitignore fix (default: local-ignores)
+  --subject S         first-commit subject (default: chore: initial commit)
   -h, --help          this text
 
 The disposition comes from R's .envrc (DSMR_PROJECT_DISPOSITION); record it with
 project-doctor first.
 
 Environment: DSMR_GSD_TOOLS, DSMR_QUICKLISP_SETUP, DSMR_PROVE_LOAD_TIMEOUT,
-DSMR_GIT_EXCLUSION_JS, DSMR_CORE, SBCL.
+DSMR_GIT_EXCLUSION_JS, DSMR_CORE, SBCL, DSMR_GH.
 
 Exit status: 0 done, 1 refused or failed, 2 usage error, 3 environment
 unsupported, 4 the system loaded from outside the repository.
@@ -176,6 +195,16 @@ gsd_status() {
     printf '%s\n' "$out" | sed -n 's/^[[:space:]]*"status":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1
 }
 
+# Print yes, no, or unknown: the trust flag of REPO's entry in the Claude Code
+# config FILE. Reads one value; nothing else of FILE leaves jq.
+trust_state() {
+    local file=$1 out
+    if [[ ! -r $file ]] || ! command -v jq >/dev/null; then echo unknown; return 0; fi
+    out=$(jq -r --arg k "$REPO" 'if .projects[$k].hasTrustDialogAccepted == true then "yes" else "no" end' "$file" 2>/dev/null) || out=unknown
+    printf '%s\n' "$out"
+}
+
+# cmd_check CONFIG: CONFIG is the Claude Code config the trust line reads.
 cmd_check() {
     local hook_dir src state status="absent" tools h
     printf 'disposition %s\n' "$DISPOSITION"
@@ -201,6 +230,7 @@ cmd_check() {
     done
     if git -C "$REPO" rev-parse -q --verify HEAD >/dev/null 2>&1; then echo "head yes"; else echo "head no"; fi
     if git -C "$REPO" remote get-url origin >/dev/null 2>&1; then echo "origin yes"; else echo "origin no"; fi
+    printf 'trust %s\n' "$(trust_state "$1")"
 }
 
 cmd_link() {
@@ -406,18 +436,90 @@ cmd_lists() {
     esac
 }
 
+# Print FILE's identity: inode, size, and modification time.
+file_identity() { stat -c '%i %s %y' -- "$1"; }
+
+# Succeed when NEW differs from OLD only in KEY's trust flag: both parse, and
+# the documents agree outside KEY's entry and on the entry's other keys.
+# Content stays in shell variables and never reaches output.
+trust_rewrite_ok() {
+    local old=$1 new=$2 key=$3 a b
+    # shellcheck disable=SC2016  # $k is a jq variable, not a shell expansion
+    local outside='del(.projects[$k]) | if (.projects == {} or .projects == null) then del(.projects) else . end'
+    # shellcheck disable=SC2016  # $k is a jq variable, not a shell expansion
+    local entry='(.projects[$k] // {}) | del(.hasTrustDialogAccepted)'
+    jq empty "$new" 2>/dev/null || return 1
+    a=$(jq -S --arg k "$key" "$outside" "$old" 2>/dev/null) || return 1
+    b=$(jq -S --arg k "$key" "$outside" "$new" 2>/dev/null) || return 1
+    [[ $a == "$b" ]] || return 1
+    a=$(jq -S --arg k "$key" "$entry" "$old" 2>/dev/null) || return 1
+    b=$(jq -S --arg k "$key" "$entry" "$new" 2>/dev/null) || return 1
+    [[ $a == "$b" ]]
+}
+
+# Set REPO's trust flag in the Claude Code config FILE: back FILE up at mode
+# 600, build the change beside FILE, replace FILE only when it did not change
+# meanwhile (three tries), then re-read the flag.
+cmd_trust() {
+    local file=$1 key=$REPO tmp bak old_umask id0 id1 vok built=0
+    [[ $DISPOSITION != contributing ]] ||
+        refuse "$REPO is a contributing repository; trust is left to the stall check"
+    command -v jq >/dev/null || unsupported "jq not found on PATH"
+    [[ -f $file ]] || refuse "no Claude Code config at $file; pass --claude-config FILE"
+    case $(trust_state "$file") in
+        yes) printf 'trust %s already trusted\n' "$key"; return 0 ;;
+        unknown) refuse "cannot read the trust flag in $file; check that it is valid JSON" ;;
+    esac
+
+    old_umask=$(umask)
+    umask 077
+    bak=$file.bak-adopt-$(date -u +%Y%m%dT%H%M%SZ)
+    cp -- "$file" "$bak"
+    chmod 600 -- "$bak"
+    [[ $(stat -c %a -- "$bak") == 600 ]] || refuse "backup $bak is not mode 600; remove it and check the umask"
+
+    for _ in 1 2 3; do
+        id0=$(file_identity "$file")
+        tmp=$(mktemp "$(dirname -- "$file")/.${file##*/}.adopt-XXXXXX")
+        TMPS+=("$tmp")
+        jq --arg k "$key" '.projects = ((.projects // {}) | .[$k] = ((.[$k] // {}) + {hasTrustDialogAccepted: true}))' \
+            "$file" >"$tmp" 2>/dev/null || refuse "could not build the new config; $file is unchanged (backup $bak)"
+        vok=0
+        trust_rewrite_ok "$file" "$tmp" "$key" || vok=1
+        id1=$(file_identity "$file")
+        if [[ $id0 != "$id1" ]]; then
+            rm -f -- "$tmp"
+            continue
+        fi
+        [[ $vok -eq 0 ]] || refuse "the new config differs from $file outside the trust flag; $file is unchanged (backup $bak)"
+        chmod --reference="$file" -- "$tmp"
+        built=1
+        break
+    done
+    umask "$old_umask"
+    ((built)) || refuse "$file changed during every rewrite attempt; it is being written continuously, retry later (backup $bak)"
+    mv -f -- "$tmp" "$file"
+    [[ $(trust_state "$file") == yes ]] ||
+        refuse "the re-read of $file does not show the trust flag set; restore it from $bak"
+    printf 'trust %s set\n' "$key"
+    printf 'backup %s\n' "$bak"
+}
+
 main() {
-    local sub="" repo_arg="" system=""
+    local sub="" repo_arg="" system="" config=""
     (($#)) || { usage >&2; exit 2; }
     case $1 in
         -h|--help) usage; exit 0 ;;
-        check|link|gsd|hooks|prove-load|lists) sub=$1; shift ;;
+        check|link|gsd|hooks|prove-load|lists|trust) sub=$1; shift ;;
         *) usage_error "unknown subcommand: $1" ;;
     esac
     while (($#)); do
         case $1 in
-            --repo=*|--system=*) set -- "${1%%=*}" "${1#*=}" "${@:2}"; continue ;;
+            --repo=*|--system=*|--claude-config=*) set -- "${1%%=*}" "${1#*=}" "${@:2}"; continue ;;
             --repo)   (($# >= 2)) || usage_error "$1 needs a value"; repo_arg=$2; shift 2 ;;
+            --claude-config)
+                [[ $sub == check || $sub == trust ]] || usage_error "--claude-config applies to check and trust only"
+                (($# >= 2)) || usage_error "$1 needs a value"; config=$2; shift 2 ;;
             --system)
                 [[ $sub == prove-load ]] || usage_error "--system applies to prove-load only"
                 (($# >= 2)) || usage_error "$1 needs a value"; system=$2; shift 2 ;;
@@ -428,8 +530,10 @@ main() {
     command -v git >/dev/null || unsupported "git not found on PATH"
     resolve_repo "${repo_arg:-.}"
     read_disposition
+    : "${config:=$HOME/.claude.json}"
     case $sub in
-        check)      cmd_check ;;
+        check)      cmd_check "$config" ;;
+        trust)      cmd_trust "$config" ;;
         link)       cmd_link ;;
         gsd)        cmd_gsd ;;
         hooks)      cmd_hooks ;;
