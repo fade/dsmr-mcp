@@ -505,17 +505,175 @@ cmd_trust() {
     printf 'backup %s\n' "$bak"
 }
 
+# Refuse unless the disposition is ours or forked.
+require_own_repo() {
+    [[ $DISPOSITION != contributing ]] ||
+        refuse "$REPO is a contributing repository; $1 acts on repositories of ours or forked only"
+}
+
+# Print the attribution footer line for a commit in REPO (nothing when the
+# repository takes no trailer). The mark comes from the commit hook's own
+# derivation, run in REPO.
+commit_footer() {
+    local name email hook glyph mark
+    name=$(git -C "$REPO" config user.name || true)
+    email=$(git -C "$REPO" config user.email || true)
+    [[ -n $name && -n $email ]] ||
+        refuse "git user.name or user.email is unset in $REPO; set both before committing"
+    hook=$(hook_source_dir)/dsmr-workproduct-lint.sh
+    [[ -r $hook ]] || unsupported "commit hook not found at $hook; run make install-adopt-repo"
+    # shellcheck source=/dev/null  # resolved at run time from the hook directory
+    glyph=$(cd -- "$REPO" && source "$hook" >/dev/null 2>&1 && attribution_glyph) || glyph=""
+    case $glyph in
+        copyleft)  mark=$(printf '\xf0\x9f\x84\xaf') ;;
+        copyright) mark=$(printf '\xc2\xa9') ;;
+        none)      return 0 ;;
+        *)         refuse "could not derive the attribution mark in $REPO from $hook" ;;
+    esac
+    printf '%s %s <%s>, %s\n' "$mark" "$name" "$email" "$(date +%Y)"
+}
+
+# Print the path of REPO's local exclude file.
+local_exclude() {
+    local p
+    p=$(git -C "$REPO" rev-parse --git-path info/exclude)
+    case $p in /*) printf '%s\n' "$p" ;; *) printf '%s/%s\n' "$REPO" "$p" ;; esac
+}
+
+# Print S without leading and trailing whitespace.
+trim() {
+    local s=$1
+    s=${s#"${s%%[![:space:]]*}"}
+    s=${s%"${s##*[![:space:]]}"}
+    printf '%s' "$s"
+}
+
+# Succeed when the trimmed line WANT is one of the lines of FILE.
+file_has_line() {
+    local want=$1 file=$2 l
+    while IFS= read -r l || [[ -n $l ]]; do
+        [[ $(trim "$l") == "$want" ]] && return 0
+    done <"$file"
+    return 1
+}
+
+# Undo a half-made fix branch: restore .gitignore, return to START, drop BRANCH.
+gitignore_rollback() {
+    local start=$1 branch=$2
+    git -C "$REPO" reset -q -- .gitignore 2>/dev/null || true
+    git -C "$REPO" checkout -q -- .gitignore 2>/dev/null || true
+    git -C "$REPO" switch -q "$start" 2>/dev/null || true
+    git -C "$REPO" branch -q -D "$branch" 2>/dev/null || true
+}
+
+# Remove the lines in LINESFILE from the tracked .gitignore on a new branch,
+# commit once, and return to the starting branch.
+cmd_gitignore() {
+    local linesfile=$1 branch=${2:-local-ignores} start excl wanted=() l t kept tmp remains=0 msg footer sha last_nl=1 last_kept=0 w
+    require_own_repo gitignore
+    [[ -n $linesfile ]] || usage_error "gitignore needs --lines-from FILE"
+    [[ -r $linesfile ]] || refuse "cannot read $linesfile; pass the pattern lines the doctor reported, one per line"
+    git -C "$REPO" rev-parse -q --verify HEAD >/dev/null 2>&1 || refuse "$REPO has no commit; use first-commit"
+    git -C "$REPO" ls-files --error-unmatch -- .gitignore >/dev/null 2>&1 ||
+        refuse "git does not track .gitignore in $REPO; there is nothing to fix"
+    git -C "$REPO" diff --cached --quiet || refuse "the index of $REPO has staged changes; commit or unstage them first"
+    git -C "$REPO" diff --quiet -- .gitignore || refuse "$REPO/.gitignore has unstaged changes; commit or restore it first"
+    git check-ref-format --branch "$branch" >/dev/null 2>&1 || refuse "'$branch' is not a valid branch name"
+    ! git -C "$REPO" show-ref --verify --quiet "refs/heads/$branch" || refuse "branch $branch exists in $REPO; pass --branch NAME"
+    start=$(git -C "$REPO" symbolic-ref -q --short HEAD) || refuse "$REPO is on a detached HEAD; switch to a branch first"
+    excl=$(local_exclude)
+    [[ -r $excl ]] || refuse "no local exclude file at $excl"
+    while IFS= read -r l || [[ -n $l ]]; do
+        t=$(trim "$l")
+        [[ -n $t ]] && wanted+=("$t")
+    done <"$linesfile"
+    ((${#wanted[@]})) || refuse "$linesfile holds no lines"
+    for t in "${wanted[@]}"; do
+        file_has_line "$t" "$REPO/.gitignore" || refuse "'$t' is not in $REPO/.gitignore"
+        file_has_line "$t" "$excl" || refuse "'$t' is not in the local exclude $excl; removing it would unignore it"
+    done
+    footer=$(commit_footer)
+    msg='chore: keep machine-local ignores out of the tracked tree'
+    [[ -z $footer ]] || msg=$msg$'\n\n'$footer
+
+    git -C "$REPO" switch -q -c "$branch" || refuse "could not create branch $branch in $REPO"
+    tmp=$(mktemp "${TMPDIR:-/tmp}/adopt-repo-gitignore.XXXXXX")
+    TMPS+=("$tmp")
+    [[ -z $(tail -c 1 "$REPO/.gitignore") ]] || last_nl=0
+    {
+        while IFS= read -r l || [[ -n $l ]]; do
+            t=$(trim "$l")
+            kept=1
+            for w in "${wanted[@]}"; do [[ $t == "$w" ]] && kept=0; done
+            last_kept=$kept
+            ((kept)) || continue
+            if [[ -n $t && $t != '#'* ]]; then remains=1; fi
+            printf '%s\n' "$l"
+        done <"$REPO/.gitignore"
+    } >"$tmp"
+    if ((remains)); then
+        ((last_nl || !last_kept)) || truncate -s -1 -- "$tmp"
+        cat -- "$tmp" >"$REPO/.gitignore"
+        git -C "$REPO" add -- .gitignore
+    else
+        git -C "$REPO" rm -q -f -- .gitignore
+    fi
+    if ! printf '%s\n' "$msg" | git -C "$REPO" commit -q -F -; then
+        gitignore_rollback "$start" "$branch"
+        refuse "the commit on $branch was refused; the repository is back on $start"
+    fi
+    sha=$(git -C "$REPO" rev-parse --short HEAD)
+    git -C "$REPO" switch -q "$start" || refuse "could not return to $start; the fix is on $branch at $sha"
+    printf 'branch %s commit %s\n' "$branch" "$sha"
+}
+
+# Make the first commit of REPO from its working tree, never staging a path the
+# local exclude ignores.
+cmd_first_commit() {
+    local subject=${1:-chore: initial commit} p footer msg bad="" sha
+    require_own_repo first-commit
+    ! git -C "$REPO" rev-parse -q --verify HEAD >/dev/null 2>&1 || refuse "$REPO already has a commit"
+    ignored "$PLAN_NAME" || refuse "git does not report $PLAN_NAME ignored in $REPO; add it to .git/info/exclude first"
+    ignored .envrc || refuse "git does not report .envrc ignored in $REPO; add it to .git/info/exclude first"
+    footer=$(commit_footer)
+    git -C "$REPO" add -A
+    while IFS= read -r -d '' p; do
+        if git -C "$REPO" check-ignore -q --no-index -- "$p"; then bad=$p; break; fi
+    done < <(git -C "$REPO" diff --cached --name-only -z)
+    if [[ -n $bad ]]; then
+        git -C "$REPO" reset -q
+        refuse "'$bad' is staged and matches an ignore rule; nothing was committed (remove it from the tree or the rule)"
+    fi
+    if git -C "$REPO" diff --cached --quiet; then
+        refuse "nothing to commit in $REPO"
+    fi
+    msg=$subject
+    [[ -z $footer ]] || msg=$msg$'\n\n'$footer
+    printf '%s\n' "$msg" | git -C "$REPO" commit -q -F - || refuse "the first commit was refused; the files are staged in $REPO"
+    sha=$(git -C "$REPO" rev-parse --short HEAD)
+    printf 'first commit %s\n' "$sha"
+}
+
 main() {
-    local sub="" repo_arg="" system="" config=""
+    local sub="" repo_arg="" system="" config="" lines="" branch="" subject=""
     (($#)) || { usage >&2; exit 2; }
     case $1 in
         -h|--help) usage; exit 0 ;;
-        check|link|gsd|hooks|prove-load|lists|trust) sub=$1; shift ;;
+        check|link|gsd|hooks|prove-load|lists|trust|gitignore|first-commit) sub=$1; shift ;;
         *) usage_error "unknown subcommand: $1" ;;
     esac
     while (($#)); do
         case $1 in
-            --repo=*|--system=*|--claude-config=*) set -- "${1%%=*}" "${1#*=}" "${@:2}"; continue ;;
+            --repo=*|--system=*|--claude-config=*|--lines-from=*|--branch=*|--subject=*)
+                set -- "${1%%=*}" "${1#*=}" "${@:2}"; continue ;;
+            --lines-from|--branch)
+                [[ $sub == gitignore ]] || usage_error "$1 applies to gitignore only"
+                (($# >= 2)) || usage_error "$1 needs a value"
+                if [[ $1 == --branch ]]; then branch=$2; else lines=$2; fi
+                shift 2 ;;
+            --subject)
+                [[ $sub == first-commit ]] || usage_error "--subject applies to first-commit only"
+                (($# >= 2)) || usage_error "$1 needs a value"; subject=$2; shift 2 ;;
             --repo)   (($# >= 2)) || usage_error "$1 needs a value"; repo_arg=$2; shift 2 ;;
             --claude-config)
                 [[ $sub == check || $sub == trust ]] || usage_error "--claude-config applies to check and trust only"
@@ -534,6 +692,8 @@ main() {
     case $sub in
         check)      cmd_check "$config" ;;
         trust)      cmd_trust "$config" ;;
+        gitignore)  cmd_gitignore "$lines" "$branch" ;;
+        first-commit) cmd_first_commit "$subject" ;;
         link)       cmd_link ;;
         gsd)        cmd_gsd ;;
         hooks)      cmd_hooks ;;

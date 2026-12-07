@@ -523,5 +523,153 @@ EOF
         test "$BACKUPS_BEFORE" -eq "$BACKUPS_AFTER"
 fi
 
+note "gitignore and first-commit"
+COPYLEFT=$(printf '\xf0\x9f\x84\xaf')
+COPYRIGHT=$(printf '\xc2\xa9')
+YEAR=$(date +%Y)
+FOOT_COPYLEFT="$COPYLEFT Fixture <fixture@example.invalid>, $YEAR"
+FOOT_COPYRIGHT="$COPYRIGHT Fixture <fixture@example.invalid>, $YEAR"
+agpl_licence() { printf 'GNU AFFERO GENERAL PUBLIC LICENSE\nVersion 3, 19 November 2007\n' >"$1/LICENSE"; }
+mit_licence() { printf 'MIT License\n\nPermission is hereby granted, free of charge\n' >"$1/LICENSE"; }
+
+# mkgi NAME DISPOSITION LICENCE: a repository whose tracked .gitignore holds
+# *.fasl, .claude/ and CLAUDE.md, with the last two also in the local exclude.
+mkgi() {
+    local d
+    d=$(mkrepo "$1" "$2")
+    printf '*.fasl\n.claude/\nCLAUDE.md\n' >"$d/.gitignore"
+    git -C "$d" add .gitignore
+    git -C "$d" commit -qm 'add ignores'
+    printf '.claude/\nCLAUDE.md\n' >>"$d/.git/info/exclude"
+    "${3}_licence" "$d"
+    printf '%s\n' "$d"
+}
+# mkunborn NAME DISPOSITION: a repository with no commit, an .envrc, and the
+# planning link, .envrc and CLAUDE.md in the local exclude.
+mkunborn() {
+    local d=$WORK/repos/$1
+    mkdir -p "$d"
+    git -C "$d" init -q
+    printf 'export DSMR_PROJECT_DISPOSITION=%s\n' "$2" >"$d/.envrc"
+    printf '%s\n.envrc\nCLAUDE.md\n' "$PLAN" >>"$d/.git/info/exclude"
+    printf 'code\n' >"$d/a.txt"
+    printf '%s\n' "$d"
+}
+LINES=$WORK/leak-lines
+printf '.claude/\nCLAUDE.md\n' >"$LINES"
+msg_of() { git -C "$1" log -1 --format=%B "$2"; }
+
+R=$(mkgi gi-agpl ours agpl)
+START_HEAD=$(git -C "$R" rev-parse HEAD)
+cp -- "$R/.gitignore" "$WORK/gi.before"
+adopt gitignore --repo "$R" --lines-from "$LINES"
+try "gitignore reports the branch and commit" "$(report)" rc_has 0 "$OUT" "branch local-ignores commit"
+try "the branch's .gitignore keeps *.fasl only" "$(git -C "$R" show local-ignores:.gitignore)" \
+    test "$(git -C "$R" show local-ignores:.gitignore)" = '*.fasl'
+try "the repository is back on the starting branch" "$(git -C "$R" branch --show-current)" \
+    test "$(git -C "$R" branch --show-current)" = main
+try "the starting branch's HEAD is unchanged" "" test "$(git -C "$R" rev-parse main)" = "$START_HEAD"
+try "the starting branch's .gitignore is unchanged on disk" "" cmp -s "$WORK/gi.before" "$R/.gitignore"
+try "the fix is one commit on the branch" "" test "$(git -C "$R" rev-list --count main..local-ignores)" -eq 1
+try "the commit message is the subject, a blank line, and the copyleft footer" "$(msg_of "$R" local-ignores)" \
+    test "$(msg_of "$R" local-ignores)" = "$(printf 'chore: keep machine-local ignores out of the tracked tree\n\n%s\n' "$FOOT_COPYLEFT")"
+try "nothing is pushed: the repository has no remote" "" test -z "$(git -C "$R" remote)"
+try "the working tree stays clean of the fix" "" test -z "$(git -C "$R" status --porcelain --untracked-files=no)"
+
+R=$(mkgi gi-mit ours mit)
+adopt gitignore --repo "$R" --lines-from "$LINES"
+try "an MIT licence gives the copyright footer" "$(msg_of "$R" local-ignores)" \
+    test "$(msg_of "$R" local-ignores | tail -n 2 | head -n 1)" = "$FOOT_COPYRIGHT"
+
+R=$(mkgi gi-only ours agpl)
+printf '# machine-local\n.claude/\nCLAUDE.md\n' >"$R/.gitignore"
+git -C "$R" add .gitignore
+git -C "$R" commit -qm 'only ours'
+adopt gitignore --repo "$R" --lines-from "$LINES"
+try "a file with only our patterns left is removed with git rm" "$(report)" rc_has 0 "$OUT" "branch local-ignores"
+try "the branch no longer tracks .gitignore" "" test -z "$(git -C "$R" ls-tree --name-only local-ignores -- .gitignore)"
+try "the starting branch still tracks it" "" test -n "$(git -C "$R" ls-tree --name-only main -- .gitignore)"
+
+R=$(mkgi gi-notexcluded ours agpl)
+printf '.planning\n.envrc\n.claude/\n' >"$R/.git/info/exclude"
+adopt gitignore --repo "$R" --lines-from "$LINES"
+try "a line missing from the local exclude refuses naming it" "$(report)" rc_has 1 "$ERR" "CLAUDE.md" "local exclude"
+try "that refusal created no branch" "" test -z "$(git -C "$R" branch --list local-ignores)"
+try "that refusal left the starting branch checked out" "" test "$(git -C "$R" branch --show-current)" = main
+
+R=$(mkgi gi-absent ours agpl)
+printf '.claude/\nmissing-line\n' >"$WORK/lines-absent"
+adopt gitignore --repo "$R" --lines-from "$WORK/lines-absent"
+try "a line absent from .gitignore refuses" "$(report)" rc_has 1 "$ERR" "missing-line"
+
+R=$(mkgi gi-contrib contributing agpl)
+adopt gitignore --repo "$R" --lines-from "$LINES"
+try "gitignore refuses a contributing repository" "$(report)" rc_has 1 "$ERR" "contributing"
+try "the contributing refusal created no branch" "" test -z "$(git -C "$R" branch --list local-ignores)"
+
+R=$(mkgi gi-exists ours agpl)
+git -C "$R" branch local-ignores
+adopt gitignore --repo "$R" --lines-from "$LINES"
+try "gitignore refuses an existing branch name" "$(report)" rc_has 1 "$ERR" "local-ignores exists"
+git -C "$R" branch -q -D local-ignores
+adopt gitignore --repo "$R" --lines-from "$LINES" --branch tidy-ignores
+try "--branch names the fix branch" "$(report)" rc_has 0 "$OUT" "branch tidy-ignores commit"
+
+R=$(mkgi gi-staged ours agpl)
+printf 'x\n' >"$R/staged-file"
+git -C "$R" add staged-file
+adopt gitignore --repo "$R" --lines-from "$LINES"
+try "gitignore refuses a repository with staged changes" "$(report)" rc_has 1 "$ERR" "staged"
+
+R=$(mkrepo gi-untracked ours)
+printf '*.fasl\n' >"$R/.gitignore"
+adopt gitignore --repo "$R" --lines-from "$LINES"
+try "gitignore refuses when .gitignore is not tracked" "$(report)" rc_has 1 "$ERR" "does not track"
+
+R=$(mkunborn fc-agpl ours)
+printf 'secret\n' >"$R/CLAUDE.md"
+agpl_licence "$R"
+adopt first-commit --repo "$R"
+try "first-commit reports the commit" "$(report)" rc_has 0 "$OUT" "first commit"
+try "the repository has exactly one commit" "" test "$(git -C "$R" rev-list --count HEAD)" -eq 1
+try "the message is the default subject, a blank line, and the copyleft footer" "$(msg_of "$R" HEAD)" \
+    test "$(msg_of "$R" HEAD)" = "$(printf 'chore: initial commit\n\n%s\n' "$FOOT_COPYLEFT")"
+try "the commit's tree holds the code and the licence" "$(git -C "$R" ls-tree -r --name-only HEAD)" \
+    test "$(git -C "$R" ls-tree -r --name-only HEAD | tr '\n' ' ')" = "LICENSE a.txt "
+try "the planted excluded file is not in the tree" "" test -z "$(git -C "$R" ls-tree -r --name-only HEAD -- CLAUDE.md .envrc)"
+adopt first-commit --repo "$R"
+try "first-commit with a HEAD refuses" "$(report)" rc_has 1 "$ERR" "already has a commit"
+try "the refusal made no second commit" "" test "$(git -C "$R" rev-list --count HEAD)" -eq 1
+
+R=$(mkunborn fc-mit forked)
+mit_licence "$R"
+adopt first-commit --repo "$R" --subject 'feat: start the project'
+try "first-commit takes a subject and the copyright footer" "$(msg_of "$R" HEAD)" \
+    test "$(msg_of "$R" HEAD)" = "$(printf 'feat: start the project\n\n%s\n' "$FOOT_COPYRIGHT")"
+
+R=$(mkunborn fc-staged ours)
+printf 'secret\n' >"$R/CLAUDE.md"
+git -C "$R" add -f CLAUDE.md
+adopt first-commit --repo "$R"
+try "a staged path the exclude ignores refuses naming it" "$(report)" rc_has 1 "$ERR" "CLAUDE.md"
+try "that refusal left no commit" "" test -z "$(git -C "$R" rev-list --all)"
+try "that refusal left nothing staged" "" test -z "$(git -C "$R" ls-files)"
+
+R=$(mkunborn fc-contrib contributing)
+adopt first-commit --repo "$R"
+try "first-commit refuses a contributing repository" "$(report)" rc_has 1 "$ERR" "contributing"
+try "that refusal staged nothing" "" test -z "$(git -C "$R" ls-files)"
+
+R=$(mkunborn fc-noenvrc ours)
+printf '%s\n' "$PLAN" >"$R/.git/info/exclude"
+adopt first-commit --repo "$R"
+try "first-commit refuses when .envrc is not ignored" "$(report)" rc_has 1 "$ERR" ".envrc"
+
+R=$(mkunborn fc-hooks ours)
+agpl_licence "$R"
+adopt hooks --repo "$R"
+adopt first-commit --repo "$R"
+try "first-commit passes the installed commit hooks" "$(report)" rc_has 0 "$OUT" "first commit"
+
 printf '\n%s passed, %s failed\n' "$PASSED" "$FAILED"
 [[ $FAILED -eq 0 ]]
