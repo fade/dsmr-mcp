@@ -253,21 +253,22 @@ Call fs-set-project-root first.")))))
                                (merge-pathnames (format nil "~A.asd" name) target-dir)))
                  (registration (getf res :registration))
                  (next-steps  (vector
-                               ;; Report what registration actually reached. A
-                               ;; project on a configured source-registry tree
-                               ;; is findable from any image on this host; one
-                               ;; outside every tree was registered here alone,
-                               ;; and the caller needs the load-asd line to
-                               ;; reach any other image.
+                               ;; Where the new system can be loaded. A project
+                               ;; on a configured source-registry tree resolves
+                               ;; in a fresh process on this host; one outside
+                               ;; every tree resolves only in a process that has
+                               ;; its directory as a tree. The scaffold never
+                               ;; registers it in this image.
                                (if (eq registration :source-registry)
                                    (format nil
                                            "Registered with ASDF: ~S resolves on the source registry. ~
 In an image that started before this scaffold: (asdf:load-asd ~S)"
                                            name abs-asd)
                                    (format nil
-                                           "Registered in this image only: ~S sits outside every configured ~
-ASDF source-registry tree. Elsewhere: (asdf:load-asd ~S)"
-                                           name abs-asd))
+                                           "Not registered: ~S sits outside every configured ~
+ASDF source-registry tree. A hermetic worker rooted at ~A, or a fresh SBCL with ~
+that directory as its source-registry tree, finds it."
+                                           name (namestring target-dir)))
                                (format nil
                                        "To load: run load-system with {\"system\": ~S}"
                                        name)

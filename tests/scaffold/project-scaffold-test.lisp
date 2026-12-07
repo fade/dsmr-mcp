@@ -302,30 +302,21 @@ tell a person to run it fail on their first step" script))))
              "README.md came out executable")
       (ignore-errors (asdf:clear-system "runnable-proj")))))
 
-(define-test scaffold-registers-the-new-system
-  "The scaffold makes its system findable before it claims to have done so, so
-a caller can load it without being told to register it by hand first."
+(define-test scaffold-reports-how-the-new-system-is-found
+  "The scaffold reports how its system can be found, with one of the two answers
+it gives."
   (with-temp-project-root (session root)
-    (let* ((result (write-scaffold :session-root root
-                                   :name "registered-proj"
-                                   :description "registration test"
-                                   :author "Tester"
-                                   :license "MIT"
-                                   :copyright "Tester"
-                                   :year "2026"
-                                   :destination "scaffolds"))
-           (target-dir (getf result :target-dir))
-           (found (asdf:find-system "registered-proj" nil)))
-      (unwind-protect
-           (progn
-             (true (member (getf result :registration) '(:source-registry :load-asd))
-                   "write-scaffold did not report how it registered the system")
-             (true found "the new system is not findable after scaffolding")
-             (true (equal (truename (asdf:system-source-file found))
-                          (truename (merge-pathnames "registered-proj.asd"
-                                                     target-dir)))
-                   "find-system resolved a different .asd than the one emitted"))
-        (ignore-errors (asdf:clear-system "registered-proj"))))))
+    (let ((result (write-scaffold :session-root root
+                                  :name "registered-proj"
+                                  :description "registration test"
+                                  :author "Tester"
+                                  :license "MIT"
+                                  :copyright "Tester"
+                                  :year "2026"
+                                  :destination "scaffolds")))
+      (true (member (getf result :registration) '(:source-registry :unregistered))
+            "write-scaffold did not report how the system can be found: ~S"
+            (getf result :registration)))))
 
 (define-test scaffold-no-debris-on-failure
   "A failed scaffold leaves no .tmp-* debris in the session root (T-11-03)."
@@ -525,8 +516,8 @@ objects after the call."
                (true same-parameter "the image's source-registry parameter was replaced")))
         (ignore-errors (asdf:clear-system name))))))
 
-(define-test a-scaffold-outside-every-tree-is-registered-by-hand
-  "A project outside every configured tree is reported as :LOAD-ASD, and the
+(define-test a-scaffold-outside-every-tree-is-reported-unregistered
+  "A project outside every configured tree is reported as :UNREGISTERED, and the
 image's search functions, source registry and registry parameter are the same
 objects after the call."
   (with-temp-project-root (session root)
@@ -535,8 +526,108 @@ objects after the call."
       (unwind-protect
            (multiple-value-bind (answer same-functions same-registry same-parameter)
                (%call-register-keeping-state name asd)
-             (is eq :load-asd answer)
+             (is eq :unregistered answer)
              (true same-functions "the search functions were replaced")
              (true same-registry "the image's source registry was cleared or re-read")
              (true same-parameter "the image's source-registry parameter was replaced"))
+        (ignore-errors (asdf:clear-system name))))))
+
+;;; --- the scaffold leaves the server image's ASDF state alone ----------------
+
+(defun %asdf-state ()
+  "Return this image's ASDF lookup state as a plist: :DEFINED-SYSTEMS, the
+sorted names of the defined systems; :CENTRAL-REGISTRY and :SEARCH-FUNCTIONS,
+copies of those lists; :SOURCE-REGISTRY, the source-registry object itself.
+Initializes the source registry when it is not yet initialized."
+  (asdf/source-registry:ensure-source-registry)
+  (list :defined-systems (sort (copy-list (asdf:registered-systems)) #'string<)
+        :central-registry (copy-list asdf:*central-registry*)
+        :search-functions (copy-list asdf:*system-definition-search-functions*)
+        :source-registry asdf/source-registry:*source-registry*))
+
+(defun %asdf-state-changes (before after)
+  "Return the keys of the %ASDF-STATE plists BEFORE and AFTER whose values
+differ: compared with EQUAL, except :SOURCE-REGISTRY, compared with EQ."
+  (loop for (key value) on before by #'cddr
+        unless (funcall (if (eq key :source-registry) #'eq #'equal)
+                        value (getf after key))
+          collect key))
+
+(defun %scaffold (root name)
+  "Scaffold project NAME under ROOT's scaffolds/ directory with fixed field
+values, and return WRITE-SCAFFOLD's plist."
+  (write-scaffold :session-root root
+                  :name name
+                  :description "ASDF state test"
+                  :author "Tester"
+                  :license "MIT"
+                  :copyright "Tester"
+                  :year "2026"
+                  :destination "scaffolds"))
+
+(define-test scaffolding-leaves-the-defined-systems-unchanged
+  "Outside every configured tree the scaffold reports :UNREGISTERED, inside a
+configured tree :SOURCE-REGISTRY. In both placements the defined systems, the
+central registry, the search functions, and the source-registry object are
+unchanged by the call."
+  (with-temp-project-root (session root)
+    (let ((name "outside-tree-proj"))
+      (unwind-protect
+           (let* ((before (%asdf-state))
+                  (result (%scaffold root name))
+                  (changes (%asdf-state-changes before (%asdf-state))))
+             (is eq :unregistered (getf result :registration))
+             (false changes "the scaffold changed this image's ASDF state: ~S"
+                    changes))
+        (ignore-errors (asdf:clear-system name)))))
+  (with-temp-project-root (session root)
+    (let ((name "inside-tree-proj"))
+      (unwind-protect
+           (with-cl-source-registry ((format nil "~A/:~@[~A~]"
+                                             (namestring root)
+                                             (uiop:getenv "CL_SOURCE_REGISTRY")))
+             (let* ((before (%asdf-state))
+                    (result (%scaffold root name))
+                    (changes (%asdf-state-changes before (%asdf-state))))
+               (is eq :source-registry (getf result :registration))
+               (false changes "the scaffold changed this image's ASDF state: ~S"
+                      changes)))
+        (ignore-errors (asdf:clear-system name))))))
+
+(define-test the-comparison-catches-a-load-asd
+  "Control for the comparison above: an explicit load of the scaffolded .asd
+into this image shows as a change to the defined systems."
+  (with-temp-project-root (session root)
+    (let* ((name "control-load-proj")
+           (result (%scaffold root name))
+           (asd (merge-pathnames (format nil "~A.asd" name)
+                                 (getf result :target-dir)))
+           (before (%asdf-state)))
+      (unwind-protect
+           (progn
+             (asdf:load-asd asd)
+             (true (member :defined-systems
+                           (%asdf-state-changes before (%asdf-state)))
+                   "loading ~A left the defined systems unchanged" asd))
+        (ignore-errors (asdf:clear-system (format nil "~A/tests" name)))
+        (ignore-errors (asdf:clear-system name))))))
+
+(define-test an-unregistered-project-is-reported-without-load-advice
+  "Outside every configured tree the first next step says the project is outside
+every configured source-registry tree and that a worker rooted at it, or a fresh
+SBCL with it as its tree, finds it. No part of the reply advises load-asd."
+  (with-temp-project-root (session root)
+    (let ((name "unregistered-verb-proj"))
+      (unwind-protect
+           (let* ((payload (%call-scaffold root "name" name "license" "MIT"))
+                  (step (aref (gethash "next_steps" payload) 0))
+                  (text (%content-text payload)))
+             (true (search "outside every configured ASDF source-registry tree" step)
+                   "next step does not name the missing tree: ~A" step)
+             (true (search "worker rooted at" step)
+                   "next step does not name the worker route: ~A" step)
+             (true (search "fresh SBCL" step)
+                   "next step does not name the fresh-process route: ~A" step)
+             (false (search "(asdf:load-asd" text)
+                    "reply still advises load-asd: ~A" text))
         (ignore-errors (asdf:clear-system name))))))

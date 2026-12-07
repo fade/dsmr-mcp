@@ -150,14 +150,12 @@ TEMP-DIR must already be inside SESSION-ROOT; this is asserted per-file."
   "Report how system NAME, defined in ABS-ASD, can be found.
 
 Return :SOURCE-REGISTRY when the host's default source-registry configuration
-resolves NAME to ABS-ASD, so any image on the host finds it. Otherwise load
-ABS-ASD into this image and return :LOAD-ASD. Drop an earlier definition of
-NAME first.
+resolves NAME to ABS-ASD, so a fresh process on the host finds it. Otherwise
+return :UNREGISTERED.
 
-The host configuration is read into dynamic bindings only: this image's search
-functions, source registry, and registry parameter are never changed, so a
-sealed image stays sealed."
-  (ignore-errors (asdf:clear-system name))
+Never changes this image's ASDF state: no system is defined or cleared, and the
+host configuration is read into dynamic bindings only, so the search functions,
+the source registry, and the registry parameter are left as they were."
   (let* ((found (ignore-errors
                  (let ((asdf/source-registry:*source-registry* nil)
                        (asdf/source-registry:*source-registry-parameter* nil)
@@ -175,8 +173,7 @@ sealed image stays sealed."
          (source (and found (ignore-errors (truename found)))))
     (if (and source (equal source (ignore-errors (truename abs-asd))))
         :source-registry
-        (progn (ignore-errors (asdf:load-asd abs-asd))
-               :load-asd))))
+        :unregistered)))
 
 (defun %initialise-repository (target-dir)
   "Make TARGET-DIR a git repository when it is not already inside one.
@@ -427,7 +424,7 @@ Returns a plist with:
   :target-dir       (absolute directory pathname)
   :relative-path    (namestring relative to session-root)
   :files            (list of relative path strings, in manifest order)
-  :registration     :SOURCE-REGISTRY or :LOAD-ASD, see %register-with-asdf
+  :registration     :SOURCE-REGISTRY or :UNREGISTERED, see %register-with-asdf
   :git-initialised  (T when a repository was created here, NIL when not)
   :gate-hook        the lint gate, see %install-gate-hook; when no repository
                     was created here, (:ACTION-TAKEN :NOT-INSTALLED :REASON R)
