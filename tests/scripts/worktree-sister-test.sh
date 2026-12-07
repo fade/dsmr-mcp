@@ -644,6 +644,36 @@ try "seven ignored files that are not caches are archived" "rc=$RC out=$OUT" sam
 A=$(archives)
 try "all seven are in the archive" "" same "$(find "$A/ignored-files" -type f | wc -l)" 7
 
+# An ignored nested repository (a clone, or an agent worktree left under
+# .claude/worktrees) is one directory entry in git's list. It is archived
+# recursively with its links kept as links, with no --force, and the dry run
+# agrees with the removal.
+sister nestedrepo
+EXCL=$(git -C "$WT" rev-parse --path-format=absolute --git-path info/exclude)
+printf '.claude/\n' >>"$EXCL"
+mkdir -p "$WT/.claude/worktrees"
+printf '{}\n' >"$WT/.claude/settings.local.json"
+git init -q "$WT/.claude/worktrees/agent-1"
+printf 'inner\n' >"$WT/.claude/worktrees/agent-1/work.txt"
+git -C "$WT/.claude/worktrees/agent-1" add work.txt
+git -C "$WT/.claude/worktrees/agent-1" commit -qm inner
+mkdir -p "$WORK/outside-target"
+printf 'outside\n' >"$WORK/outside-target/secret.txt"
+ln -s "$WORK/outside-target" "$WT/.claude/worktrees/agent-1/link-to-outside"
+td -n repo-integration
+try "a dry run with an ignored nested repository exits 0" "rc=$RC out=$OUT" same "$RC" 0
+try "the dry run counts the settings file and the nested repository" "$OUT" has "$OUT" "would archive 2 ignored file(s)"
+td repo-integration
+try "an ignored nested repository does not block the removal" "rc=$RC out=$OUT" same "$RC" 0
+try "the worktree is gone" "$OUT" gone
+A=$(archives)
+try "the nested repository's file is archived" "" same "$(cat "$A/ignored-files/.claude/worktrees/agent-1/work.txt" 2>&1)" inner
+try "the nested repository's git directory is archived" "" test -d "$A/ignored-files/.claude/worktrees/agent-1/.git"
+try "a link in it stays a link" "" test -L "$A/ignored-files/.claude/worktrees/agent-1/link-to-outside"
+try "the link still names the outside directory" "" same "$(readlink "$A/ignored-files/.claude/worktrees/agent-1/link-to-outside")" "$WORK/outside-target"
+try "the outside target is untouched" "" same "$(cat "$WORK/outside-target/secret.txt")" outside
+try "the removal notes the count" "$OUT" has "$OUT" "archived 2 ignored file(s) in $A/ignored-files"
+
 # A failed copy refuses and removes nothing.
 sister precious-unwritable
 plant_precious

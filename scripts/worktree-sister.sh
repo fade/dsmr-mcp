@@ -79,6 +79,14 @@ archive_ignored() {
         umask 077
         mkdir -p -- "$dest" || exit 1
         while IFS= read -r -d '' rel; do
+            # git lists an ignored directory that holds a .git (a nested clone
+            # or a linked worktree) as one entry with a trailing slash.
+            if [[ $rel == */ ]]; then
+                rel=${rel%/}
+                if [[ $rel == */* ]]; then mkdir -p -- "$dest/${rel%/*}" || exit 1; fi
+                cp -a -- "$wt/$rel" "$dest/$rel" || exit 1
+                continue
+            fi
             if [[ $rel == */* ]]; then mkdir -p -- "$dest/${rel%/*}" || exit 1; fi
             cp -pP -- "$wt/$rel" "$dest/$rel" || exit 1
         done < <(precious_files "$wt")
@@ -119,7 +127,9 @@ teardown:
   (*.fasl, .fasls/) and .ci-cache/ are deleted with the worktree, and a note
   lists them. Every other ignored file is copied into ignored-files/ beside her
   records first, at the same relative paths and with its mode, and a note gives
-  the archive path and the count. When that copy fails nothing is removed.
+  the archive path and the count. An ignored directory, such as a nested
+  repository, is copied whole with its links kept as links and counts as one.
+  When that copy fails nothing is removed.
   Her records move to sisters-retired/ in the bucket, and the branch is kept.
   The worktree's member line leaves the fleet config recorded at create.
 
