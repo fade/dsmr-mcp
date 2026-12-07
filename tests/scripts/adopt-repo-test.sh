@@ -1,0 +1,227 @@
+#!/usr/bin/env bash
+#
+# Out of band test of scripts/adopt-repo.sh, run by `make test-adopt-repo`.
+#
+# git, sbcl, and gsd-tools run for real in scratch repositories under a scratch
+# HOME, XDG_CACHE_HOME, and git configuration, so no real planning bucket, hook
+# directory, or config is written. The exclude report's core is a stub that
+# replays the report recorded from the real entry (see the SOURCE file beside
+# the fixture); it records its own argv and environment.
+#
+# Usage: tests/scripts/adopt-repo-test.sh
+
+set -uo pipefail
+
+REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+SCRIPT=${ADOPT_SCRIPT:-$REPO_ROOT/scripts/adopt-repo.sh}
+PLAN=.planning
+# Captured before HOME is replaced.
+GSD_TOOLS=$HOME/.claude/gsd-core/bin/gsd-tools.cjs
+
+# Isolation: no DSMR_ setting or git configuration from the calling shell.
+for v in $(env | sed -n 's/^\(DSMR_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
+unset CL_SOURCE_REGISTRY GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/adopt-repo-test.XXXXXX")
+trap 'rm -rf "$WORK"' EXIT
+WORK=$(cd "$WORK" && pwd -P)
+export HOME=$WORK/home XDG_CACHE_HOME=$WORK/cache XDG_STATE_HOME=$WORK/state XDG_CONFIG_HOME=$WORK/config
+export XDG_DATA_HOME=$WORK/data
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=$WORK/gitconfig
+mkdir -p "$HOME" "$WORK/repos"
+cat >"$GIT_CONFIG_GLOBAL" <<'EOF'
+[user]
+	name = Fixture
+	email = fixture@example.invalid
+[init]
+	defaultBranch = main
+[commit]
+	gpgsign = false
+EOF
+# shellcheck source=../../scripts/planning-bucket.sh
+source "$REPO_ROOT/scripts/planning-bucket.sh"
+
+PASSED=0
+FAILED=0
+ok()   { printf '  ok    %s\n' "$1"; PASSED=$((PASSED + 1)); return 0; }
+bad()  { printf '  FAIL  %s\n        %s\n' "$1" "${2:-}"; FAILED=$((FAILED + 1)); return 0; }
+skip() { printf '  SKIP  %s\n' "$1"; return 0; }
+note() { printf '\n%s\n' "$1"; }
+
+# if/else rather than `cond && ok || bad`, which would also report the failure
+# branch whenever the success branch returns non-zero.
+try() {
+    local label=$1 detail=$2
+    shift 2
+    if "$@"; then ok "$label"; else bad "$label" "$detail"; fi
+}
+
+OUT=$WORK/out
+ERR=$WORK/err
+RC=0
+# run CMD...: capture stdout in $OUT, stderr in $ERR, status in $RC.
+run() { "$@" >"$OUT" 2>"$ERR"; RC=$?; }
+adopt() { run "$SCRIPT" "$@"; }
+has() { grep -qF -- "$2" "$1"; }
+lacks() { ! grep -qF -- "$2" "$1"; }
+# has_all FILE STRING...: FILE holds every STRING.
+has_all() {
+    local f=$1 s
+    shift
+    for s in "$@"; do has "$f" "$s" || return 1; done
+}
+# rc_has STATUS FILE STRING...: the last run exited STATUS and FILE holds every STRING.
+rc_has() {
+    local want=$1 f=$2
+    shift 2
+    [[ $RC -eq $want ]] && has_all "$f" "$@"
+}
+report() { printf '        rc=%s out: %s err: %s\n' "$RC" "$(tr '\n' '|' <"$OUT")" "$(tr '\n' '|' <"$ERR")"; }
+
+# mkrepo NAME DISPOSITION [noignore]: a scratch repository with one commit, an
+# .envrc recording DISPOSITION (none when empty), and, unless told otherwise,
+# the planning link and .envrc in its exclude file.
+mkrepo() {
+    local d=$WORK/repos/$1
+    mkdir -p "$d"
+    git -C "$d" init -q
+    printf 'x\n' >"$d/file"
+    git -C "$d" add file
+    git -C "$d" commit -qm init
+    if [[ -n $2 ]]; then printf 'export DSMR_PROJECT_DISPOSITION=%s\n' "$2" >"$d/.envrc"; fi
+    if [[ ${3:-ignore} == ignore ]]; then printf '%s\n.envrc\n' "$PLAN" >>"$d/.git/info/exclude"; fi
+    printf '%s\n' "$d"
+}
+
+note "disposition"
+R=$(mkrepo nodisp "")
+for sub in check link gsd hooks prove-load lists; do
+    adopt "$sub" --repo "$R"
+    try "$sub refuses a repository with no recorded disposition" "$(report)" \
+        rc_has 1 "$ERR" "no disposition recorded" "project-doctor"
+done
+R=$(mkrepo baddisp "mine")
+adopt check --repo "$R"
+try "an unrecognised disposition is refused" "$(report)" test "$RC" -eq 1
+printf '# comment\nexport DSMR_PROJECT_DISPOSITION="forked"\n' >"$R/.envrc"
+adopt check --repo "$R"
+try "a quoted recorded value is read" "$(report)" has "$OUT" "disposition forked"
+# shellcheck disable=SC2016  # the planted line must stay unexpanded
+printf '%s\n' 'echo ran > "$HOME/sourced"' 'export DSMR_PROJECT_DISPOSITION=ours' >"$R/.envrc"
+adopt check --repo "$R"
+try "the .envrc is read as text and never sourced" "$(report)" test ! -e "$HOME/sourced"
+
+note "link"
+R=$(mkrepo noignore ours noignore)
+cp "$R/.git/info/exclude" "$WORK/exclude.before"
+BUCKET=$(hook_planning_dir "$R")
+adopt link --repo "$R"
+try "link refuses when the planning link is not ignored" "$(report)" test "$RC" -eq 1
+try "the refusal created no link" "" test ! -e "$R/$PLAN" -a ! -L "$R/$PLAN"
+try "the refusal created no bucket directory" "$BUCKET" test ! -e "$BUCKET"
+try "the refusal left the exclude file unchanged" "" cmp -s "$WORK/exclude.before" "$R/.git/info/exclude"
+printf '%s\n' "$PLAN" >>"$R/.git/info/exclude"
+adopt link --repo "$R"
+try "link refuses when .envrc is not ignored" "$(report)" rc_has 1 "$ERR" ".envrc"
+try "that refusal created no bucket directory" "$BUCKET" test ! -e "$BUCKET"
+
+R=$(mkrepo tracked ours)
+mkdir -p "$R/$PLAN"
+printf 'kept\n' >"$R/$PLAN/note"
+git -C "$R" add -f -- "$PLAN/note"
+adopt link --repo "$R"
+try "link refuses a planning directory git tracks" "$(report)" rc_has 1 "$ERR" "tracks"
+try "the tracked directory is untouched" "" has "$R/$PLAN/note" kept
+
+R=$(mkrepo realdir ours)
+mkdir -p "$R/$PLAN"
+printf 'kept\n' >"$R/$PLAN/note"
+adopt link --repo "$R"
+try "link refuses a real planning directory" "$(report)" rc_has 1 "$ERR" "real directory"
+try "the real directory is untouched" "" has "$R/$PLAN/note" kept
+
+R=$(mkrepo wrongtarget ours)
+mkdir -p "$WORK/elsewhere"
+ln -s "$WORK/elsewhere" "$R/$PLAN"
+adopt link --repo "$R"
+try "link refuses a link to another target" "$(report)" test "$RC" -eq 1
+try "the other link is untouched" "" test "$(readlink "$R/$PLAN")" = "$WORK/elsewhere"
+
+R=$(mkrepo fresh ours)
+BUCKET=$(hook_planning_dir "$R")
+adopt link --repo "$R"
+try "link succeeds in an ignoring repository" "$(report)" test "$RC" -eq 0
+try "the link names the computed bucket" "$(readlink "$R/$PLAN")" test "$(readlink "$R/$PLAN")" = "$BUCKET"
+try "the bucket lies under the scratch cache" "$BUCKET" test "${BUCKET#"$XDG_CACHE_HOME"/opencode/projects/}" != "$BUCKET"
+try "the bucket directory exists" "$BUCKET" test -d "$BUCKET"
+adopt link --repo "$R"
+try "link twice reports already linked" "$(report)" rc_has 0 "$OUT" "already linked"
+try "the second link leaves the target alone" "" test "$(readlink "$R/$PLAN")" = "$BUCKET"
+
+note "gsd"
+R=$(mkrepo gsdearly ours)
+adopt gsd --repo "$R"
+try "gsd before link refuses" "$(report)" rc_has 1 "$ERR" "link"
+if [[ -r $GSD_TOOLS ]] && command -v node >/dev/null; then
+    export DSMR_GSD_TOOLS=$GSD_TOOLS
+    R=$(mkrepo gsdok ours)
+    adopt link --repo "$R"
+    adopt gsd --repo "$R"
+    try "gsd after link reports healthy" "$(report)" rc_has 0 "$OUT" "gsd healthy"
+    HEALTH=$(cd "$R" && node "$GSD_TOOLS" validate health 2>/dev/null)
+    try "gsd-tools' own health answer is healthy" "$HEALTH" \
+        grep -q '"status": "healthy"' <<<"$HEALTH"
+    BUCKET=$(hook_planning_dir "$R")
+    for f in PROJECT.md ROADMAP.md REQUIREMENTS.md STATE.md config.json; do
+        try "the bucket holds $f" "$BUCKET" test -s "$BUCKET/$f"
+    done
+    adopt gsd --repo "$R"
+    try "gsd run twice stays healthy" "$(report)" rc_has 0 "$OUT" "kept"
+
+    for d in ours forked contributing; do
+        R=$(mkrepo "disp-$d" "$d")
+        adopt link --repo "$R" && adopt gsd --repo "$R"
+        BUCKET=$(hook_planning_dir "$R")
+        try "PROJECT.md records the $d disposition" "$(grep -n Disposition "$BUCKET/PROJECT.md")" \
+            grep -qxF "Disposition: $d (DSMR_PROJECT_DISPOSITION in .envrc)" "$BUCKET/PROJECT.md"
+        for other in ours forked contributing; do
+            [[ $other == "$d" ]] && continue
+            try "the $d PROJECT.md names no other disposition ($other)" "" lacks "$BUCKET/PROJECT.md" "$other"
+        done
+    done
+
+    R=$(mkrepo keepstate ours)
+    adopt link --repo "$R"
+    BUCKET=$(hook_planning_dir "$R")
+    printf -- '---\ngsd_state_version: "1.0"\nstatus: planning\n---\n\nHand-written marker line.\n' >"$BUCKET/STATE.md"
+    cp "$BUCKET/STATE.md" "$WORK/state.before"
+    adopt gsd --repo "$R"
+    try "gsd keeps an existing STATE.md byte-identical" "$(report)" cmp -s "$WORK/state.before" "$BUCKET/STATE.md"
+    try "gsd still reports healthy around a kept file" "$(report)" rc_has 0 "$OUT" "gsd healthy"
+    unset DSMR_GSD_TOOLS
+else
+    skip "gsd cases: no gsd-tools at $GSD_TOOLS, or no node"
+fi
+R=$(mkrepo notools ours)
+adopt link --repo "$R"
+DSMR_GSD_TOOLS=$WORK/absent-tools.cjs adopt gsd --repo "$R"
+try "gsd without gsd-tools exits 3 naming the places looked" "$(report)" \
+    rc_has 3 "$ERR" "absent-tools.cjs" ".claude/gsd-core/bin/gsd-tools.cjs"
+
+note "check"
+R=$(mkrepo checked ours)
+adopt check --repo "$R"
+try "check prints the disposition line" "$(report)" has "$OUT" "disposition ours"
+try "check prints the ignore lines" "$(report)" has_all "$OUT" "ignored $PLAN yes" "ignored .envrc yes"
+try "check prints a missing planning link" "$(report)" has "$OUT" "planning missing"
+try "check prints gsd absent" "$(report)" has "$OUT" "gsd absent"
+try "check prints each hook missing" "$(report)" has_all "$OUT" "hooks commit-msg missing" "hooks pre-commit missing"
+try "check prints head and origin" "$(report)" has_all "$OUT" "head yes" "origin no"
+adopt link --repo "$R"
+adopt check --repo "$R"
+try "check prints a linked planning directory" "$(report)" has "$OUT" "planning link"
+R2=$(mkrepo checked-noignore ours noignore)
+adopt check --repo "$R2"
+try "check prints not ignored" "$(report)" has_all "$OUT" "ignored $PLAN no" "ignored .envrc no"
+
+printf '\n%s passed, %s failed\n' "$PASSED" "$FAILED"
+[[ $FAILED -eq 0 ]]

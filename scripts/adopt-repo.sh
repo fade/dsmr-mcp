@@ -1,0 +1,441 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# The shell steps of adopting a repository into the fleet, one subcommand per
+# step so each can be run and reported alone:
+#
+#   check       read-only: one line per fact about the repository
+#   link        point the repository's planning link at its bucket
+#   gsd         leave planning state that gsd-tools reports healthy
+#   hooks       install the shared commit hooks
+#   prove-load  load the repository's system in a fresh SBCL
+#   lists       report the ignore pattern lists against the source of record
+#
+# Every subcommand reads the repository's disposition from the line
+# `export DSMR_PROJECT_DISPOSITION=<value>` in its .envrc, never sourcing it and
+# never taking it from an argument; a repository that records none is refused.
+#
+# Exit status: 0 done, 1 refused or failed, 2 usage error, 3 environment
+# unsupported, 4 the system loaded from outside the repository.
+
+set -euo pipefail
+
+PROGNAME=${0##*/}
+SELF_DIR=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
+PLAN_NAME=.planning
+DISPOSITIONS=(ours contributing forked)
+SHARED_HOOKS=(dsmr-workproduct-lint.sh dsmr-shell-lint.sh commit-msg)
+ALL_HOOKS=("${SHARED_HOOKS[@]}" pre-commit)
+
+TMPS=()
+cleanup() {
+    if ((${#TMPS[@]} > 0)); then rm -f -- "${TMPS[@]}"; fi
+}
+trap cleanup EXIT
+
+# Source LIB from beside this script (a checkout) or from ../lib/dsmr-mcp
+# (installed); stop naming both places when neither holds it.
+source_lib() {
+    local lib=$1 cand
+    for cand in "$SELF_DIR/$lib" "$SELF_DIR/../lib/dsmr-mcp/$lib"; do
+        if [[ -r $cand ]]; then
+            # shellcheck source=/dev/null
+            source "$cand"
+            return 0
+        fi
+    done
+    printf '%s: %s not found at %s or %s\n' "$PROGNAME" "$lib" "$SELF_DIR/$lib" "$SELF_DIR/../lib/dsmr-mcp/$lib" >&2
+    printf 'Run make install-adopt-repo to deploy it with this script.\n' >&2
+    exit 3
+}
+source_lib planning-bucket.sh
+source_lib release-paths.sh
+
+usage() {
+    cat <<EOF
+Usage: $PROGNAME SUBCOMMAND [--repo R] [options]
+
+Subcommands:
+  check               print one line per fact: disposition, ignore rules, planning
+                      link, GSD health, hooks, HEAD, origin. Changes nothing.
+  link                link R's planning directory to its bucket, once git reports
+                      both it and .envrc ignored. Never replaces a tracked or real
+                      planning directory, or a link to another target.
+  gsd                 write the GSD state files that are absent and require
+                      gsd-tools to report the state healthy.
+  hooks               install the shared commit hooks; install pre-commit only
+                      where none exists.
+  prove-load          load R's system in a fresh SBCL with no user init and fail
+                      unless it loaded from R.   [--system NAME]
+  lists               report each ignore pattern list against the source of record.
+
+Options:
+  --repo R            repository (default: the one containing the working directory)
+  -h, --help          this text
+
+The disposition comes from R's .envrc (DSMR_PROJECT_DISPOSITION); record it with
+project-doctor first.
+
+Environment: DSMR_GSD_TOOLS, DSMR_QUICKLISP_SETUP, DSMR_PROVE_LOAD_TIMEOUT,
+DSMR_GIT_EXCLUSION_JS, DSMR_CORE, SBCL.
+
+Exit status: 0 done, 1 refused or failed, 2 usage error, 3 environment
+unsupported, 4 the system loaded from outside the repository.
+EOF
+}
+
+refuse()      { printf '%s: %s\n' "$PROGNAME" "$*" >&2; exit 1; }
+usage_error() { printf '%s: %s (try --help)\n' "$PROGNAME" "$*" >&2; exit 2; }
+unsupported() { printf '%s: %s\n' "$PROGNAME" "$*" >&2; exit 3; }
+
+# Set REPO to the physical top level of the repository holding DIR.
+resolve_repo() {
+    local dir=${1:-.} top
+    [[ -d $dir ]] || refuse "not a directory: $dir"
+    top=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) ||
+        refuse "not a git repository: $dir"
+    REPO=$(cd -- "$top" && pwd -P)
+}
+
+# Set DISPOSITION to the value the last export line of REPO's .envrc records.
+# The file is read as text and never sourced.
+read_disposition() {
+    local envrc=$REPO/.envrc line="" value d
+    if [[ -r $envrc ]]; then
+        line=$(grep -E '^[[:space:]]*export[[:space:]]+DSMR_PROJECT_DISPOSITION=' "$envrc" | tail -n 1 || true)
+    fi
+    if [[ -z $line ]]; then
+        refuse "no disposition recorded in $envrc; run project-doctor with a disposition first"
+    fi
+    value=${line#*DSMR_PROJECT_DISPOSITION=}
+    value=${value%%#*}
+    value=${value//[[:space:]]/}
+    value=${value//\"/}
+    value=${value//\'/}
+    for d in "${DISPOSITIONS[@]}"; do
+        if [[ $value == "$d" ]]; then DISPOSITION=$d; return 0; fi
+    done
+    refuse "unrecognised disposition '$value' in $envrc; expected ours, contributing, or forked"
+}
+
+ignored() { git -C "$REPO" check-ignore -q -- "$1" 2>/dev/null; }
+
+# Print the bucket REPO's planning link must name.
+expected_bucket() { hook_planning_dir "$REPO"; }
+
+# Print the state of REPO's planning path: tracked, link, wrong-target,
+# real-directory, or missing.
+planning_state() {
+    local path=$REPO/$PLAN_NAME want have
+    if [[ -n $(git -C "$REPO" ls-files -- "$PLAN_NAME") ]]; then
+        echo tracked
+    elif [[ -L $path ]]; then
+        want=$(expected_bucket)
+        have=$(readlink -- "$path")
+        if [[ $have == "$want" || $(readlink -f -- "$path") == "$(readlink -f -m -- "$want")" ]]; then
+            echo link
+        else
+            echo wrong-target
+        fi
+    elif [[ -e $path ]]; then
+        echo real-directory
+    else
+        echo missing
+    fi
+}
+
+# Print the hook source directory: beside this script, else the installed one.
+hook_source_dir() {
+    local c
+    for c in "$SELF_DIR/githooks" "$SELF_DIR/../lib/dsmr-mcp/githooks"; do
+        if [[ -d $c ]]; then printf '%s\n' "$c"; return 0; fi
+    done
+    unsupported "no githooks directory at $SELF_DIR/githooks or $SELF_DIR/../lib/dsmr-mcp/githooks; run make install-adopt-repo"
+}
+
+# Print REPO's hooks directory as an absolute path.
+repo_hooks_dir() {
+    local h
+    h=$(git -C "$REPO" rev-parse --git-path hooks)
+    case $h in /*) printf '%s\n' "$h" ;; *) printf '%s/%s\n' "$REPO" "$h" ;; esac
+}
+
+# Print the gsd-tools script path, or nothing.
+find_gsd_tools() {
+    local c
+    for c in "${DSMR_GSD_TOOLS:-}" "$HOME/.claude/gsd-core/bin/gsd-tools.cjs"; do
+        if [[ -n $c && -r $c ]]; then printf '%s\n' "$c"; return 0; fi
+    done
+    return 1
+}
+
+# Print the status field of gsd-tools' health answer for REPO.
+gsd_status() {
+    local tools=$1 out
+    out=$(cd -- "$REPO" && node "$tools" validate health 2>/dev/null || true)
+    printf '%s\n' "$out" | sed -n 's/^[[:space:]]*"status":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1
+}
+
+cmd_check() {
+    local hook_dir src state status="absent" tools h
+    printf 'disposition %s\n' "$DISPOSITION"
+    if ignored "$PLAN_NAME"; then echo "ignored $PLAN_NAME yes"; else echo "ignored $PLAN_NAME no"; fi
+    if ignored .envrc; then echo "ignored .envrc yes"; else echo "ignored .envrc no"; fi
+    state=$(planning_state)
+    printf 'planning %s\n' "$state"
+    if [[ $state == link ]] && tools=$(find_gsd_tools) && [[ -e $REPO/$PLAN_NAME/config.json ]]; then
+        status=$(gsd_status "$tools")
+        [[ -n $status ]] || status=unknown
+    fi
+    printf 'gsd %s\n' "$status"
+    hook_dir=$(repo_hooks_dir)
+    src=$(hook_source_dir)
+    for h in "${ALL_HOOKS[@]}"; do
+        if [[ ! -e $hook_dir/$h ]]; then
+            printf 'hooks %s missing\n' "$h"
+        elif cmp -s -- "$src/$h" "$hook_dir/$h"; then
+            printf 'hooks %s installed\n' "$h"
+        else
+            printf 'hooks %s differs\n' "$h"
+        fi
+    done
+    if git -C "$REPO" rev-parse -q --verify HEAD >/dev/null 2>&1; then echo "head yes"; else echo "head no"; fi
+    if git -C "$REPO" remote get-url origin >/dev/null 2>&1; then echo "origin yes"; else echo "origin no"; fi
+}
+
+cmd_link() {
+    local state bucket
+    state=$(planning_state)
+    [[ $state != tracked ]] ||
+        refuse "git tracks $REPO/$PLAN_NAME; remove it from the index in the repository's own history first"
+    ignored "$PLAN_NAME" ||
+        refuse "git does not report $PLAN_NAME ignored in $REPO; add it to .git/info/exclude first (project-doctor repairs the exclude)"
+    ignored .envrc ||
+        refuse "git does not report .envrc ignored in $REPO; add it to .git/info/exclude first (project-doctor repairs the exclude)"
+    case $state in
+        real-directory) refuse "$REPO/$PLAN_NAME is a real directory; move its contents into the bucket by hand, then remove it" ;;
+        wrong-target)  refuse "$REPO/$PLAN_NAME links to $(readlink -- "$REPO/$PLAN_NAME"), not the bucket $(expected_bucket); repoint it by hand" ;;
+        link)          printf 'already linked %s -> %s\n' "$REPO/$PLAN_NAME" "$(expected_bucket)"; return 0 ;;
+    esac
+    bucket=$(expected_bucket)
+    mkdir -p -- "$bucket"
+    ln -s -- "$bucket" "$REPO/$PLAN_NAME"
+    printf 'linked %s -> %s\n' "$REPO/$PLAN_NAME" "$bucket"
+}
+
+# Write FILE from stdin when it is absent; report kept otherwise.
+write_absent() {
+    local file=$1
+    if [[ -e $file ]]; then
+        printf 'kept %s\n' "$file"
+        cat >/dev/null
+    else
+        cat >"$file"
+        printf 'wrote %s\n' "$file"
+    fi
+}
+
+cmd_gsd() {
+    local tools plan_dir=$REPO/$PLAN_NAME name=${REPO##*/} status
+    [[ $(planning_state) == link ]] ||
+        refuse "$REPO/$PLAN_NAME is not linked to the repository's bucket; run $PROGNAME link first"
+    tools=$(find_gsd_tools) ||
+        unsupported "gsd-tools not found at \$DSMR_GSD_TOOLS (${DSMR_GSD_TOOLS:-unset}) or $HOME/.claude/gsd-core/bin/gsd-tools.cjs"
+    command -v node >/dev/null || unsupported "node not found on PATH"
+    (cd -- "$REPO" && node "$tools" config-new-project >/dev/null 2>&1) ||
+        refuse "gsd-tools config-new-project failed in $REPO"
+
+    write_absent "$plan_dir/PROJECT.md" <<EOF
+# $name
+
+## What This Is
+
+Repository $name, adopted into the fleet. Replace this paragraph with what it is for.
+
+Disposition: $DISPOSITION (DSMR_PROJECT_DISPOSITION in .envrc)
+
+## Core Value
+
+To be stated by the first planning session.
+
+## Requirements
+
+None recorded yet.
+EOF
+    write_absent "$plan_dir/ROADMAP.md" <<EOF
+# Roadmap: $name
+
+No milestone yet.
+EOF
+    write_absent "$plan_dir/REQUIREMENTS.md" <<EOF
+# Requirements: $name
+
+None recorded yet.
+EOF
+    write_absent "$plan_dir/STATE.md" <<EOF
+---
+gsd_state_version: "1.0"
+status: planning
+---
+
+# State: $name
+
+No milestone yet.
+EOF
+    status=$(gsd_status "$tools")
+    if [[ $status == healthy ]]; then
+        echo "gsd healthy"
+        return 0
+    fi
+    printf 'gsd %s\n' "${status:-unknown}"
+    return 1
+}
+
+cmd_hooks() {
+    local src dest h
+    src=$(hook_source_dir)
+    dest=$(repo_hooks_dir)
+    mkdir -p -- "$dest"
+    for h in "${SHARED_HOOKS[@]}"; do
+        install_hook "$src/$h" "$dest/$h"
+        printf 'installed %s\n' "$h"
+    done
+    if [[ ! -e $dest/pre-commit ]]; then
+        install_hook "$src/pre-commit" "$dest/pre-commit"
+        printf 'installed pre-commit\n'
+    elif cmp -s -- "$src/pre-commit" "$dest/pre-commit"; then
+        printf 'installed pre-commit (already the shared one)\n'
+    else
+        printf 'kept pre-commit (differs from the shared one)\n'
+    fi
+}
+
+# Copy FROM to TO through a temporary name beside it, mode 755.
+install_hook() {
+    local from=$1 to=$2 tmp
+    tmp=$(dirname -- "$to")/.${to##*/}.adopt-tmp
+    TMPS+=("$tmp")
+    cp -- "$from" "$tmp"
+    chmod 755 -- "$tmp"
+    mv -f -- "$tmp" "$to"
+}
+
+cmd_prove_load() {
+    local system=$1 asds=() a status
+    case $REPO in *\"*|*\\*) refuse "repository path holds a double quote or backslash: $REPO; move the repository" ;; esac
+    command -v "${SBCL:-sbcl}" >/dev/null || unsupported "${SBCL:-sbcl} not found on PATH; set SBCL"
+    if [[ -z $system ]]; then
+        for a in "$REPO"/*.asd; do
+            [[ -e $a ]] && asds+=("$a")
+        done
+        ((${#asds[@]} == 1)) ||
+            refuse "expected one .asd at the top of $REPO, found ${#asds[@]}${asds[*]:+: ${asds[*]}}; pass --system NAME"
+        system=${asds[0]##*/}
+        system=${system%.asd}
+    fi
+    [[ $system =~ ^[A-Za-z0-9._/+-]+$ ]] || refuse "system name '$system' holds characters outside [A-Za-z0-9._/+-]"
+
+    status=0
+    ADOPT_PROVE_REPO=$REPO ADOPT_PROVE_SYSTEM=$system \
+        ADOPT_PROVE_QL=${DSMR_QUICKLISP_SETUP:-$HOME/quicklisp/setup.lisp} \
+        timeout "${DSMR_PROVE_LOAD_TIMEOUT:-300}" "${SBCL:-sbcl}" \
+        --noinform --non-interactive --no-userinit --no-sysinit \
+        --eval '(require :asdf)' \
+        --eval '(let ((ql (sb-ext:posix-getenv "ADOPT_PROVE_QL"))) (when (and ql (probe-file ql)) (load ql)))' \
+        --eval '(asdf:initialize-source-registry (list :source-registry (list :tree (uiop:ensure-directory-pathname (sb-ext:posix-getenv "ADOPT_PROVE_REPO"))) :inherit-configuration))' \
+        --eval '(let ((system (sb-ext:posix-getenv "ADOPT_PROVE_SYSTEM")) (repo (sb-ext:posix-getenv "ADOPT_PROVE_REPO")))
+                  (handler-case
+                      (progn
+                        (asdf:load-system system)
+                        (let ((dir (asdf:system-source-directory (asdf:find-system system))))
+                          (cond ((uiop:pathname-equal (truename dir) (truename (uiop:ensure-directory-pathname repo)))
+                                 (format t "loaded ~A from ~A~%" system repo)
+                                 (finish-output)
+                                 (sb-ext:exit :code 0 :abort t))
+                                (t
+                                 (format *error-output* "system ~A loaded from ~A, not from ~A~%" system dir repo)
+                                 (finish-output *error-output*)
+                                 (sb-ext:exit :code 4 :abort t)))))
+                    (error (c)
+                      (format *error-output* "load of ~A failed: ~A~%" system c)
+                      (finish-output *error-output*)
+                      (sb-ext:exit :code 1 :abort t))))' \
+        || status=$?
+    case $status in
+        0) return 0 ;;
+        4) exit 4 ;;
+        124) printf '%s: load of %s timed out after %ss\n' "$PROGNAME" "$system" "${DSMR_PROVE_LOAD_TIMEOUT:-300}" >&2; return 1 ;;
+        *) printf '%s: load of %s in %s did not succeed (status %s)\n' "$PROGNAME" "$system" "$REPO" "$status" >&2; return 1 ;;
+    esac
+}
+
+cmd_lists() {
+    local core home glob="" hookjs hooklist compare=() status=0
+    if [[ -n ${DSMR_CORE:-} ]]; then
+        core=$DSMR_CORE
+    else
+        home=$(dsmr_home) || exit 3
+        core=$home/current/core/dsmr.core
+    fi
+    glob=$(git config --global --type=path core.excludesFile 2>/dev/null || true)
+    if [[ -n $glob && -r $glob ]]; then
+        compare+=("$glob")
+        printf '%s: compare-%d is the global excludes file %s\n' "$PROGNAME" "${#compare[@]}" "$glob" >&2
+    fi
+    hookjs=${DSMR_GIT_EXCLUSION_JS:-$HOME/.claude/scripts/git-exclusion.js}
+    if [[ -r $hookjs ]] && command -v node >/dev/null; then
+        hooklist=$(mktemp "${TMPDIR:-/tmp}/adopt-repo-hooklist.XXXXXX")
+        TMPS+=("$hooklist")
+        node -e 'for (const p of require(process.argv[1]).AI_PATTERNS) console.log(p)' "$hookjs" >"$hooklist" ||
+            refuse "could not read AI_PATTERNS from $hookjs"
+        compare+=("$hooklist")
+        printf '%s: compare-%d is the session hook pattern list %s\n' "$PROGNAME" "${#compare[@]}" "$hookjs" >&2
+    else
+        printf '%s: no session hook pattern list at %s; skipped\n' "$PROGNAME" "$hookjs" >&2
+    fi
+    local joined="" c
+    for c in "${compare[@]+"${compare[@]}"}"; do joined=${joined:+$joined:}$c; done
+
+    DSMR_EXCLUDE_COMPARE=$joined "${SBCL:-sbcl}" --core "$core" --noinform --non-interactive \
+        --no-sysinit --no-userinit --eval '(dsmr-mcp/src/project-exclude:exclude-record-main)' || status=$?
+    case $status in
+        0) return 0 ;;
+        2) exit 2 ;;
+        3) printf '%s: no pattern source of record is configured (DSMR_EXCLUDE_RECORD)\n' "$PROGNAME" >&2; exit 3 ;;
+        *) printf '%s: the exclude report exited %s using %s\n' "$PROGNAME" "$status" "$core" >&2; return 1 ;;
+    esac
+}
+
+main() {
+    local sub="" repo_arg="" system=""
+    (($#)) || { usage >&2; exit 2; }
+    case $1 in
+        -h|--help) usage; exit 0 ;;
+        check|link|gsd|hooks|prove-load|lists) sub=$1; shift ;;
+        *) usage_error "unknown subcommand: $1" ;;
+    esac
+    while (($#)); do
+        case $1 in
+            --repo=*|--system=*) set -- "${1%%=*}" "${1#*=}" "${@:2}"; continue ;;
+            --repo)   (($# >= 2)) || usage_error "$1 needs a value"; repo_arg=$2; shift 2 ;;
+            --system)
+                [[ $sub == prove-load ]] || usage_error "--system applies to prove-load only"
+                (($# >= 2)) || usage_error "$1 needs a value"; system=$2; shift 2 ;;
+            -h|--help) usage; exit 0 ;;
+            *) usage_error "unexpected argument: $1" ;;
+        esac
+    done
+    command -v git >/dev/null || unsupported "git not found on PATH"
+    resolve_repo "${repo_arg:-.}"
+    read_disposition
+    case $sub in
+        check)      cmd_check ;;
+        link)       cmd_link ;;
+        gsd)        cmd_gsd ;;
+        hooks)      cmd_hooks ;;
+        prove-load) cmd_prove_load "$system" ;;
+        lists)      cmd_lists ;;
+    esac
+}
+
+main "$@"

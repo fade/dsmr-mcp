@@ -49,7 +49,8 @@ WORKER_CORE_IMAGE ?= $(WORKER_CORE)
         preflight check-preflight self-test-preflight check-release install-hooks check-hooks test-hooks test-restart-session install-restart-session check-restart-session test-sister-stall-check test-sisters-fleet-members test-fleet-member test-routing-probe test-memory-store-path \
         deploy rollback register test-leaf qlot-lock test-build \
         test-worktree-sister install-worktree-sister check-worktree-sister test-lisp-edit-guard test-notification-filter \
-        install-worktree-permissions check-worktree-permissions install-fleet-member check-fleet-member
+        install-worktree-permissions check-worktree-permissions install-fleet-member check-fleet-member \
+        test-adopt-repo install-adopt-repo check-adopt-repo
 
 PREFIX ?= $(HOME)/.local
 BINDIR ?= $(PREFIX)/bin
@@ -564,6 +565,15 @@ test-memory-store-path:
 ##   only with --dry-run, so nothing reaches kitty, a session, or a bus.
 test-worktree-sister:
 	@$(TEST_UNSET_DSMR) bash tests/scripts/worktree-sister-test.sh
+
+## test-adopt-repo: drive every adopt-repo.sh subcommand in scratch repositories.
+##
+##   git, sbcl, and gsd-tools run for real under a scratch HOME, cache, and git
+##   configuration. The exclude report's core is a stub replaying the recorded
+##   report. The gsd cases skip when gsd-tools is absent, and the load cases
+##   when sbcl is.
+test-adopt-repo:
+	@$(TEST_UNSET_DSMR) bash tests/scripts/adopt-repo-test.sh
 
 ## check-hooks: report where a deployed hook differs from this tree.
 ##
