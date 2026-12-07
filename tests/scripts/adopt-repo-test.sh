@@ -109,7 +109,7 @@ for sub in check link gsd hooks prove-load lists; do
 done
 R=$(mkrepo baddisp "mine")
 adopt check --repo "$R"
-try "an unrecognised disposition is refused" "$(report)" test "$RC" -eq 1
+try "an unrecognized disposition is refused" "$(report)" test "$RC" -eq 1
 printf '# comment\nexport DSMR_PROJECT_DISPOSITION="forked"\n' >"$R/.envrc"
 adopt check --repo "$R"
 try "a quoted recorded value is read" "$(report)" has "$OUT" "disposition forked"
@@ -597,7 +597,8 @@ mkunborn() {
     printf 'code\n' >"$d/a.txt"
     printf '%s\n' "$d"
 }
-# The pattern set the doctor ships for a repository's local exclude.
+# The git template's exclude file, which first-commit reads (with the
+# apparatus paths it names itself) before staging.
 EXCL_TEMPLATE=$WORK/exclude-template
 printf '# patterns every repository carries\n.planning/\n.planning\n.claude/\nCLAUDE.md\nCONTEXT-HANDOFF.md\ngraphify-out/\n' >"$EXCL_TEMPLATE"
 export DSMR_GIT_EXCLUDE_TEMPLATE=$EXCL_TEMPLATE
@@ -718,6 +719,21 @@ printf '.claude/\nCLAUDE.md\nCONTEXT-HANDOFF.md\n' >>"$R/.git/info/exclude"
 adopt first-commit --repo "$R"
 try "once the exclude carries the set, first-commit commits" "$(report)" rc_has 0 "$OUT" "first commit"
 try "the tree holds only the code" "$(git -C "$R" ls-tree -r --name-only HEAD)" \
+    test "$(git -C "$R" ls-tree -r --name-only HEAD | tr '\n' ' ')" = "a.txt "
+# The check covers the template and the doctor's apparatus paths for an
+# owned repository (.envrc and the Slynk port file the doctor adds); the
+# exclude record is not read.
+R=$(mkunborn fc-slynk-port ours)
+printf '%s\n.envrc\nCLAUDE.md\n' "$PLAN" >"$R/.git/info/exclude"
+printf '4005\n' >"$R/.dsmr-slynk.port"
+adopt first-commit --repo "$R"
+try "first-commit refuses an untracked Slynk port file" "$(report)" rc_has 1 "$ERR" ".dsmr-slynk.port"
+try "that refusal left no commit" "" test -z "$(git -C "$R" rev-list --all)"
+try "that refusal left nothing staged" "" test -z "$(git -C "$R" ls-files)"
+printf '.dsmr-slynk.port\n' >>"$R/.git/info/exclude"
+adopt first-commit --repo "$R"
+try "once the port file is excluded, first-commit commits" "$(report)" rc_has 0 "$OUT" "first commit"
+try "the port file is not in the commit" "$(git -C "$R" ls-tree -r --name-only HEAD)" \
     test "$(git -C "$R" ls-tree -r --name-only HEAD | tr '\n' ' ')" = "a.txt "
 R=$(mkunborn fc-notemplate ours)
 DSMR_GIT_EXCLUDE_TEMPLATE=$WORK/no-such-template adopt first-commit --repo "$R"

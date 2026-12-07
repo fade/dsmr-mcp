@@ -61,7 +61,7 @@ Usage: $PROGNAME SUBCOMMAND [--repo R] [options]
 
 Subcommands:
   check               print one line per fact: disposition, ignore rules, planning
-                      link, GSD health, hooks, HEAD, origin. Changes nothing.
+                      link, GSD health, hooks, HEAD, origin, trust. Changes nothing.
   link                link R's planning directory to its bucket, once git reports
                       both it and .envrc ignored. Never replaces a tracked or real
                       planning directory, or a link to another target.
@@ -85,11 +85,12 @@ Subcommands:
                       --lines-from FILE  [--branch NAME]
   first-commit        commit the working tree of a repository with no commit. Ours
                       or forked only. Refuses while an untracked path matches the
-                      doctor's exclude patterns (the git template's exclude file,
-                      or DSMR_GIT_EXCLUDE_TEMPLATE) and is not yet ignored.
+                      git template's exclude file (or DSMR_GIT_EXCLUDE_TEMPLATE)
+                      or the apparatus paths .envrc and .dsmr-slynk.port, and is
+                      not yet ignored. The exclude record is not read.
                       [--subject S]
   github              create a private GitHub repository from R and push it. Ours
-                      only, with no origin and one commit; gh runs once.
+                      only, with no origin and at least one commit; gh runs once.
 
 Options:
   --repo R            repository (default: the one containing the working directory)
@@ -103,7 +104,7 @@ The disposition comes from R's .envrc (DSMR_PROJECT_DISPOSITION); record it with
 project-doctor first.
 
 Environment: DSMR_GSD_TOOLS, DSMR_QUICKLISP_SETUP, DSMR_PROVE_LOAD_TIMEOUT,
-DSMR_GIT_EXCLUSION_JS, DSMR_CORE, SBCL, DSMR_GH.
+DSMR_GIT_EXCLUSION_JS, DSMR_GIT_EXCLUDE_TEMPLATE, DSMR_CORE, SBCL, DSMR_GH.
 
 Exit status: 0 done, 1 refused or failed, 2 usage error, 3 environment
 unsupported, 4 the system loaded from outside the repository.
@@ -141,7 +142,7 @@ read_disposition() {
     for d in "${DISPOSITIONS[@]}"; do
         if [[ $value == "$d" ]]; then DISPOSITION=$d; return 0; fi
     done
-    refuse "unrecognised disposition '$value' in $envrc; expected ours, contributing, or forked"
+    refuse "unrecognized disposition '$value' in $envrc; expected ours, contributing, or forked"
 }
 
 ignored() { git -C "$REPO" check-ignore -q -- "$1" 2>/dev/null; }
@@ -643,21 +644,32 @@ cmd_gitignore() {
     printf 'branch %s commit %s\n' "$branch" "$sha"
 }
 
-# Make the first commit of REPO from its working tree, never staging a path the
-# local exclude ignores.
+# Apparatus and run-time paths the doctor excludes from an owned repository
+# beside the template: the :ours profile's local-only paths and
+# runtime-local-paths. Counterpart of %exclude-patterns in
+# src/project-doctor.lisp; change the two together.
+FIRST_COMMIT_EXTRA_EXCLUDES=(.envrc .dsmr-slynk.port)
+
 # Refuse when an untracked path that the repository's own ignore rules leave
-# visible matches the pattern set the doctor ships (the git template's exclude
-# file, overridable by DSMR_GIT_EXCLUDE_TEMPLATE). add -A would commit it.
+# visible matches the git template's exclude file (overridable by
+# DSMR_GIT_EXCLUDE_TEMPLATE) or FIRST_COMMIT_EXTRA_EXCLUDES. The exclude record
+# is not read. add -A would commit such a path.
 refuse_unexcluded_metadata() {
-    local tpl=${DSMR_GIT_EXCLUDE_TEMPLATE:-$HOME/.config/git/template/info/exclude} leaked
+    local tpl=${DSMR_GIT_EXCLUDE_TEMPLATE:-$HOME/.config/git/template/info/exclude} leaked p
+    local -a extra=()
     [[ -r $tpl ]] || refuse "the exclude pattern template $tpl is missing or unreadable; nothing was committed"
+    for p in "${FIRST_COMMIT_EXTRA_EXCLUDES[@]}"; do extra+=("--exclude=$p"); done
     leaked=$(comm -z -23 \
                  <(git -C "$REPO" ls-files --others --exclude-standard -z | sort -z) \
-                 <(git -C "$REPO" ls-files --others --exclude-standard --exclude-from="$tpl" -z | sort -z) |
+                 <(git -C "$REPO" ls-files --others --exclude-standard --exclude-from="$tpl" "${extra[@]}" -z | sort -z) |
              tr '\0' '\n')
     [[ -z $leaked ]] ||
-        refuse "untracked paths that match the doctor's exclude patterns would be committed: $(head -5 <<<"$leaked" | paste -sd' '); run the project-doctor repair to add the patterns to the local exclude, then retry"
+        refuse "untracked paths that match the exclude template or the doctor's apparatus paths would be committed: $(head -5 <<<"$leaked" | paste -sd' '); run the project-doctor repair to add the patterns to the local exclude, then retry"
 }
+
+# Make the first commit of REPO from its working tree. Refuses before staging
+# when refuse_unexcluded_metadata finds a path, and commits nothing when a
+# staged path matches an ignore rule.
 
 cmd_first_commit() {
     local subject=${1:-chore: initial commit} p footer msg bad="" sha
