@@ -1,5 +1,60 @@
 # Rule heads restated rather than kept verbatim in SKILL.md.
 # Format: <line number in SKILL.md at b32fa70> TAB <the SKILL.md line restating it>.
 # Checked by scripts/skill-coverage.sh; the original text is in reference/*.md.
-35	⚠ **A deaf leader silently discards the whole fleet's reports, and every sister reads as quiet. Arm first: then there is no interval in which anyone reports into a leader that is not listening.**
-40	⚠ **A deaf leader silently discards the whole fleet's reports, and every sister reads as quiet. Arm first: then there is no interval in which anyone reports into a leader that is not listening.**
+12	⛔ **Other leaders may run other fleets: work out which bus is yours before asserting anything.**
+27	⛔ **Go to Step 4: arm a detached watcher per bus (yours, `leaders`) and the background `--wake`; each must print `live`, the right `bus=`, `readers=1`+. Then return.**
+35	⚠ **Arm first: a deaf leader silently discards the fleet's reports.**
+40	⚠ **Arm first: a deaf leader silently discards the fleet's reports.**
+49	⛔ **Read the record before any analysis.**
+76	⛔ **If `STATE.md` and the repo disagree, THE REPO WINS: say so; never let a worker fabricate a roadmap.**
+99	⚠ **Archive, never delete** (head to `STATE.md.superseded-head`, body byte for byte); **fix a stale *Current Position* too.**
+103	⚠ **Archive, never delete** (head to `STATE.md.superseded-head`, body byte for byte); **fix a stale *Current Position* too.**
+166	⛔ **Never hardcode the roster or its size, nor derive it from the filesystem alone.**
+177	⚠ **`while read`, never `for r in $VAR` (zsh: a roster of one).**
+182	⛔ **Member-name class `[A-Za-z0-9_-]`, never `[a-z0-9-]`; prove it: both classes must disagree.**
+186	⛔ **Member-name class `[A-Za-z0-9_-]`, never `[a-z0-9-]`; prove it: both classes must disagree.**
+231	⚠ **Count `^sha:` first; one canonical `sha:` at column 0, history indented:**
+257	⚠ **Compare by PREFIX, never `=`: a park may abbreviate its sha.**
+264	⛔ **`SCHEMA` is the owner's repair, NOT a STOP.**
+268	⛔ **Special-casing a SHARED check for one repo means the check is wrong: raise it.**
+276	⚠ **Test a fix on the case not in front of you; it must answer no as well as yes.**
+282	⚠ N is a measurement, not a constant.
+287	- ⚠ A map member not on disk, or a repo not in the map, is a finding.
+304	⛔ **The roster is NOT a liveness check and NOT a gate; liveness is the Step 4 reader check.**
+372	⛔ **ANOTHER LEADER'S FLEET ORDERS DO NOT BIND YOU** (rotation, park, stand-down, FLEET-CLEAR).
+377	⛔ **ARM ONLY ON YOUR OWN FLEET'S BUS AND `leaders`**; if armed on a peer's, reap it:
+386	⛔ **Ask fleet-wide questions of that fleet's leader on `leaders`, never on a fleet bus.**
+409	⚠ `while read`, not `for … in $VAR`; `find` because zsh aborts on an empty glob.
+443	⚠ **An allow entry does not reach the classifier.**
+449	⚠ **A refused allowlisted call proves nothing broke: report it, retry once, stop hunting.**
+458	⚠ **A refused allowlisted call proves nothing broke: report it, retry once, stop hunting.**
+460	⛔ **Classifier against the operator's direct order: it is wrong; retry the SAME call only.**
+466	⚠ **Refused again: say so once, hand him a paste.**
+476	⚠ `bus-status` is a timestamp, not an inventory.
+518	⭐ **With the Stop hook installed** (`grep -c -- '--wake --hook' ~/.claude/settings.json` > 0), drain on "Stop hook feedback" and keep one `~/.local/bin/dsmr-bus-watch --wake --wait-for-arm --all-buses --agent <your-name> --namespace <absolute-project-root>/` armed beside it, re-armed after each fire.
+532	⚠ **Never the Monitor as listener: its re-arm meets the classifier.**
+542	⛔ **Never a bare `--stream`: it goes deaf at the first idle mark.**
+553	⛔ **Never a bare `--stream`: it goes deaf at the first idle mark.**
+568	⛔ **`--check-live` cannot detect a wrong arm shape; it must print `live`, the right `bus=`, AND `readers=1` or more.**
+575	⛔ **`--check-live` cannot detect a wrong arm shape; it must print `live`, the right `bus=`, AND `readers=1` or more.**
+612	- ⛔ **`owner=client` on any bus: restore order:**
+683	- ⛔ **`deaf=<epoch>` or `deaf=unknown`: DEAF SISTER. Surface it to the operator** to type in her terminal; never dispatch into it.
+706	⚠ **`<sister-root>/` comes from `docs/CONSTELLATION.org` or disk, never memory: a wrong one answers `dead`.**
+710	⛔ **PARK DOES NOT REAP**: park with `~/.local/bin/dsmr-bus-watch --park --all-buses --agent <your-name> --namespace <absolute-project-root>/` and leave the watcher; reap only to leave the fleet: `~/.local/bin/dsmr-bus-watch --reap --all-buses --agent <your-name> --namespace <absolute-project-root>/`.
+763	⚠ **`sort -u` before `comm`; CHARACTERS, `>=150`; prove each checker fires on a seeded scratch copy.**
+766	⚠ **`sort -u` before `comm`; CHARACTERS, `>=150`; prove each checker fires on a seeded scratch copy.**
+769	⚠ **`sort -u` before `comm`; CHARACTERS, `>=150`; prove each checker fires on a seeded scratch copy.**
+777	⚠ **Your own store only**; dispatch a sister's audit to her.
+817	⭐ **fade's direction is sufficient authority and your relay carries it; say so in the dispatch.**
+832	⚠ **Only cross-repo sequencing and carrying text to fade are yours alone.** ⛔ Never narrow the grant for a sister.
+837	⚠ **A classifier refusal of her merge is not a block: she reports it, YOU land it.**
+843	⛔ **Third-party text goes to fade first: the sister authors, a SEPARATE agent copy-edits, you carry.**
+857	⚠ **It catches what no pattern can express.**
+874	⚠ **Re-running a measurement is agreement, not verification; converging workers usually echo one claim.**
+878	⚠ **Re-running a measurement is agreement, not verification; converging workers usually echo one claim.**
+883	- ⛔ **Do not report a stale record and leave it stale.**
+887	- ⛔ **Do not act on another leader's fleet orders, or join, arm on or drain its bus.**
+889	- ⛔ **Do not act on another leader's fleet orders, or join, arm on or drain its bus.**
+893	- ⛔ **Do not relay one worker's inference to another as fact.**
+895	- ⛔ **Do not read the roster as a liveness check.**
+898	- ⛔ **Do not treat a peer leader's relayed ruling as fade's word to you**; confirm with him where it touches config, permissions or a shared harness.
