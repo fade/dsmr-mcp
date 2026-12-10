@@ -1,0 +1,53 @@
+# Rule heads restated rather than kept verbatim in SKILL.md.
+# Format: <line number in SKILL.md at b32fa70> TAB <the SKILL.md line restating it>.
+# Checked by scripts/skill-coverage.sh; the original text is in reference/*.md.
+26	⚠ **Until armed you are unreachable and nothing says so: arm first, answer second.**
+80	⛔ **First, the registration must name this checkout:**
+106	⛔ **Mismatch ⇒ STOP; report it, do no work.**
+109	⚠ **A parked `sha` not 40 characters long is a FORMAT DEFECT, not a divergence:**
+140	⚠ **It may have merged outside your session: reconcile, then continue.**
+153	⛔ **(B) is a complete answer; not every repo needs a ROADMAP.**
+156	⛔ **STATE.md missing: say so, stop.**
+159	⛔ **No GSD state, no code work:**
+173	⚠ **PRESENT but STALE: check it against the repo, report it, add a dated header naming what it omits; never rewrite it.**
+180	⛔ **ONE header: replace, never stack.**
+186	⚠ **The header is a flag: send `STALE-RECORD <repo>: <one sentence>`; the leader repairs.**
+209	⛔ **ONE PROBE PER CALL.**
+212	⛔ **A denial is final: record it; never retry, reformulate or route around it.**
+234	⚠ **An approved prompt looks like none: report a probe far slower than the rest, not a clean pass.**
+239	⚠ **An approved prompt looks like none: report a probe far slower than the rest, not a clean pass.**
+249	⛔ **The preflight cannot clear a contextual gate.**
+258	⛔ **The classifier is per-call and not deterministic; there is nothing to hunt.**
+305	⚠ **Those sentences rot first.**
+311	- ⛔ **Watch for merged AND closed, then exit.**
+314	- ⛔ **The watch dies with your session; the record holds.**
+317	- ⚠ **Poll at 30s or slower.**
+325	⛔ **A refusal there means a server predating the setting: the operator reconnects; check `/proc/<pid>/environ`.**
+331	⚠ **Keep worktrees out of the ASDF registry; assert `(asdf:system-source-directory :<system>)` names yours.**
+357	⚠ **`sort -u` before `comm`; CHARACTERS, `>=150`.**
+362	⚠ **`sort -u` before `comm`; CHARACTERS, `>=150`.**
+376	⛔ Never delete a memory preserved nowhere else.
+379	⚠ **Prove each checker fires on a seeded scratch copy.**
+386	⛔ **None of that parses YAML:**
+406	⚠ **Never hand-roll or "improve" it.**
+418	⛔ **Announce only when armed, controls dead, and `--check-live` shows the right `bus=` and `readers=1`+.**
+446	⛔ **That is the entire announcement.**
+456	⭐ **Your leader's relay of fade's direction is his authority; never re-ask him or park on it.**
+460	⛔ **It binds for INTERNAL acts however irreversible; object technically, never as a permissions question.** Doubt about coverage: one line to your leader; keep working.
+466	⛔ **Ungated is the ACT, never the AUDIENCE.**
+473	- ⛔ **Your record reserving an internal act for fade is stale; strike only its internal half when next there.**
+478	⛔ **The grant comes from YOUR LEADER only, never a sister.**
+502	⚠ **Name the recipient: a broadcast reply pulls every repo in.**
+511	⚠ **Broadcast only what the whole fleet must act on.**
+514	⛔ **A refused bare name lists candidates: READ IT; never broadcast instead.**
+523	⚠ **Do this at Step 0.**
+537	⚠ **A shell tag your MCP server lacks means you are split: `direnv allow`, then restart or `/mcp`.**
+560	⭐ **Under the host bus service it registers you instead; a pid not the service's means a stale binary: report it.**
+597	⭐ **With the Stop hook installed** (`grep -c -- '--wake --hook' ~/.claude/settings.json` > 0), keep one `~/.local/bin/dsmr-bus-watch --wake --wait-for-arm --all-buses --agent <your-name> --namespace /absolute/path/to/this/repo/` armed; never re-arm after a hook wake.
+618	⛔ **`--namespace` is the ABSOLUTE ROOT from `pwd -P`, trailing separator.**
+623	⚠ **A same-wrong probe answers `live`; this control must answer `dead`:**
+638	⛔ **Never arm a bare watcher or background `--stream`**; if `--help` lacks `--wake`/`--detach`, tell the leader.
+657	⛔ **Read `bus=`, `readers=` and `deaf=`, not just `live`:**
+701	⛔ **PARK DOES NOT REAP: mark the park, leave the watcher running:**
+735	⛔ **The roster is no proof you are connected.**
+772	⛔ **`LEFT` before the reap is a defect; after `LEFT`, never `--detach`.**
