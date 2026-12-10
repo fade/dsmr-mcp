@@ -1,0 +1,4 @@
+# Rule heads restated rather than kept verbatim in SKILL.md.
+# Format: <line number in SKILL.md at b32fa70> TAB <the SKILL.md line restating it>.
+# Checked by scripts/skill-coverage.sh; the original text is in reference/*.md.
+26	⚠ **Until you have armed, you cannot be reached, and nothing says so. Arm first: then there is no window in which you can be handed work while deaf.**

@@ -1,0 +1,5 @@
+# Rule heads restated rather than kept verbatim in SKILL.md.
+# Format: <line number in SKILL.md at b32fa70> TAB <the SKILL.md line restating it>.
+# Checked by scripts/skill-coverage.sh; the original text is in reference/*.md.
+35	⚠ **A deaf leader silently discards the whole fleet's reports, and every sister reads as quiet. Arm first: then there is no interval in which anyone reports into a leader that is not listening.**
+40	⚠ **A deaf leader silently discards the whole fleet's reports, and every sister reads as quiet. Arm first: then there is no interval in which anyone reports into a leader that is not listening.**

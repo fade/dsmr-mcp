@@ -32,19 +32,9 @@ Arming needs the bus name and your own name. It needs no roster, no phase, no re
 sister's files. Everything else in this file is slower, and Steps 2 and 3 are much slower: they walk
 the fleet's repositories reading files.
 
-⚠ **A deaf leader is worse than a deaf worker, because everything routes through you.** A sister
-that cannot hear misses its own dispatches. A leader that cannot hear silently discards *the whole
-fleet's* reports, and every sister reads as quiet rather than unheard — which is indistinguishable
-from a fleet with nothing to say.
+⚠ **A deaf leader silently discards the whole fleet's reports, and every sister reads as quiet. Arm first: then there is no interval in which anyone reports into a leader that is not listening.**
 
-⚠ Measured 2026-08-15: with arming last, a leader completed a bring-up, held the correct identity,
-and had no watcher at all while ten sisters reported to it. Nothing surfaced this. It was found by a
-person reading a process list. The bus roster does not show it, `bus-status` does not show it, and
-the sisters cannot tell.
-
-⇒ **The ordering is the protection, not a preference.** If becoming reachable is the first act,
-there is no interval in which the fleet can report into a leader that is not listening. If it is the
-last act, every step above it is that interval.
+Why, and the 2026-08-15 incident: reference/arming-and-listening.md
 
 ⛔ **Do this before any analysis of anything.** Re-deriving a plan that already exists is the most
 expensive mistake available and it is invisible while you make it.
@@ -466,7 +456,6 @@ never routing the effect through another tool, never an assumed order where none
 ⚠ **A retry under order can still be refused.** When that happens, say so once and hand the operator
 a paste or an editor buffer. ⛔ Do not spend his session on it: permissions plumbing is never the
 work, and ten idle agents cost more than any rule in this file.
-
 
 ## Step 4 — The bus, drained not surveyed
 
