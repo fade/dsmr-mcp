@@ -39,6 +39,7 @@
            #:direct-addressing-disabled #:direct-addressing-disabled-addressee
            #:known-participant-ids #:resolve-recipient
            #:unresolvable-recipient #:unresolvable-recipient-name
+           #:unresolvable-recipient-full-id
            #:unresolvable-recipient-matches #:unresolvable-recipient-candidates
            #:delivery #:delivery-author #:delivery-author-id #:delivery-text
            #:agent-status
@@ -233,81 +234,136 @@
 
 (define-condition unresolvable-recipient (error)
   ((name :initarg :name :initform nil :reader unresolvable-recipient-name)
+   (full-id :initarg :full-id :initform nil
+            :reader unresolvable-recipient-full-id)
    (matches :initarg :matches :initform nil
             :reader unresolvable-recipient-matches)
    (candidates :initarg :candidates :initform nil
                :reader unresolvable-recipient-candidates))
   (:report (lambda (condition stream)
              (let ((name (unresolvable-recipient-name condition))
+                   (full-id (unresolvable-recipient-full-id condition))
                    (matches (unresolvable-recipient-matches condition)))
-               (if matches
-                   (format stream
-                           "the bare name ~S is held by ~D participants on this ~
-                            bus, so nothing was published and none of them was ~
-                            handed anything: ~{~A~^, ~}. Name the one you mean ~
-                            by its full NAMESPACE/NAME id."
-                           name (length matches) matches)
-                   (format stream
-                           "no participant on this bus answers to the bare name ~
-                            ~S, so nothing was published. Names considered: ~A. ~
-                            Pass a full NAMESPACE/NAME id to address an agent ~
-                            that has not joined yet."
-                           name
-                           (%name-listing
-                            (unresolvable-recipient-candidates condition)))))))
+               (cond
+                 (full-id
+                  (format stream
+                          "no participant on this bus holds ~S~:[ (read as ~S)~;~*~], ~
+                           so nothing was published. "
+                          name (string= name full-id) full-id)
+                  (if matches
+                      (format stream
+                              "Participants answering to the name ~S: ~{~A~^, ~}."
+                              (nth-value 1 (bus:split-agent-id full-id)) matches)
+                      (format stream "Names considered: ~A."
+                              (%name-listing
+                               (unresolvable-recipient-candidates condition))))
+                  (format stream
+                          " An agent that has not connected yet becomes ~
+                           addressable once it is enrolled on this bus's roster."))
+                 (matches
+                  (format stream
+                          "the bare name ~S is held by ~D participants on this ~
+                           bus, so nothing was published and none of them was ~
+                           handed anything: ~{~A~^, ~}. Name the one you mean ~
+                           by its full NAMESPACE/NAME id."
+                          name (length matches) matches))
+                 (t
+                  (format stream
+                          "no participant on this bus answers to the bare name ~
+                           ~S, so nothing was published. Names considered: ~A. ~
+                           An agent that has not connected yet becomes ~
+                           addressable once it is enrolled on this bus's roster."
+                          name
+                          (%name-listing
+                           (unresolvable-recipient-candidates condition))))))))
   (:documentation
-   "Signalled when a bare recipient name cannot be placed on the bus, either
-    because nothing answers to it or because more than one participant does.
+   "Signalled when a recipient cannot be placed on the bus, and nothing is
+    published.
 
-    Nothing is published. Refusing is the whole point, and what it replaces is
-    the reason this exists: a bare name qualified with the SENDER's own namespace
-    yields a well-formed id that may belong to no participant at all, addressed
-    delivery then filters the record to that id, and the message is written
-    durably to the log and handed to nobody while the publish reports a sequence
-    number and success. A fleet spans repositories, so the agent a bare name
-    means usually lives under some other project root, and that is exactly the
-    case the old arithmetic got wrong."))
+    NAME is the recipient as given. FULL-ID is the full id it was read as, or NIL
+    for a bare name. A bare name is refused when nothing answers to it or more
+    than one participant does; MATCHES then holds the ids that answer. A full id,
+    or a NAME@NAMESPACE alias, is refused when no participant on this bus holds
+    it; MATCHES then holds the ids answering to the same bare name, if any.
+    CANDIDATES is what the refusal lists when MATCHES is empty.
+
+    Accepting such a recipient appends the record to the log, addressed delivery
+    filters it to an id no reader holds, and the publish reports a seq and
+    success for a message nobody is shown."))
+
+(defun %addressed-id (recipient)
+  "How RECIPIENT is written, as (VALUES FULL-ID FORM).
+
+   FORM is :BARE for a name with no separator and no at sign, and FULL-ID is
+   then NIL. FORM is :ALIAS when an at sign sits before the first separator:
+   NAME is the text before the last such at sign, NAMESPACE everything after it,
+   and FULL-ID is the two joined by BUS:AGENT-ID, so a trailing separator on
+   NAMESPACE makes no difference. FORM is :MALFORMED, with FULL-ID NIL, for an
+   alias whose NAME is empty or whose NAMESPACE is empty or only separators.
+   Anything else is :FULL and FULL-ID is RECIPIENT itself.
+
+   A project root is absolute, so a real full id starts with a separator and is
+   never read as an alias, even when its namespace contains an at sign."
+  (let* ((lead-end (or (position #\/ recipient) (length recipient)))
+         (at (position #\@ recipient :end lead-end :from-end t)))
+    (cond ((and (null at) (= lead-end (length recipient)))
+           (values nil :bare))
+          ((null at)
+           (values recipient :full))
+          (t
+           (let ((name (subseq recipient 0 at))
+                 (namespace (subseq recipient (1+ at))))
+             (if (or (zerop (length name))
+                     (zerop (length (string-right-trim "/" namespace))))
+                 (values nil :malformed)
+                 (values (bus:agent-id namespace :name name) :alias)))))))
 
 (defun resolve-recipient (agent recipient)
   "RECIPIENT as the full bus id a message should be addressed to.
 
-   A value carrying a separator is already a full NAMESPACE/NAME id and is passed
-   through exactly as given. That keeps a caller holding a sister's id naming it
-   directly, and keeps an agent that has not joined yet addressable: a caller
-   that spells an identity out in full has said which one it means, and there is
-   nothing left to guess.
+   Three forms are accepted: a bare name, a full NAMESPACE/NAME id, and
+   NAME@NAMESPACE, the form the bus prints for a sender in another project. Each
+   is checked against the participants this bus has a record of, a cursor file
+   or a roster entry, and never against the sender's own namespace.
 
-   A bare name is resolved against the participants THIS BUS knows, never against
-   the sender's own namespace. Exactly one match is the recipient; none and
-   several both signal UNRESOLVABLE-RECIPIENT, which reads out what it weighed.
-
-   Resolving against the bus is the whole correction. A fleet spans
-   repositories, so the sister a bare name means usually lives under a different
-   project root; joining that name to the SENDER's namespace produced a
-   well-formed id that no participant had ever answered to, and because addressed
-   delivery filters to the named id, every message so addressed was appended to
-   the log and handed to nobody while the publish returned a sequence number.
+   A bare name resolves to the one known id whose name half it equals. A full id
+   or an alias resolves to itself, read as NAMESPACE/NAME, when a known
+   participant holds it. Anything else signals UNRESOLVABLE-RECIPIENT, which
+   reads out what it weighed, and nothing is published.
 
    Ambiguity is refused rather than settled by preferring the sender's own
-   namespace. Two repositories may each run an agent by the same name and both be
-   reachable on one bus; the sender's neighbour is not reliably the one that was
-   meant, and a tie broken quietly in its favour is how a message to the other
-   one goes missing with nobody told."
-  (if (find #\/ recipient)
-      recipient
-      (multiple-value-bind (known enrolled)
-          (known-participant-ids (agent-paths agent))
-        (let ((matches (remove-if-not
-                        (lambda (id)
-                          (string= recipient
-                                   (nth-value 1 (bus:split-agent-id id))))
-                        known)))
-          (if (= 1 (length matches))
-              (first matches)
-              (error 'unresolvable-recipient
-                     :name recipient
-                     :matches matches
-                     :candidates (or enrolled known)))))))
+   namespace: two repositories may each run an agent by the same name on one
+   bus, and the sender's neighbour is not reliably the one that was meant."
+  (multiple-value-bind (known enrolled)
+      (known-participant-ids (agent-paths agent))
+    (flet ((holders-of (name)
+             (remove-if-not (lambda (id)
+                              (string= name (nth-value 1 (bus:split-agent-id id))))
+                            known)))
+      (multiple-value-bind (full-id form) (%addressed-id recipient)
+        (case form
+          (:bare
+           (let ((matches (holders-of recipient)))
+             (if (= 1 (length matches))
+                 (first matches)
+                 (error 'unresolvable-recipient
+                        :name recipient
+                        :matches matches
+                        :candidates (or enrolled known)))))
+          (:malformed
+           (error 'unresolvable-recipient
+                  :name recipient
+                  :full-id recipient
+                  :candidates (or enrolled known)))
+          (t
+           (if (member full-id known :test #'string=)
+               full-id
+               (error 'unresolvable-recipient
+                      :name recipient
+                      :full-id full-id
+                      :matches (holders-of
+                                (nth-value 1 (bus:split-agent-id full-id)))
+                      :candidates (or enrolled known)))))))))
 
 (defun agent-publish (agent message &key to)
   "Put MESSAGE (string) on the bus and return (VALUES SEQ RECIPIENT). SEQ is the
@@ -322,13 +378,14 @@
    the rescan window: its cost scales with how much bus traffic accrues above the
    floor while waiting for the id to appear, not with correctness.
 
-   TO names one participant, either by its full NAMESPACE/NAME bus id or by the
-   bare name it answers to on this bus, and only that participant is handed the
-   message. A bare name is placed by RESOLVE-RECIPIENT against the participants
-   the bus knows; one that matches nothing, or matches several, signals
-   UNRESOLVABLE-RECIPIENT and publishes nothing. The id actually addressed comes
-   back as the second value, because a caller reporting who it reached has to
-   report the identity rather than the name it was handed.
+   TO names one participant, by its bare name, its full NAMESPACE/NAME id, or
+   NAME@NAMESPACE, and only that participant is handed the message.
+   RESOLVE-RECIPIENT places it against the participants with a cursor or roster
+   entry on this bus; a value that matches nobody, or a bare name that matches
+   several, signals UNRESOLVABLE-RECIPIENT and publishes nothing. The id
+   actually addressed comes back as the second value, because a caller
+   reporting who it reached has to report the identity rather than the name it
+   was handed.
 
    The record still goes to the fleet's own log and every member's cursor still
    advances over it; what changes is who is shown it. An addressed message is
