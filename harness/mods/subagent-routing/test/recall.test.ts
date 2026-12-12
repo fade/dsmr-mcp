@@ -157,9 +157,11 @@ test('block-under-budget-and-plan-free: three entries at most, 2,000 bytes at mo
   expect(entries.length).toBe(3)
   const block = recallBlock(ALPHA, entries)
   if (block === null) throw new Error('no block')
-  // The long descriptions did not fit whole: the budget was exercised.
-  const whole = pages.reduce((n, p) => n + p.description.length, 0)
+  // The two pages alone, uncut, pass the budget, so the cut was exercised.
+  const whole = pages.slice(0, 2).reduce((n, p) => n + p.description.length + p.file.length, 0)
   expect(whole).toBeGreaterThan(2000)
+  expect(block).not.toContain(pages[0]?.description ?? '')
+  expect(block).toContain('...')
   expect(new TextEncoder().encode(block).length).toBeLessThanOrEqual(2000)
   expect(block.split('\n').filter(l => l.startsWith('- ')).length).toBe(3)
   for (const p of pages.slice(0, 2)) expect(block).toContain(`(${p.file})`)
