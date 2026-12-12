@@ -1,7 +1,8 @@
 Fixtures for tests/scripts/leader-bringup-summary-test.sh.
 
-The test also replays recorded files that live beside other tests; their
-provenance is in the SOURCE files there:
+The test also replays recorded files that live beside other tests. The
+bus-watch-park and host-status directories each hold a SOURCE file with their
+provenance; the three bus-watch-check-live files have none:
   tests/scripts/fixtures/bus-watch-check-live-live.out (and -dead, -unknown)
   tests/scripts/fixtures/bus-watch-park/check-live-parked.out
   tests/scripts/fixtures/host-status/live.out and not-installed.out
@@ -10,8 +11,8 @@ BLOCKED fixtures
 ----------------
 Each blocked-*.md is an excerpt of a BLOCKED file read from a live repository
 on 2026-12-12 (read only; nothing was written into any repository). Every
-excerpt was neutralised by hand: repository, host, bus, and person names became
-alpha, beta, gamma, delta, epsilon, theta, iota and op, with one mapping for the
+excerpt was neutralized by hand: repository, host, bus, and person names became
+alpha, beta, gamma, delta, epsilon, zeta, eta, theta, iota, and op, with one mapping for the
 whole set; long dashes became hyphens; local paths became /home/op/ws/<name>;
 fingerprints, planning-directory paths, and numbering of internal work were
 dropped or replaced with letters. Dates, sequence numbers, and shas stayed.
@@ -39,12 +40,12 @@ blocked-struck-heading.md
   Source: the gamma file, line 1 (the "0 OPEN" head) and the stanza under the
   heading "THE ORIGINAL BLOCK, STRUCK" (lines 61-72 of the live file). Edits:
   the SCOPE lines of the stanza were left out, and the two stanza paths were
-  neutralised.
+  neutralized.
 
 blocked-was-blocked.md
   Source: the eta file, lines 1-6. The stanza opens with "WAS BLOCKED:", not
   "BLOCKED:", at column 0. Edits: fingerprint and key-id text dropped from the
-  WHY and SCOPE lines, store paths neutralised.
+  WHY and SCOPE lines, store paths neutralized.
 
 blocked-appended-after-discharged.md
   Composition of two recorded excerpts: blocked-discharged-inside.md, one blank
@@ -61,7 +62,7 @@ blocked-heading-discharged.md
 
 blocked-head-zero.md
   Source: the head of the gamma live file (first line, 2026-10-13 stamp). Edits:
-  the host names and bus sequence text were neutralised, and a title line was
+  the host names and bus sequence text were neutralized, and a title line was
   added. A zero-open statement and nothing else; the test places it above a
   stanza to make the conflict shape.
 
@@ -75,21 +76,21 @@ blocked-discharged-stanza.md
 blocked-ask-fenced.md
   Source: the open ask of the alpha live file, written inside a code fence in
   the form the worker skill's template shows (sisters copy the fence). Edits:
-  phase and plan numbers dropped, paths neutralised.
+  internal numbering dropped, paths neutralized.
 
 blocked-ask-indented.md
   Source: a stanza indented four spaces in the beta (leader) live file. Edits:
-  names and a tool name neutralised, one commit sha dropped.
+  names and a tool name neutralized, one commit sha dropped.
 
 blocked-ask-pre-cleared.md
   Source: a stanza of the delta live file whose NEEDS line reads "first
   pre-cleared invocation". The heading above it, which carries a discharge
-  word, was left out. Edits: host and user names neutralised.
+  word, was left out. Edits: host and user names neutralized.
 
 blocked-conflict.md
   Source: the gamma live file, the 2026-09-11 stamp paragraph and two of its
   stanzas, which carry no discharge line while the stamp says none is open.
-  Edits: counts and names neutralised, the stanzas shortened.
+  Edits: counts and names neutralized, the stanzas shortened.
 
 blocked-reads-waiting.md
   Source: the zeta file, lines 1-15. The statement that no block is open
@@ -99,7 +100,7 @@ blocked-reads-waiting.md
 
 blocked-zero-open.md
   Source: the whole of a four-line live file from a small library repository
-  (cl-kademlia in the live tree). Edits: bus and host names neutralised.
+  (cl-kademlia in the live tree). Edits: bus and host names neutralized.
 
 Stall check and gh fixtures
 ---------------------------
@@ -109,7 +110,7 @@ stall-check.out
   root>, run read-only on 2026-12-12T17:03Z against the live kitty tabs, with
   the state and capture directories under a scratch directory so the live
   state directory stayed untouched. Exit 0. Stdout, byte for byte apart from
-  neutralising: the nine directory names became alpha to india, one mapping,
+  neutralizing: the nine directory names became alpha to india, one mapping,
   and the window ids stayed. States present: IDLE (eight lines) and NOTAB
   (one line). The test's stub prints, per root, the line whose second field is
   the root's directory name.
@@ -152,10 +153,12 @@ answer with no member section, and an answer for another fleet are stubs (exit
 status, an empty file, the recorded file from its host-check line on, and a
 sed edit of the fleet name).
 
-Binary identity: the bus watcher in the check-live and host-status files named
-at the top is ~/.local/bin/dsmr-bus-watch; the live run of 2026-12-12 resolved
-to the release built from commit d3eea5ea69256622d59b8f199202e6cd037036ff
-(binary mtime 1797040906). scripts/sister-stall-check.sh was the tree copy.
+Binary identity: each check-live and host-status file named at the top was
+recorded before this test existed; the SOURCE files beside the bus-watch-park
+and host-status fixtures name the binary. The live run of 2026-12-12 used
+~/.local/bin/dsmr-bus-watch from the release built from commit
+d3eea5ea69256622d59b8f199202e6cd037036ff. scripts/sister-stall-check.sh was
+the tree copy.
 
 States with no capture, derived or edited, never claimed as recorded:
   STALLED, UNREADABLE, AMBIGUOUS, RUNNING, NOFRAME and CHANGING stall lines:

@@ -3,12 +3,11 @@
 #
 # bringup-summary.sh [-h|--help] [LEADER]
 #
-# One report for a leader's bring-up, in place of the commands it used to run
-# one by one: own repository position, the record's phase and next step, the
+# One report for a leader's bring-up: own repository position, the record's phase and next step, the
 # fleet roster with park state and watch liveness, drift, worktree sisters,
-# open blocks, stall state and the host bus service.
+# open blocks, stall state, and the host bus service.
 #
-# Read-only. It writes no file, arms no watcher, drains no bus and calls no MCP
+# Read-only. It writes no file, arms no watcher, drains no bus, and calls no MCP
 # or bus verb: the bus watcher is asked only --check-live and --host-status,
 # git status runs with --no-optional-locks so it cannot refresh an index, and gh
 # is asked only for the open pull request count. The stall check it runs saves
@@ -39,7 +38,8 @@
 # status line discharges it: a line inside it, or a heading straight above it,
 # whose first word is DISCHARGED, RESOLVED and the like. Words elsewhere in a
 # line never discharge. With no open stanza, a zero-open statement in the first
-# 12 lines makes a file clear, else it is unclassified and named. Open stanzas
+# 12 lines makes a file clear, else it is unclassified and named (only
+# counted for a disabled or map-only member). Open stanzas
 # under a zero-open statement are a conflict, reported once per file. Text
 # taken from files is truncated and stripped of control characters.
 #
@@ -154,7 +154,7 @@ park_state() {
 # block_awk DISCHARGE_WORDS FILE: US-separated records. S: an open stanza (its
 # BLOCKED line and NEEDS line), at most two, only for a file read as open. C:
 # the class (empty, clear, unclassified, open, conflict), the line count, the
-# number of open stanzas and the zero-open statement of the head, if any.
+# number of open stanzas, and the zero-open statement of the head, if any.
 block_awk() {
     awk -v dis="$1" -v us="$US" '
 function zero(l) {
@@ -239,7 +239,7 @@ else
     done <<<"$list_all"
 fi
 
-# Membership from the launcher's dry run: only the launcher knows a fleet's
+# Membership from the launcher's dry run: only the launcher expands a fleet's
 # directory scan. The member section runs from the "members of fleet" line to
 # the first blank line; the rest of the output (host check, launch commands) is
 # ignored. The second argument makes the launcher print and start nothing.

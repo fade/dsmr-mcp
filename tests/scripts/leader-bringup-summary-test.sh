@@ -4,13 +4,13 @@
 # `make test-leader-bringup-summary`.
 #
 # Real: git in scratch repositories, scripts/fleet-member.sh,
-# skills/leader/gsd-drift.sh and skills/leader/worktree-sister-status.sh.
+# skills/leader/gsd-drift.sh, and skills/leader/worktree-sister-status.sh.
 # Stubs replaying recorded output: the bus watcher (--check-live and
 # --host-status answers recorded from the real binary) and the stall check.
 # gh is a stub that logs its argv. Nothing reaches kitty, a bus, a session, or
 # the operator's configuration. Fixture provenance is in
-# tests/scripts/fixtures/leader-bringup-summary/SOURCE and the two
-# fixtures/bus-watch-* and host-status directories.
+# tests/scripts/fixtures/leader-bringup-summary/SOURCE and the SOURCE files in
+# fixtures/bus-watch-park and fixtures/host-status.
 #
 # Usage: tests/scripts/leader-bringup-summary-test.sh
 
@@ -127,8 +127,8 @@ exec bash "$REPO_ROOT/scripts/fleet-member.sh" "\$@"
 EOF
 chmod +x "$STUBS"/*
 
-# Answers recorded from the real binary (see fixtures/bus-watch-check-live-*
-# and fixtures/host-status SOURCE files).
+# Answers recorded from the real binary (fixtures/host-status/SOURCE; the
+# bus-watch-check-live-* files have no SOURCE).
 cp "$FIXROOT/bus-watch-check-live-live.out" "$LOGS/answers/default"
 cp "$FIXROOT/host-status/not-installed.out" "$LOGS/host-status"
 
@@ -369,7 +369,7 @@ try "the roster holds the config member and the nine scanned members once each" 
 for n in clim-clog "${SCAN_NAMES[@]}"; do
     try "member $n arrives through the launcher's member section" "$OUT" cnt_is "$OUT" "^(! |  )$n +" 1
 done
-try "the trailing host-check, launch and wait lines are no members" "$OUT" test "$(grep -cE 'missing-on-disk|\(wait|kitten|tab\(s\)' <<<"$OUT")" -eq 0
+try "the trailing host-check, launch, and wait lines are not members" "$OUT" test "$(grep -cE 'missing-on-disk|\(wait|kitten|tab\(s\)' <<<"$OUT")" -eq 0
 p_stops_at_blank() { cnt_is "$OUT" '^! missing-on-disk' 0 && has "$OUT" "roster 10 members ("; }
 try "the parser stops at the first blank line" "$OUT" p_stops_at_blank
 try "the launcher was asked for the dry run of the named leader" "$(cat "$LOGS/sisters.argv")" has "$(cat "$LOGS/sisters.argv")" "valis show skip=1"
@@ -587,7 +587,7 @@ note "Watch answers: recorded lines, and one-field edits of them"
 live_line=$(cat "$FIXROOT/bus-watch-check-live-live.out")
 dead_line=$(cat "$FIXROOT/bus-watch-check-live-dead.out")
 set_answer() { printf '%s\n' "$2" >"$LOGS/answers/$1"; }
-# watch_case LABEL ANSWER FLAG REGEX: bravo answers ANSWER; her row is flagged
+# watch_case LABEL ANSWER FLAG REGEX: bravo answers ANSWER; its row is flagged
 # (FLAG 1) or not (FLAG 0) and matches REGEX.
 watch_case() {
     clean_state
@@ -652,7 +652,7 @@ try "exit 2 prints one stall unavailable line" "$OUT" has "$OUT" "stall unavaila
 # ------------------------------------------------------------------- host
 note "Host service: the recorded answer, and one-field edits of it"
 HOSTLIVE=$FIXROOT/host-status/live.out
-# The owner=client, memory pressure and stale service variants are single sed
+# The owner=client, memory pressure, and stale service variants are single sed
 # edits of live.out; no capture of those states exists (see
 # fixtures/host-status/SOURCE).
 host_case() { # LABEL SED-EXPR EXPECT
@@ -797,7 +797,7 @@ printf 'name: sis\nworktree: %s/nowhere\nbranch: feat/\033[31mx\n' "$WORK" >"$WS
 run_summary
 try "escape bytes in a worktree sister's branch never reach the output" "$(printf '%s' "$OUT" | od -c | head -3)" \
     test "$(printf '%s' "$OUT" | tr -d '\000-\010\013-\037\177' | wc -c)" -eq "$(printf '%s' "$OUT" | wc -c)"
-try "the worktree line still names her" "$OUT" cnt_is "$OUT" '^! wt alpha/sis NO-WORKTREE ' 1
+try "the worktree line still names the sister" "$OUT" cnt_is "$OUT" '^! wt alpha/sis NO-WORKTREE ' 1
 
 clean_state
 mkrepo "dir with space/spacey" full
@@ -937,7 +937,7 @@ if patch_copy discharge-off '^DISCHARGE_WORDS=' "DISCHARGE_WORDS='zzzneverzzz'";
     if p_resolved_only; then bad "discharge control: the copy fails the resolved-only assertion" "the copy still read the history as resolved"; else ok "discharge control: the copy fails the resolved-only assertion"; fi
 fi
 
-# A copy whose status test is widened back to a discharge word anywhere in a
+# A copy whose status test is widened to a discharge word anywhere in a
 # stanza line reads the pre-cleared NEEDS as discharged, so the open
 # assertions that hold for the real script go red.
 # shellcheck disable=SC2016 # awk program text, not shell expansions

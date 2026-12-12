@@ -25,7 +25,7 @@
 #   unrestated-rule L<n>     rule head neither kept nor in reference/restated.tsv
 #   restatement-missing L<n> mapped replacement is not a line of SKILL.md
 #   bad-map-entry            malformed, duplicate, non-rule or redundant entry
-#   retirement-missing L<n>  mapped replacement is not a line of SKILL.md
+#   retirement-missing L<n>  retired.tsv replacement is not a line of SKILL.md
 # A rule head is an old line outside fences that, after an optional list
 # marker and an optional leading "**", opens with U+26D4, U+2B50 or U+26A0.
 # restated.tsv holds "<old line number> TAB <restating SKILL.md line>"; "#"
