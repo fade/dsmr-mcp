@@ -12,6 +12,7 @@ import { expect, mock, test, type Engine } from 'claude-code/testing'
 import type { AgentSpawnInput, McpToolResult, On } from 'claude-code'
 import { statusText } from '../hooks/register'
 import { ABSOLUTE } from './fixtures/recall/briefs'
+import { DEFINITION, DEFINITION_WITHOUT, STANDARDS } from './fixtures/recall/records'
 import ledger from './fixtures/recall/search-ledger'
 import settlement from './fixtures/recall/search-settlement'
 
@@ -27,6 +28,8 @@ const SPECIALIZED = JSON.stringify({ planning: { agents: { executor: 'lisp-devel
 const LISP_DEFINITION = `${CONFIG}/agents/lisp-developer.md`
 const PAGES = `${CONFIG}/projects/-home-op-ws-alpha/memory`
 const BUDGET_MS = 4000
+/** The heading line of the standards section. */
+const STANDARDS_LINE = '## Work-product standards'
 
 type Capture = { query: string; response: { result: { content: unknown; structuredContent?: unknown } } }
 const CAPTURES: Capture[] = [ledger, settlement]
@@ -299,4 +302,99 @@ test('status-recall-command: /subagent-routing recall <file> prints the block; b
   const loadedAt = /loaded \S+;/
   expect(String(bare.text).replace(loadedAt, 'loaded T;')).toBe(statusText(LOG, eng.log()).replace(loadedAt, 'loaded T;'))
   expect(String(bare.text).startsWith('subagent-routing 0.7.0 loaded ')).toBe(true)
+})
+
+// The standards copy: a GSD executor or planner whose own definition lacks
+// the work-product standards section gets it, read from the lisp-developer
+// definition, after any recall block.
+
+const PLANNER_DEFINITION = `${CONFIG}/agents/gsd-planner.md`
+const EXECUTOR_DEFINITION = `${CONFIG}/agents/gsd-executor.md`
+const withStandards = { [LISP_DEFINITION]: DEFINITION, [PLANNER_DEFINITION]: DEFINITION_WITHOUT, [EXECUTOR_DEFINITION]: DEFINITION_WITHOUT }
+const standardsOf = (eng: Eng, id: string): unknown => recallOf(eng, id).standards
+
+test('standards-for-gsd-planner: a planner whose definition lacks the section gets it after the recall block', async ($, on) => {
+  const eng = engine(on, { recall: true, files: withStandards })
+  await $.agent.spawn(spawn('toolu_planner', 'gsd-planner'))
+  const prompt = eng.beneath[0]?.prompt ?? ''
+  expect(prompt.startsWith(`${ABSOLUTE}${OPENING}`)).toBe(true)
+  expect(prompt.endsWith(`\n</recall>\n\n${STANDARDS}`)).toBe(true)
+  expect(standardsOf(eng, 'toolu_planner')).toBe('injected')
+})
+
+test('standards-for-gsd-executor: an executor that stays gsd-executor gets the section', async ($, on) => {
+  // No project config: the spawn cannot be placed and runs as gsd-executor.
+  const eng = engine(on, { recall: true, files: withStandards })
+  await $.agent.spawn(spawn('toolu_executor', 'gsd-executor', ABSOLUTE, 'opus'))
+  expect(eng.beneath[0]?.subagentType).toBe('gsd-executor')
+  expect(eng.beneath[0]?.prompt.endsWith(`\n\n${STANDARDS}`)).toBe(true)
+  expect(standardsOf(eng, 'toolu_executor')).toBe('injected')
+})
+
+test('standards-present-no-copy: a definition that carries the section gets no copy', async ($, on) => {
+  const eng = engine(on, {
+    recall: true,
+    files: { ...withStandards, [PROJECT_CONFIG]: SPECIALIZED, [PLAN]: '---\nwave: 1\n---\n' },
+  })
+  await offerAll($ as never)
+  await $.agent.spawn(spawn('toolu_lisp', 'lisp-developer'))
+  expect(eng.beneath[0]?.prompt).not.toContain(STANDARDS_LINE)
+  expect(standardsOf(eng, 'toolu_lisp')).toBe('present')
+  const planPrompt = `<files_to_read>\n- ${PLAN} (Plan)\n</files_to_read>\nFix the rounding in ${ALPHA}/src/ledger.lisp.`
+  await $.agent.spawn(spawn('toolu_retyped', 'gsd-executor', planPrompt, 'opus'))
+  expect(eng.beneath[1]?.subagentType).toBe('lisp-developer')
+  expect(eng.beneath[1]?.prompt).not.toContain(STANDARDS_LINE)
+  expect(standardsOf(eng, 'toolu_retyped')).toBe('present')
+})
+
+test('standards-absent-source: with no section in lisp-developer nothing is copied and the spawn proceeds', async ($, on) => {
+  const eng = engine(on, { recall: true, files: { [LISP_DEFINITION]: DEFINITION_WITHOUT, [PLANNER_DEFINITION]: DEFINITION_WITHOUT } })
+  const result = await $.agent.spawn(spawn('toolu_absent', 'gsd-planner'))
+  expect(result.deny).toBe(undefined)
+  expect(eng.beneath[0]?.prompt.endsWith('\n</recall>')).toBe(true)
+  expect(standardsOf(eng, 'toolu_absent')).toBe('absent')
+})
+
+test('standards-survive-recall-failure: a hung or failed search still carries the section', async ($, on) => {
+  const clock = mock.clock(on)
+  const eng = engine(on, { recall: true, mcp: 'never', files: withStandards })
+  const spawned = $.agent.spawn(spawn('toolu_hung', 'gsd-planner'))
+  await clock.advance(BUDGET_MS)
+  await spawned
+  expect(eng.beneath[0]?.prompt).toBe(`${ABSOLUTE}\n\n${STANDARDS}`)
+  expect(recallOf(eng, 'toolu_hung').outcome).toBe('timeout')
+  expect(standardsOf(eng, 'toolu_hung')).toBe('injected')
+  eng.setMcp('reject')
+  await $.agent.spawn(spawn('toolu_rejected', 'gsd-planner'))
+  expect(eng.beneath[1]?.prompt).toBe(`${ABSOLUTE}\n\n${STANDARDS}`)
+  expect(recallOf(eng, 'toolu_rejected').outcome).toBe('error')
+  expect(standardsOf(eng, 'toolu_rejected')).toBe('injected')
+})
+
+test('standards-gate-off: without DSMR_RECALL a planner prompt is byte-identical', async ($, on) => {
+  const eng = engine(on, { files: withStandards })
+  await $.agent.spawn(spawn('toolu_gated', 'gsd-planner'))
+  expect(eng.beneath[0]?.prompt).toBe(ABSOLUTE)
+  expect(standardsOf(eng, 'toolu_gated')).toBe('off')
+  // Control: the same spawn with the gate on gets the section.
+  eng.setRecall(true)
+  await $.agent.spawn(spawn('toolu_ungated', 'gsd-planner'))
+  expect(eng.beneath[1]?.prompt.endsWith(`\n\n${STANDARDS}`)).toBe(true)
+})
+
+test('definitions-untouched: the mod writes only its log, never an agent definition', async ($, on) => {
+  const eng = engine(on, { recall: true, files: withStandards })
+  for (const [id, type] of [
+    ['toolu_w1', 'gsd-planner'],
+    ['toolu_w2', 'gsd-executor'],
+    ['toolu_w3', 'lisp-developer'],
+  ] as const) {
+    await $.agent.spawn(spawn(id, type))
+  }
+  // The copy happened in these spawns, so the writes cover the cases that read definitions.
+  expect(standardsOf(eng, 'toolu_w1')).toBe('injected')
+  expect(standardsOf(eng, 'toolu_w3')).toBe('present')
+  expect(eng.writes.length).toBeGreaterThan(0)
+  expect(eng.writes.filter(p => !p.startsWith(`${CONFIG}/logs/subagent-routing/`))).toEqual([])
+  expect(eng.writes.some(p => p.includes('/agents/'))).toBe(false)
 })
