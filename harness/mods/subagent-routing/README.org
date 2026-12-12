@@ -1,5 +1,5 @@
 #+TITLE: subagent-routing
-#+SUBTITLE: A Claude Code mod that sets a subagent's agent type, model, and effort by role
+#+SUBTITLE: A Claude Code mod that sets a subagent's agent type, model, and effort by role, and recalls the decisions on record for its work
 
 =subagent-routing= sets the agent type and model of GSD executor and
 specialist subagents, according to the role the work needs, and writes one log
@@ -8,7 +8,10 @@ without patches to gsd-core's workflows: shell work goes to =shell-developer=,
 Lisp work goes to the project's own executor, and each specialist runs on the
 model its agent definition names.
 The mod also sets the effort of one agent type, =gsd-plan-checker=, on the
-Agent call that spawns it (see Effort).
+Agent call that spawns it (see Effort). In a session that opts in, it appends
+to a subagent's brief the design decisions on record for the area the brief
+names, and gives a GSD executor or planner the work-product standards its own
+definition lacks (see Recall).
 
 In a project whose GSD configuration sets =planning.agents.specialized= to true,
 the mod refuses a =gsd-executor= spawn it cannot place. I made it refuse there
@@ -144,6 +147,104 @@ cannot move a call to the background while a mod's hook matches it, so a
 running =gsd-plan-checker= call cannot be sent to the background. Every other
 Agent call can.
 
+* Recall
+
+Recall is off unless =DSMR_RECALL= is =1= in the session's environment. The
+mod never sets it: whatever starts the session does, so each fleet opts in on
+its own. With it on, a spawn the mod passes on as one of these agent types
+gets a recall block appended to its brief: =lisp-developer=,
+=shell-developer=, =gsd-executor=, =gsd-planner=, =gsd-phase-researcher=,
+=gsd-debugger=, =gsd-code-fixer=, =gsd-verifier=, =gsd-plan-checker=, and
+=general-purpose=. The type is the one the spawn runs as, after the routing
+rules. I made recall run after the routing decision, on the brief as
+requested, so it cannot change where a spawn goes.
+
+The block names the repository and lists at most three entries, memory pages
+first: up to two pages and one record heading, with either kind filling the
+places the other leaves empty. A page shows its name, its status, its
+description, and its path. A heading shows its text and =path:line=. The
+block never holds a page's body, and it says that the code and git outrank a
+page. It holds at most 2,000 bytes: descriptions are cut to fit, a path never
+is. No entry names a =-PLAN.md= file, so the block cannot change how a later
+spawn is routed.
+
+#+begin_example
+<recall repository="/home/op/ws/alpha">
+Design decisions on record for the area this task touches, from that repository's memory
+and records. Open one only when it bears on your task; the code and git win over a page.
+- posting-order [active]: Postings apply in ledger order ... (/home/op/.claude/projects/-home-op-ws-alpha/memory/posting-order.md)
+- Ledger (/home/op/ws/alpha/docs/ARCHITECTURE.org:12)
+</recall>
+#+end_example
+
+The locus is where the brief points:
+
+- the repository :: the repository of the first absolute path in the brief
+  that lies in one, skipping paths under the Claude Code config directory and
+  =~/.cache=; else the repository of the spawn's working directory; else that
+  of the session root. A linked worktree maps to its main repository, so a
+  worktree reads the same memory as its checkout.
+- the terms :: at most four, in this order: the comma-separated items of the
+  brief's first =Locus:= line, then the base names of the source files it
+  names, then the last part of each Lisp system or package designator such as
+  =alpha/src/ledger=. Stopwords, the repository's own name, terms under three
+  characters, and paths in a planning directory are dropped.
+
+A brief that wants a particular area recalled can say so on a =Locus:= line.
+
+Recall searches two sources. The first is the repository's memory store,
+through dsmr-mcp's =memory-search=: one search per term, retired pages
+hidden, five pages each. A page scores the sum over the terms of one over its
+rank, so a page more terms found ranks higher. Recall keeps only pages from the
+repository's own store. A dsmr-mcp whose =memory-search= predates the =store=
+argument searches every store, so against one recall finds fewer pages, never
+another repository's. The second is the headings of
+the repository's records that name a term as a whole word: each of
+=docs/ARCHITECTURE.org=, =docs/architecture.org=, =ARCHITECTURE.org=,
+=ARCHITECTURE.md=, =docs/CONSTELLATION.org=, and =ARCHITECTURE.md=,
+=DECISIONS.md= and any =*decision-record*.md= file in the planning directory
+that exists.
+
+Recall has 4,000 ms. A search that fails, hangs, or cannot reach dsmr-mcp
+leaves the brief as it was, and a spawn the mod refuses does no recall work.
+Recall never blocks a spawn and never changes its type or model.
+
+GSD rewrites its own agent definitions on every update, so a standards
+section added there would not last. Behind the same gate, a =gsd-executor= or
+=gsd-planner= spawn whose definition lacks a =## Work-product standards=
+section gets that section, read from =<config>/agents/lisp-developer.md=, after
+any recall block. The definition read is the one Claude Code resolves, as for
+Effort. A definition that already carries the section gets no copy. The copy
+is a local read outside the recall budget, so a failed or slow search does
+not lose it. The mod reads agent definitions and never writes one.
+
+Every spawn line records what recall did in its =recall= field (see The spawn
+log). Its =outcome= is one of these:
+
+| Outcome          | Meaning                                                      |
+|------------------+--------------------------------------------------------------|
+| =injected=       | a block was appended                                         |
+| =no-locus=       | the brief names no term, so nothing was searched             |
+| =no-hits=        | the search and the records found nothing to append           |
+| =error=          | the search failed, or the mod failed before recall finished  |
+| =timeout=        | recall ran past its budget                                   |
+| =off=            | =DSMR_RECALL= is not =1= in the session                      |
+| =skipped-type=   | the spawn runs as an agent type recall does not serve        |
+| =not-a-subagent= | a fork, resume, workflow agent, or teammate                  |
+| =not-run=        | the mod refused the spawn, so no agent starts                |
+
+Only =injected= appends anything. Its =standards= is one of =injected=,
+=present= (the definition carries the section), =absent= (the
+=lisp-developer= definition has none to copy), =not-applicable= (another
+agent type, or no agent starts), =off=, or =error=.
+
+To see what a brief would get, run =/subagent-routing recall <file>= with the
+absolute path of a text file that holds the brief. It prints the outcome, the
+repository, the store, the terms, and the time taken, then the block. It
+runs against the session root whether or not =DSMR_RECALL= is set, changes no
+spawn, and writes a =recall-command= line carrying the file to the log, which
+the spawn counts leave out.
+
 * The spawn log
 
 The mod writes each session's log to
@@ -172,6 +273,9 @@ fields:
   set none. When it set one, =reason= ends with =the Agent call was set to
   effort <level>=, and =action= can still read =unchanged=, since the type and
   model pass on as requested
+- =recall= :: what recall did: its =outcome=, the =repository= and memory
+  =store= searched or null, the =terms=, the =pages= and =records= appended,
+  =ms= taken, and what the =standards= copy did (see Recall)
 - =version= :: the mod's version
 - =error= :: the error's =name= and =message=, on an =error= line, or on a
   =refused= line when the mod failed after refusing
@@ -197,7 +301,7 @@ loaded, the path of the session's log, and this session's spawns counted by
 action.
 
 #+begin_example
-subagent-routing 0.6.0 loaded <time>; log <path>; this session: <n> spawns, <n> rewrote, <n> cleared-model, <n> unchanged, <n> cannot-decide, <n> fallback, <n> refused, <n> error
+subagent-routing 0.7.0 loaded <time>; log <path>; this session: <n> spawns, <n> rewrote, <n> cleared-model, <n> unchanged, <n> cannot-decide, <n> fallback, <n> refused, <n> error
 #+end_example
 
 A reply of =Unknown command: /subagent-routing= means the mod is not loaded in
