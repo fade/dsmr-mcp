@@ -23,11 +23,24 @@
 // The Agent tool hook raises one agent type's effort on its Agent call to a
 // floor before the spawn (callEffort), and matches no other Agent call; the
 // spawn's log line records the effort it set.
+//
+// With DSMR_RECALL=1 in the session's environment, a spawn the mod passes on
+// as an agent type recall serves gets, appended to its prompt, the design
+// decisions on record for the area its brief names (recall.ts). Recall runs
+// after the routing decision, on the prompt as requested, so it cannot change
+// the decision; it is given RECALL_BUDGET_MS, and a search that fails, hangs
+// or cannot reach dsmr-mcp leaves the prompt as it was. Every spawn line
+// records what recall did. `/subagent-routing recall <file>` prints the block
+// for the brief in a file.
 
 import type { AgentSpawnInput, AgentSpawnResult, EngineInterface, HookFailure, Register } from 'claude-code'
+import { RECALL_BUDGET_MS, RECALL_TYPES, recall, type RecallIo, type RecallOutcome, type RecallResult } from './recall'
 import { callEffort, decide, definitionEffort, ioDirs, permissionRuleAgainst, type Action, type Decision, type Effort, type RouteIo } from './route'
 
-const VERSION = '0.6.0'
+const VERSION = '0.7.0'
+/** The MCP server and verb recall searches memory with. */
+const MEMORY_SERVER = 'dsmr-mcp'
+const MEMORY_TOOL = 'memory-search'
 const LOG_DIR = 'logs/subagent-routing'
 const SAFE_NAME = /^[A-Za-z0-9_-]+$/
 const ERROR_TEXT_LIMIT = 200
@@ -85,8 +98,98 @@ export type SpawnLogLine = {
   reason: string
   /** Effort the mod set on the spawn's Agent call; null when it set none. */
   effort: Effort | null
+  /** What recall did for the spawn. */
+  recall: RecallLog
   version: string
   error?: { name: string; message: string }
+}
+
+/** What recall did for one spawn, as its log line records it. */
+export type RecallLog = {
+  outcome: RecallOutcome
+  repository: string | null
+  store: string | null
+  terms: string[]
+  /** Paths of the memory pages appended. */
+  pages: string[]
+  /** `path:line` of each record heading appended. */
+  records: string[]
+  ms: number
+}
+
+/** A recall result that appends nothing, for an outcome decided before any search. */
+function noRecall(outcome: RecallOutcome, ms = 0): RecallResult {
+  return { outcome, repository: null, store: null, terms: [], pages: [], records: [], ms, block: null }
+}
+
+function recallLogOf(r: RecallResult): RecallLog {
+  return {
+    outcome: r.outcome,
+    repository: r.repository,
+    store: r.store,
+    terms: r.terms,
+    pages: r.pages,
+    records: r.records,
+    ms: r.ms,
+  }
+}
+
+// What recall did for each in-flight spawn, for the failure handler.
+const recalls = new Map<string, RecallLog>()
+
+/** The log's recall entry for spawn `toolUseId`: what recall did, or `error` when it had not finished. */
+function recallSoFar(toolUseId: string): RecallLog {
+  return recalls.get(toolUseId) ?? recallLogOf(noRecall('error'))
+}
+
+/** Recall's file access and search through the engine. */
+function recallIo($: EngineInterface, configDir: string, homeDir: string): RecallIo {
+  return {
+    configDir,
+    homeDir,
+    read: path =>
+      $.fs.read(path).then(
+        t => (typeof t === 'string' ? t : null),
+        () => null,
+      ),
+    exists: path => $.fs.exists(path).catch(() => false),
+    list: path =>
+      $.fs.list(path).then(
+        entries => entries.map(entry => entry.name),
+        () => null,
+      ),
+    mcpCall: args => $.mcp.call(MEMORY_SERVER, MEMORY_TOOL, args),
+    now: async () => Date.now(),
+  }
+}
+
+/**
+ * Recall for `prompt`, or `timeout` once RECALL_BUDGET_MS pass first. The
+ * timer stops either way, and a search still running is left to settle
+ * unread. Never rejects.
+ */
+async function recallWithin(
+  $: EngineInterface,
+  prompt: string,
+  spawnCwd: string | undefined,
+  sessionRoot: string | undefined,
+  io: RecallIo,
+): Promise<RecallResult> {
+  const started = Date.now()
+  const work = recall(prompt, spawnCwd, sessionRoot, io).catch(
+    (err): RecallResult => ({ ...noRecall('error', Date.now() - started), reason: messageOf(err) }),
+  )
+  const stop = new AbortController()
+  const timer = $.clock.sleep(RECALL_BUDGET_MS, { signal: stop.signal }).then(
+    () => noRecall('timeout', Date.now() - started),
+    // Aborted once the work settled first; a timer that cannot start never wins.
+    () => new Promise<RecallResult>(() => undefined),
+  )
+  try {
+    return await Promise.race([work, timer])
+  } finally {
+    stop.abort()
+  }
 }
 
 // $.fs has no append: every log write is a read and a whole-file write,
@@ -379,6 +482,7 @@ async function recordFailedRefusal(
           effortOf(e.tool_use_id),
         ),
         effort: effortOf(e.tool_use_id),
+        recall: recallSoFar(e.tool_use_id),
         version: VERSION,
         error: { name, message },
       },
@@ -387,6 +491,27 @@ async function recordFailedRefusal(
   } catch {
     // The refusal stands whether or not the line was written.
   }
+}
+
+/**
+ * What `/subagent-routing recall <file>` prints: recall run on the brief in
+ * `file` against the session root, as a spawn of an agent type recall serves
+ * would get it, whether or not DSMR_RECALL is set. It changes no spawn.
+ */
+async function recallCommand($: EngineInterface, file: string, io: RecallIo): Promise<string> {
+  if (!file.startsWith('/')) return 'subagent-routing recall: name the absolute path of a text file that holds a brief'
+  const brief = await $.fs.read(file).then(
+    t => (typeof t === 'string' ? t : null),
+    () => null,
+  )
+  if (brief === null) return `subagent-routing recall: cannot read ${file} as text`
+  const sessionRoot = await $.session.root().catch(() => undefined)
+  const r = await recallWithin($, brief, undefined, sessionRoot, io)
+  const head =
+    `subagent-routing recall ${file}: ${r.outcome}; repository ${r.repository ?? 'none'}; ` +
+    `store ${r.store ?? 'none'}; terms ${r.terms.length === 0 ? 'none' : r.terms.join(', ')}; ${r.ms} ms` +
+    (r.reason === undefined ? '' : `; ${r.reason}`)
+  return r.block === null ? head : `${head}\n${r.block}`
 }
 
 export const register: Register = on => {
@@ -412,11 +537,19 @@ export const register: Register = on => {
     return result
   })
 
-  on('command.run', { command: 'subagent-routing' }, async $ => {
+  on('command.run', { command: 'subagent-routing' }, async ($, e) => {
     const { config, home } = await configDirOf($, [])
-    const { configDir } = ioDirs(config, home, await $.session.cwd())
+    const { configDir, homeDir } = ioDirs(config, home, await $.session.cwd())
     const session = await $.session.id()
     const path = logPath(configDir, session)
+    const sub = /^\s*recall(?:\s+(.*?))?\s*$/.exec(e.args ?? '')
+    if (sub !== null) {
+      const file = sub[1] ?? ''
+      if (SAFE_NAME.test(session)) {
+        await appendLine($, path, { ts: new Date().toISOString(), session, event: 'recall-command', file, version: VERSION })
+      }
+      return { text: await recallCommand($, file, recallIo($, configDir, homeDir)) }
+    }
     const text = SAFE_NAME.test(session)
       ? await $.fs.read(path).then(
           t => (typeof t === 'string' ? t : ''),
@@ -504,6 +637,27 @@ export const register: Register = on => {
     // The mod's own refusal is answered without next: a deny this hook
     // returns after next has answered fails the hook.
     const refusedHere = decision.action === 'refused'
+    // The fleet's opt-in: recall is off unless DSMR_RECALL is 1. A refused
+    // spawn starts no agent, so it gets no recall work.
+    const recallOn = await $.env.get('DSMR_RECALL').then(
+      v => v === '1',
+      () => false,
+    )
+    let recalled: RecallResult
+    if (!recallOn) recalled = noRecall('off')
+    else if (refusedHere) recalled = noRecall('not-run')
+    else if (decision.kind !== 'subagent') recalled = noRecall('not-a-subagent')
+    else if (!RECALL_TYPES.has(decision.subagentType)) recalled = noRecall('skipped-type')
+    else {
+      const sessionRoot = await $.session.root().catch(() => undefined)
+      recalled = await recallWithin($, e.prompt, e.cwd, sessionRoot, recallIo($, dirs.configDir, dirs.homeDir))
+    }
+    recalls.set(e.tool_use_id, recallLogOf(recalled))
+    // The block is appended to whichever spawn goes down, the as-requested retry included.
+    const block = recalled.block
+    const withRecall = (s: AgentSpawnInput): AgentSpawnInput =>
+      block === null ? s : { ...s, prompt: `${e.prompt}\n\n${block}` }
+
     let result: AgentSpawnResult
     let refused: string | undefined
     if (refusedHere) {
@@ -511,13 +665,13 @@ export const register: Register = on => {
       refusals.set(e.tool_use_id, { deny: result.deny, decision, logged: false })
     } else {
       const changes = decision.action === 'rewrote' || decision.action === 'cleared-model'
-      const down = changes ? { ...e, subagentType: decision.subagentType, model: decision.model } : e
+      const down = withRecall(changes ? { ...e, subagentType: decision.subagentType, model: decision.model } : e)
       passedDown.set(e.tool_use_id, { type: down.subagentType, model: down.model ?? null })
       result = await next(down)
       if (changes && result.deny !== undefined) {
         refused = result.deny
         passedDown.set(e.tool_use_id, { type: e.subagentType, model: e.model ?? null })
-        result = await next(e)
+        result = await next(withRecall(e))
       }
     }
     const set: Agent =
@@ -557,6 +711,7 @@ export const register: Register = on => {
         effort,
       ),
       effort,
+      recall: recallLogOf(recalled),
       version: VERSION,
       ...(failure === undefined ? {} : { error: failure }),
     }
@@ -564,6 +719,7 @@ export const register: Register = on => {
     const refusal = refusals.get(e.tool_use_id)
     if (refusal !== undefined) refusal.logged = true
     passedDown.delete(e.tool_use_id)
+    recalls.delete(e.tool_use_id)
 
     if (capture !== undefined && capture !== '' && SAFE_NAME.test(e.tool_use_id)) {
       const engine = await $.session.version().then(v => v.version, () => null)
@@ -592,6 +748,7 @@ export const register: Register = on => {
     if (refusal !== undefined && !next.called) {
       refusals.delete(e.tool_use_id)
       if (!refusal.logged) await recordFailedRefusal($, e, refusal.decision, next.error)
+      recalls.delete(e.tool_use_id)
       return { deny: refusal.deny }
     }
     // next(e) replays the spawn the hook already passed on, or runs it as
@@ -619,12 +776,14 @@ export const register: Register = on => {
         action: 'error',
         reason: withEffort(`the routing hook failed (${name}${message === '' ? '' : `: ${message}`})`, effortOf(e.tool_use_id)),
         effort: effortOf(e.tool_use_id),
+        recall: recallSoFar(e.tool_use_id),
         version: VERSION,
         error: { name, message },
       })
     } catch {
       // The spawn's result stands whether or not the line was written.
     }
+    recalls.delete(e.tool_use_id)
     return result
   })
 }

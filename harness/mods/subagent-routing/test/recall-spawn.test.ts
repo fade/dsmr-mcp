@@ -8,7 +8,7 @@
 // test/fixtures/recall/search-*.ts (see that folder's SOURCE). The project
 // config, plan and agent definitions are planted.
 
-import { expect, test, type Engine } from 'claude-code/testing'
+import { expect, mock, test, type Engine } from 'claude-code/testing'
 import type { AgentSpawnInput, McpToolResult, On } from 'claude-code'
 import { statusText } from '../hooks/register'
 import { ABSOLUTE } from './fixtures/recall/briefs'
@@ -41,6 +41,7 @@ type Eng = {
   lines: () => Record<string, unknown>[]
   log: () => string
   setRecall: (on: boolean) => void
+  setMcp: (mode: Mcp) => void
 }
 
 /**
@@ -59,6 +60,7 @@ function engine(
   } = {},
 ): Eng {
   let recallOn = opts.recall === true
+  let mcpMode: Mcp = opts.mcp ?? 'captures'
   const files: Record<string, string> = { [LISP_DEFINITION]: '---\nname: lisp-developer\n---\n# Lisp\n', ...opts.files }
   const dirs = [`${ALPHA}/.git`, ...(opts.dirs ?? [])]
   const eng: Eng = {
@@ -73,6 +75,9 @@ function engine(
     log: () => log,
     setRecall: v => {
       recallOn = v
+    },
+    setMcp: mode => {
+      mcpMode = mode
     },
   }
   let log = ''
@@ -111,7 +116,7 @@ function engine(
   })
   on('mcp.call', (_$, e) => {
     eng.mcpCalls.push({ server: e.server, tool: e.tool, args: e.args })
-    const mode = opts.mcp ?? 'captures'
+    const mode = mcpMode
     if (mode === 'never') return new Promise(() => undefined)
     if (mode === 'reject') throw new Error('dsmr-mcp is not connected')
     if (mode === 'isError') return { value: { content: [{ type: 'text', text: 'search-error' }], isError: true } }
@@ -179,7 +184,9 @@ test('gate-on-injects: with DSMR_RECALL=1 the prompt carries the block and the l
   expect(r.repository).toBe(ALPHA)
   expect(r.store).toBe('-home-op-ws-alpha')
   expect(r.terms).toEqual(['ledger', 'settlement'])
-  expect(r.pages).toEqual([`${PAGES}/posting-order.md`, `${PAGES}/ledger-rounding.md`])
+  // No record file exists, so the pages fill all three places.
+  expect(r.pages).toEqual([`${PAGES}/posting-order.md`, `${PAGES}/ledger-rounding.md`, `${PAGES}/settlement-batches.md`])
+  expect(r.records).toEqual([])
   expect(typeof r.ms).toBe('number')
 })
 
@@ -192,18 +199,25 @@ test('gate-off-unchanged: without DSMR_RECALL the prompt is byte-identical and n
 })
 
 test('timeout-passes-unchanged: a search that never answers costs the budget, not the spawn', async ($, on) => {
+  const clock = mock.clock(on)
   const eng = engine(on, { recall: true, mcp: 'never' })
-  const started = Date.now()
-  await $.agent.spawn(spawn('toolu_slow', 'lisp-developer'))
-  const elapsed = Date.now() - started
-  expect(elapsed).toBeLessThan(BUDGET_MS + 500)
+  const spawned = $.agent.spawn(spawn('toolu_slow', 'lisp-developer'))
+  // Just short of the budget the spawn still waits on recall.
+  await clock.advance(BUDGET_MS - 1)
+  expect(eng.beneath.length).toBe(0)
+  // At the budget it goes on, well inside the budget plus 500 ms.
+  await clock.advance(1)
+  await spawned
+  expect(clock.now()).toBeLessThan(BUDGET_MS + 500)
+  expect(eng.beneath.length).toBe(1)
   expect(eng.beneath[0]?.prompt).toBe(ABSOLUTE)
   expect(recallOf(eng, 'toolu_slow').outcome).toBe('timeout')
 })
 
 test('failure-passes-unchanged: a rejected or failed search leaves the prompt and the routing as they were', async ($, on) => {
+  const eng = engine(on, { recall: true })
   for (const mcp of ['reject', 'isError'] as const) {
-    const eng = engine(on, { recall: true, mcp })
+    eng.setMcp(mcp)
     await $.agent.spawn(spawn(`toolu_${mcp}`, 'lisp-developer', ABSOLUTE, 'opus'))
     expect(eng.beneath.at(-1)?.prompt).toBe(ABSOLUTE)
     expect(eng.beneath.at(-1)?.subagentType).toBe('lisp-developer')
@@ -281,5 +295,8 @@ test('status-recall-command: /subagent-routing recall <file> prints the block; b
   expect(lines[0]?.file).toBe(brief)
   expect('recall' in (lines[0] ?? {})).toBe(false)
   const bare = await $.command.run({ command: 'subagent-routing', args: '' } as CommandArgs)
-  expect(bare.text).toBe(statusText(LOG, eng.log()))
+  // The test's copy of the module loaded at another time: compare all but that.
+  const loadedAt = /loaded \S+;/
+  expect(String(bare.text).replace(loadedAt, 'loaded T;')).toBe(statusText(LOG, eng.log()).replace(loadedAt, 'loaded T;'))
+  expect(String(bare.text).startsWith('subagent-routing 0.7.0 loaded ')).toBe(true)
 })
