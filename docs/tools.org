@@ -155,7 +155,7 @@ the bus log either way.
 {
   "properties": {
     "agent_id": {
-      "description": "Optional stable agent name to publish as (under \nthis project's namespace). Omit to use the session's anonymous default agent.",
+      "description": "Optional stable agent name to publish as: a \nbare name, qualified with this project's namespace. A value containing a \nseparator is refused; to address another participant, use to. Omit to use the \nsession's anonymous default agent.",
       "type": "string"
     },
     "bus": {

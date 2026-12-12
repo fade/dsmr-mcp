@@ -40,17 +40,20 @@
   (:use #:cl #:zebra)
   (:local-nicknames (#:broker #:dsmr-mcp/src/bus/broker)
                     (#:agent #:dsmr-mcp/src/bus/agent)
-                    (#:selector #:dsmr-mcp/src/bus/selector))
+                    (#:selector #:dsmr-mcp/src/bus/selector)
+                    (#:helpers #:dsmr-mcp/src/tools/bus-helpers))
   (:import-from #:dsmr-mcp/src/tools/bus-helpers
                 #:session-agent
-                #:session-bus)
+                #:session-bus
+                #:disconnect-session-bus)
   (:import-from #:dsmr-mcp/src/bus/agent
                 #:agent-bus)
   (:import-from #:dsmr-mcp/src/bus/selector
                 #:invalid-bus-name)
   (:import-from #:dsmr-mcp/src/state
                 #:make-session
-                #:session-project-root)
+                #:session-project-root
+                #:session-bus-agents)
   (:import-from #:dsmr-mcp/tests/support/env-fixture
                 #:with-clean-resolution-env))
 
@@ -180,6 +183,26 @@ NOT the stable env identity."
       (setf (uiop:getenv "DSMR_BUS_AGENT") "main")
       (with-agent (a (session-agent session "worker"))
         (is string= (%stable-id session "worker") (agent:agent-id a))))))
+
+(define-test an-agent-id-holding-a-path-is-refused-and-mints-nothing
+  "An agent_id containing a separator is not a name in this project. It is
+refused before any connect, with or without ephemeral, so no identity joining
+that path to this project's namespace is created."
+  (with-isolated-bus ()
+    (with-rooted-session (session)
+      (unwind-protect
+           (progn
+             (fail (session-agent session "/tmp/elsewhere/sister")
+                 'helpers:agent-name-is-a-path)
+             (fail (session-agent session "/tmp/elsewhere/sister" :ephemeral t)
+                 'helpers:agent-name-is-a-path)
+             (is = 0 (hash-table-count (session-bus-agents session))
+                 "no participant is cached for the session")
+             (false (find-if (lambda (id) (search "/tmp/elsewhere/sister" id))
+                             (agent:known-participant-ids
+                              (broker:make-bus-paths)))
+                    "and the bus holds no record of an id containing the path"))
+        (ignore-errors (disconnect-session-bus session))))))
 
 (define-test env-identity-resolves-when-alone
   "With no flag and no agent_id, a set DSMR_BUS_AGENT yields <namespace>/<value>."

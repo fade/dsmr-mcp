@@ -655,3 +655,27 @@ the bus has a record of, so a message to its full id is accepted."
                                 "agent_id" "sender" "to" id)))
             (true (%field sent "published"))
             (is string= id (%field sent "to"))))))))
+
+(define-test publishing-as-a-path-is-refused-and-points-at-the-to-argument
+  "An agent_id containing a separator is refused as invalid-argument, and the
+refusal points at the to argument, which is how another participant is named.
+Nothing is published and no identity holding the path is created."
+  (with-three-participants (session sender named bystander)
+    (declare (ignore named bystander))
+    (let* ((head (%log-head sender))
+           (refused (%publish session "message" "hello"
+                              "agent_id" "/tmp/elsewhere/sister")))
+      (is string= "invalid-argument" (%error-type refused))
+      (let ((text (%content-text refused)))
+        (true (search "to argument" text)
+              "the refusal names the to argument")
+        (true (search "bus-publish" text)
+              "and the verb it belongs to"))
+      (is = head (%log-head sender)
+          "nothing was appended to the log")
+      (is = 0 (%field (%receive session "agent_id" "named" "timeout_ms" 0)
+                      "count")
+          "and nobody is handed anything")
+      (false (find-if (lambda (id) (search "/tmp/elsewhere/sister" id))
+                      (agent:known-participant-ids (agent:agent-paths sender)))
+             "no identity holding the path exists on the bus"))))

@@ -12,7 +12,8 @@
   (:import-from #:dsmr-mcp/src/tools/helpers
                 #:make-ht #:result #:text-content)
   (:import-from #:dsmr-mcp/src/tools/bus-helpers
-                #:session-agent #:bus-label #:identity-summary #:no-project-root)
+                #:session-agent #:bus-label #:identity-summary #:no-project-root
+                #:agent-name-is-a-path)
   (:import-from #:dsmr-mcp/src/bus/agent
                 #:agent-publish #:agent-id #:agent-name #:agent-namespace
                 #:agent-bus #:agent-stable-p #:direct-addressing-disabled
@@ -57,8 +58,10 @@ DSMR_BUS_DIRECT_ADDRESSING to 1; naming a recipient while it is off publishes \
 nothing and returns an error saying so. Omit to broadcast.")
                  (agent_id
                   :type :string
-                  :description "Optional stable agent name to publish as (under \
-this project's namespace). Omit to use the session's anonymous default agent.")
+                  :description "Optional stable agent name to publish as: a \
+bare name, qualified with this project's namespace. A value containing a \
+separator is refused; to address another participant, use to. Omit to use the \
+session's anonymous default agent.")
                  (ephemeral
                   :type :boolean
                   :description "Set true to force a fresh one-shot ephemeral \
@@ -152,6 +155,8 @@ naming a bus. Omit it to publish on this session's own bus.")))
       ;; downgraded. Falling back to the session's own bus would put the message
       ;; on a bus the caller did not name while the reply said it succeeded.
       (invalid-bus-name (e)
+        (%invalid-argument id (format nil "bus-publish: ~A" e)))
+      (agent-name-is-a-path (e)
         (%invalid-argument id (format nil "bus-publish: ~A" e)))
       (no-project-root ()
         (result id (make-ht "isError" t
