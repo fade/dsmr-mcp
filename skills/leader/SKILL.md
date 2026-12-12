@@ -26,7 +26,8 @@ Why: reference/arming-and-listening.md
 bash ~/.claude/skills/leader/bringup-summary.sh
 ```
 
-It is read-only and arms nothing, so arming above comes first. A line starting `! ` needs attention;
+It writes nothing itself and arms nothing (the stall check it calls saves screens in its own state
+directory), so arming above comes first. A line starting `! ` needs attention;
 exit 1 means at least one exists. Run it again before each report: it carries the footer items (watch,
 stall, host, blocks).
 
@@ -89,8 +90,9 @@ diff <(grep -oE '=[a-z0-9-]+=\s*\|'     docs/CONSTELLATION.org | tr -d '=| ' | s
      <(grep -oE '=[A-Za-z0-9_-]+=\s*\|' docs/CONSTELLATION.org | tr -d '=| ' | sort -u)
 ```
 
-The summary's `roster` section reads the fleet's own config (`fleet-member.sh list`), each repository
-once however many spellings reach it. Each member prints `NAME STATE parked=<sha12> live=<sha12>` and
+The summary's `roster` section takes its members from the launcher's dry run (`members=launcher`), else
+from the fleet's config (`members=fleet-member`, with a `! members:` line: scanned members may be
+missing), each repository once however many spellings reach it. Each member prints `NAME STATE parked=<sha12> live=<sha12>` and
 her `watch=` answer (`bus=`, `readers=`, `watch-parked=`, `deaf=`, `verbs=`). `disabled` names the
 members left out. `map-only` names a map member of this bus the config lacks; `missing-on-disk` a
 config member with no directory. `others` counts agent-bearing repos outside the config and the map,
@@ -165,12 +167,15 @@ Peer leaders coordinate on `leaders`.
 
 ## Step 3 — Every block in the fleet, batched
 
-The summary's `blocks` line reads every member's `BLOCKED.md` and each worktree sister's. Open asks print
-with their `NEEDS:` line on `! ` lines; clear files are counted; an unclassified file is named with its
-path and size: read it yourself and carry any open ask you find. A column-0 `BLOCKED:` stanza with no
-discharge word in it, or in the note just above it, is open.
-
-⚠ `while read`, not `for … in $VAR`; `find` because zsh aborts on an empty glob.
+The summary's `blocks` line reads the `BLOCKED.md` of every member of record (disabled and map-only
+ones too) and each worktree sister's. A stanza is a paragraph whose first line begins `BLOCKED:`, even
+indented, quoted or inside a code fence. It is open unless a status line discharges it: a line inside
+it, or the heading just above it, whose first word is DISCHARGED, RESOLVED, CLEARED, LIFTED, SPENT,
+WITHDRAWN, CLOSED, SETTLED, SUPERSEDED, FIXED, STRUCK or WAS. Open asks print with their `NEEDS:` line
+on `! ` lines, two per file and then a count. `! blocks-conflict` is a file whose head says zero open
+above stanzas with no status line: carry it as a stale record the owner must mark, not as an ask.
+Clear files are counted; an unclassified file is named with its path and size: read it yourself and
+carry any open ask you find.
 
 **Carry every block into your first reply as a standing footer, always: one list, each with its exact literal grant.**
 

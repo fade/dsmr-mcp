@@ -181,6 +181,18 @@ clear_blocks() {
     for m in dsmr-mcp "${MEMBERS[@]}"; do put_blocked "$m" -; done
     rm -rf "$LEADER_DIR/$PLAN/sisters" "$WS/alpha/$PLAN/sisters"
 }
+# fleet_launcher: the recorded dry run of the dsmr-mcp fleet with its member
+# lines replaced by the test fleet's six members (fixtures/.../SOURCE), so a
+# default run reads its members from the launcher and raises no fallback line.
+fleet_launcher() {
+    awk -v ws="$WS" '
+BEGIN { split("dsmr-mcp alpha bravo charlie delta echo", m, " ") }
+/^  [^ ]+ +\/home\/op\/ws\// {
+    if (!printed) { for (i = 1; i <= 6; i++) printf "  %-24s %s/%s\n", m[i], ws, m[i]; printed = 1 }
+    next
+}
+{ print }' "$BS/sisters-show-dsmr-mcp.out" >"$LOGS/sisters-out"
+}
 # clean_state: every park OK, no block, a summary naming the leader's head.
 clean_state() {
     local m
@@ -194,7 +206,8 @@ clean_state() {
     find "$LOGS/answers" -type f ! -name default -delete
     cp "$BS/stall-check.out" "$LOGS/stall-out"
     rm -f "$LOGS/stall-err" "$LOGS/stall-rc" "$LOGS/gh-out" "$LOGS/gh-rc"
-    rm -f "$LOGS/sisters-out" "$LOGS/sisters-rc" "$CFG/valis.conf"
+    rm -f "$LOGS/sisters-rc" "$CFG/valis.conf"
+    fleet_launcher
     export DSMR_SISTERS=$STUBS/sisters.sh
     cp "$FIXROOT/host-status/not-installed.out" "$LOGS/host-status"
     write_map
@@ -254,7 +267,7 @@ MAPF=$WORK/map.org
 write_map() {
     local m
     {
-        printf '| Name | Root | Role | Bus |\n'
+        printf '* Members\n\n| Name | Root | Role | Bus |\n'
         for m in dsmr-mcp "${MEMBERS[@]}"; do printf '| =%s= | %s | sister | dsmr-mcp |\n' "$m" "$WS/$m"; done
         (($# == 0)) || printf '%s\n' "$@"
     } >"$MAPF"
@@ -293,7 +306,7 @@ snap_after=$(snapshot)
 try "an all-clear run exits 0" "rc=$RC out=$OUT" rc_is 0
 try "no line starts with an attention mark" "$OUT" cnt_is "$OUT" '^! ' 0
 try "the summary line names the leader and its bus" "$OUT" has "$OUT" "summary leader=dsmr-mcp bus=dsmr-mcp config=$CFG/dsmr-mcp.conf map=$MAPF"
-try "the repo line carries the head and the branch" "$OUT" has "$OUT" "repo dsmr-mcp head=$(git -C "$LEADER_DIR" rev-parse --short=7 HEAD) branch=main dirty=0 unpushed-main=? (since last fetch) prs=?"
+try "the repo line carries the head and the branch" "$OUT" has "$OUT" "repo dsmr-mcp head=$(git -C "$LEADER_DIR" rev-parse --short=7 HEAD) branch=main dirty=0 unpushed=1 unpushed-main=? (since last fetch) prs=?"
 posn=$(grep -n '^## Current Position' "$LEADER_DIR/$PLAN/STATE.md" | cut -d: -f1)
 nxt=$(grep -n '^## Accumulated Context' "$LEADER_DIR/$PLAN/STATE.md" | cut -d: -f1)
 try "the state line carries the frontmatter and the position offset" "$OUT" has "$OUT" "state phase=7 status=executing milestone=v9.1 position=L$posn+$((nxt - posn)) size=1KB"
@@ -302,7 +315,7 @@ try "the park line carries next:" "$OUT" has "$OUT" "park OK written=2026-01-01T
 try "the context line counts the file" "$OUT" has "$OUT" "context CURRENT-CONTEXT.md 2 lines"
 try "the routing mod reads ok" "$OUT" has "$OUT" "routing-mod ok"
 try "the roster counts six members" "$OUT" has "$OUT" "roster 6 members (0 need attention)"
-try "with no launcher answer the summary line names fleet-member as the source" "$OUT" has "$OUT" " members=fleet-member"
+try "with a launcher answer the summary line names the launcher as the source" "$OUT" has "$OUT" " members=launcher"
 try "a live watcher shows its bus and readers" "$OUT" has "$OUT" "watch=live bus=dsmr-mcp readers=1"
 try "the not-installed host is one plain line" "$OUT" has "$OUT" "host not-installed"
 try "no open block reads as one blocks line" "$OUT" has "$OUT" "blocks 0 open (0 clear)"
@@ -392,7 +405,8 @@ fallback_case() { # LABEL
     run_summary
     try "$1: the header says fleet-member" "$OUT" has "$OUT" " members=fleet-member"
     try "$1: the roster is the config's" "$OUT" has "$OUT" "roster 6 members ("
-    try "$1: no attention line" "$OUT" cnt_is "$OUT" '^! ' 0
+    try "$1: exactly one attention line, saying scanned members may be missing" "$OUT" \
+        test "$(grep -c '^! ' <<<"$OUT")" -eq 1 -a "$(grep -cF '! members: launcher dry run gave no member list; the roster comes from fleet-member.sh and may omit scanned members' <<<"$OUT")" -eq 1
 }
 clean_state
 use_launcher sisters-show-dsmr-mcp.out
@@ -447,7 +461,7 @@ try "its BLOCKED line prints" "$OUT" has "$OUT" "! OPEN alpha: BLOCKED: No bus c
 try "its NEEDS line prints" "$OUT" has "$OUT" "!   NEEDS:   op, on theta, three acts"
 try "an open block makes the exit status 1" "rc=$RC" rc_is 1
 
-for fx in blocked-discharged-inside blocked-discharged-heading blocked-struck-heading blocked-was-blocked; do
+for fx in blocked-discharged-inside blocked-heading-discharged blocked-was-blocked; do
     clean_state
     put_blocked alpha "$fx.md"
     run_summary
@@ -455,11 +469,76 @@ for fx in blocked-discharged-inside blocked-discharged-heading blocked-struck-he
     try "$fx prints no open line" "$OUT" lacks "$OUT" "OPEN"
 done
 
+# A discharge word that is not the first word of a status line discharges nothing:
+# these two read as a conflict with their zero-open head.
+for fx in blocked-discharged-heading blocked-struck-heading; do
+    clean_state
+    put_blocked alpha "$fx.md"
+    run_summary
+    try "$fx reads as a conflict" "$OUT" cnt_is "$OUT" '^! blocks-conflict alpha: head says ".*" but 1 BLOCKED: stanzas carry no discharge line; owner should mark them$' 1
+    try "$fx is counted in the blocks line" "$OUT" has "$OUT" "! blocks 0 open, 1 in conflict (0 clear)"
+    try "$fx makes the exit status 1" "rc=$RC" rc_is 1
+done
+
+# compose NAME PART...: BLOCKED.md of NAME made of fixtures, one blank line apart.
+compose() {
+    local m=$1 f first=1
+    shift
+    : >"$WS/$m/$PLAN/BLOCKED.md"
+    for f in "$@"; do
+        ((first)) || printf '\n' >>"$WS/$m/$PLAN/BLOCKED.md"
+        first=0
+        cat "$BS/$f" >>"$WS/$m/$PLAN/BLOCKED.md"
+    done
+}
+# open_case LABEL REGEX PART...: the parts alone read OPEN with one open line
+# matching REGEX; under the zero-open head they read as a conflict naming the
+# same count, and never as clear.
+open_case() {
+    local label=$1 rx=$2
+    shift 2
+    clean_state
+    compose alpha "$@"
+    run_summary
+    try "$label: reads open" "$OUT" cnt_is "$OUT" "^! OPEN alpha: $rx" 1
+    try "$label: the blocks line counts it open" "$OUT" has "$OUT" "! blocks 1 open ("
+    try "$label: exit status 1" "rc=$RC" rc_is 1
+    clean_state
+    compose alpha blocked-head-zero.md "$@"
+    run_summary
+    try "$label: under a zero-open head it is a conflict" "$OUT" cnt_is "$OUT" '^! blocks-conflict alpha: head says ".*0 OPEN BLOCKS.*" but 1 BLOCKED: stanzas ' 1
+    try "$label: under a zero-open head the file is not counted clear" "$OUT" lacks "$OUT" "(1 clear"
+    try "$label: conflict exit status 1" "rc=$RC" rc_is 1
+}
+open_case "a stanza written inside a code fence" 'BLOCKED: the full test gate' blocked-ask-fenced.md
+open_case "a stanza indented four spaces" 'BLOCKED: the acceptance gate' blocked-ask-indented.md
+open_case "a stanza whose NEEDS says pre-cleared" 'BLOCKED: I cannot reach amilyn' blocked-ask-pre-cleared.md
+open_case "a stanza after a WAS BLOCKED stanza" 'BLOCKED: No bus channel' blocked-was-blocked-stanza.md blocked-open.md
+open_case "a stanza after a discharged stanza with no heading" 'BLOCKED: No bus channel' blocked-discharged-stanza.md blocked-open.md
+open_case "a fenced stanza after a discharged stanza" 'BLOCKED: the full test gate' blocked-discharged-stanza.md blocked-ask-fenced.md
+
 clean_state
 put_blocked alpha blocked-appended-after-discharged.md
 run_summary
-try "a stanza appended after a discharged one is open" "$OUT" has "$OUT" "! OPEN alpha: BLOCKED: No bus channel and no Lisp tooling in this session."
-try "only the appended stanza is open" "$OUT" cnt_is "$OUT" '^! OPEN ' 1
+try "a stanza appended after a discharged one under a zero-open head is a conflict" "$OUT" \
+    cnt_is "$OUT" '^! blocks-conflict alpha: .* but 1 BLOCKED: stanzas ' 1
+
+clean_state
+compose alpha blocked-open.md blocked-ask-fenced.md blocked-ask-indented.md blocked-ask-pre-cleared.md
+run_summary
+try "four open stanzas print two asks and a count of the rest" "$OUT" cnt_is "$OUT" '^! OPEN alpha: ' 2
+try "the rest are counted on one line" "$OUT" has "$OUT" "!   (+2 more)"
+try "the blocks line counts all four" "$OUT" has "$OUT" "! blocks 4 open ("
+
+clean_state
+put_blocked alpha blocked-conflict.md
+run_summary
+try "a file whose zero-open head sits over undischarged stanzas is one conflict line" "$OUT" \
+    cnt_is "$OUT" '^! blocks-conflict alpha: head says "\*\*0 OPEN BLOCKS as of 2026-09-11T2118Z\.\*\* This stamp' 1
+try "the conflict names the stanza count and the remedy" "$OUT" has "$OUT" "but 2 BLOCKED: stanzas carry no discharge line; owner should mark them"
+try "a conflict is never also printed as open asks" "$OUT" cnt_is "$OUT" '^! OPEN ' 0
+try "a conflict is not hidden: the exit status is 1" "rc=$RC" rc_is 1
+try "the blocks line counts the conflict" "$OUT" has "$OUT" "! blocks 0 open, 1 in conflict (0 clear)"
 
 clean_state
 put_blocked alpha blocked-reads-waiting.md
@@ -632,13 +711,21 @@ git -C "$LEADER_DIR" remote add origin "$WORK/origin.git"
 git -C "$LEADER_DIR" push -q origin main
 clean_state
 run_summary
-try "a pushed main reads unpushed-main=0" "$OUT" has "$OUT" "unpushed-main=0 (since last fetch)"
+try "a pushed main reads unpushed=0 unpushed-main=0" "$OUT" has "$OUT" "unpushed=0 unpushed-main=0 (since last fetch)"
+git -C "$LEADER_DIR" checkout -q -b side
+printf 'side\n' >>"$LEADER_DIR/file"
+git -C "$LEADER_DIR" commit -qam "side change"
+run_summary
+try "a commit held only on another branch reads unpushed=1 unpushed-main=0" "$OUT" has "$OUT" "unpushed=1 unpushed-main=0 (since last fetch)"
+git -C "$LEADER_DIR" checkout -q main
+git -C "$LEADER_DIR" branch -q -D side
+run_summary
 printf 'second\n' >>"$LEADER_DIR/file"
 run_summary
 try "a modified tracked file counts as dirty" "$OUT" has "$OUT" " dirty=1 "
 git -C "$LEADER_DIR" commit -qam "second change"
 run_summary
-try "one commit past origin reads unpushed-main=1" "$OUT" has "$OUT" "unpushed-main=1 (since last fetch)"
+try "one commit past origin reads unpushed=1 unpushed-main=1" "$OUT" has "$OUT" "unpushed=1 unpushed-main=1 (since last fetch)"
 try "a commit no summary names is an OFF-PROCESS attention line" "$OUT" \
     cnt_is "$OUT" "^! OFF-PROCESS [0-9a-f]{12} second change$" 1
 try "the drift line counts it" "$OUT" has "$OUT" "drift drift=1 in-flight=0"
@@ -685,6 +772,98 @@ printf 'name: sis\nworktree: %s/nowhere\nbranch: feat/x\n' "$WORK" >"$WS/alpha/$
 run_summary
 try "a registration naming a missing worktree reads NO-WORKTREE on an attention line" "$OUT" \
     cnt_is "$OUT" '^! wt alpha/sis NO-WORKTREE branch=feat/x left=no$' 1
+
+# ---------------------------------------------------- record, fields, helpers
+note "STATE.md with a missing key, sister-sourced fields, member spaces"
+cp "$LEADER_DIR/$PLAN/STATE.md" "$WORK/STATE.md.keep"
+clean_state
+sed '/^current_phase:/d' "$WORK/STATE.md.keep" >"$LEADER_DIR/$PLAN/STATE.md"
+run_summary
+try "a missing current_phase prints - and keeps the later fields in place" "$OUT" has "$OUT" "state phase=- status=executing milestone=v9.1 "
+sed '/^milestone:/d; /^status:/d' "$WORK/STATE.md.keep" >"$LEADER_DIR/$PLAN/STATE.md"
+run_summary
+try "two missing keys leave current_phase and the dashes in place" "$OUT" has "$OUT" "state phase=7 status=- milestone=- "
+cp "$WORK/STATE.md.keep" "$LEADER_DIR/$PLAN/STATE.md"
+
+clean_state
+printf 'repo: x\nsha: %s\nnext: n\nwritten: bad\033[31mstamp\n' "$(git -C "$WS/bravo" rev-parse HEAD | cut -c1-9)" >"$WS/bravo/$PLAN/PARK.md"
+printf 'repo: x\nsha: \033[31mevil\n' >"$WS/charlie/$PLAN/PARK.md"
+run_summary
+try "escape bytes in a sister's written: never reach the output" "$(printf '%s' "$OUT" | od -c | head -3)" \
+    test "$(printf '%s' "$OUT" | tr -d '\000-\010\013-\037\177' | wc -c)" -eq "$(printf '%s' "$OUT" | wc -c)"
+try "a sha that is not hex prints ?" "$OUT" cnt_is "$OUT" '^! charlie +MISMATCH +parked=\? ' 1
+mkdir -p "$WS/alpha/$PLAN/sisters/sis"
+printf 'name: sis\nworktree: %s/nowhere\nbranch: feat/\033[31mx\n' "$WORK" >"$WS/alpha/$PLAN/sisters/sis/WORKTREE"
+run_summary
+try "escape bytes in a worktree sister's branch never reach the output" "$(printf '%s' "$OUT" | od -c | head -3)" \
+    test "$(printf '%s' "$OUT" | tr -d '\000-\010\013-\037\177' | wc -c)" -eq "$(printf '%s' "$OUT" | wc -c)"
+try "the worktree line still names her" "$OUT" cnt_is "$OUT" '^! wt alpha/sis NO-WORKTREE ' 1
+
+clean_state
+mkrepo "dir with space/spacey" full
+# fleet-member.sh rejects a config entry with spaces; a scanned member of the
+# launcher is the way such a path reaches the summary.
+sed "/^  echo /a\\
+  spacey                   $WS/dir with space/spacey" "$LOGS/sisters-out" >"$LOGS/sisters-out.new"
+mv -f "$LOGS/sisters-out.new" "$LOGS/sisters-out"
+run_summary
+try "a member path with spaces joins the roster" "$OUT" cnt_is "$OUT" '^  spacey +' 1
+try "a member path with spaces is not missing on disk" "$OUT" cnt_is "$OUT" 'missing-on-disk' 0
+try "the watcher was asked for the spaced path whole" "$(cat "$LOGS/watch.argv")" has "$(cat "$LOGS/watch.argv")" "--agent spacey --namespace $WS/dir with space/spacey/"
+rm -rf "${WS:?}/dir with space"
+
+# ---------------------------------------------------- disabled, map-only, helpers
+note "Disabled and map-only members, helper failures, stall exits"
+clean_state
+mkrepo golf full
+write_config "# member golf"
+cp "$BS/blocked-open.md" "$WS/golf/$PLAN/BLOCKED.md"
+run_summary
+try "a disabled member's open ask prints, labelled" "$OUT" cnt_is "$OUT" '^! OPEN golf\(disabled\): BLOCKED: No bus channel' 1
+cp "$BS/blocked-reads-waiting.md" "$WS/golf/$PLAN/BLOCKED.md"
+run_summary
+try "a disabled member's unclassified file is counted, not named by path" "$OUT" \
+    has "$OUT" "blocks 0 open (0 clear, 1 unclassified among disabled and map-only members)"
+cp "$BS/blocked-zero-open.md" "$WS/golf/$PLAN/BLOCKED.md"
+run_summary
+try "a disabled member's clear file is counted" "$OUT" has "$OUT" "blocks 0 open (1 clear)"
+cp "$BS/blocked-conflict.md" "$WS/golf/$PLAN/BLOCKED.md"
+run_summary
+try "a disabled member's conflict prints" "$OUT" cnt_is "$OUT" '^! blocks-conflict golf\(disabled\): ' 1
+rm -rf "${WS:?}/golf"
+
+clean_state
+mkrepo kilo full
+cp "$BS/blocked-open.md" "$WS/kilo/$PLAN/BLOCKED.md"
+write_map "| =kilo= | $WS/kilo | sister | dsmr-mcp |"
+run_summary
+try "a map-only member of this bus is still read for blocks" "$OUT" cnt_is "$OUT" '^! OPEN kilo\(map-only\): BLOCKED: No bus channel' 1
+try "the map-only member is also its own attention line" "$OUT" cnt_is "$OUT" '^! map-only kilo ' 1
+rm -rf "${WS:?}/kilo"
+
+clean_state
+write_map '* Not members' '| Name | Root | Role | Bus |' '| =kilo= | /nonexistent/kilo | sister | dsmr-mcp |'
+run_summary
+try "a row outside the Members table is not a map-only member" "$OUT" cnt_is "$OUT" '^! map-only' 0
+
+clean_state
+DSMR_GSD_DRIFT=$WORK/no-such-drift run_summary
+try "a missing drift helper is an attention line" "$OUT" cnt_is "$OUT" '^! drift unavailable: ' 1
+try "no sister's drift reads as a measured zero" "$OUT" cnt_is "$OUT" '^drift-sisters 0 across' 0
+try "all sisters without an answer is an attention line" "$OUT" cnt_is "$OUT" '^! drift-sisters unknown across 5 ' 1
+clean_state
+mkdir -p "$WS/alpha/$PLAN/sisters/sis"
+printf 'name: sis\nworktree: %s/nowhere\nbranch: feat/x\n' "$WORK" >"$WS/alpha/$PLAN/sisters/sis/WORKTREE"
+DSMR_WORKTREE_STATUS=$WORK/no-such-wt run_summary
+try "a missing worktree helper is an attention line naming the member" "$OUT" cnt_is "$OUT" '^! wt alpha: worktree-sister-status.sh answered no sister line \(exit 127\); 1 registered$' 1
+
+clean_state
+printf 'STALLED alpha window=3 since=2026-12-12T16:00:00Z capture=/tmp/capture-alpha\n' >"$LOGS/stall-out"
+printf 'sister-stall-check.sh: internal error: boom\n' >"$LOGS/stall-err"
+printf '4\n' >"$LOGS/stall-rc"
+run_summary
+try "an exit of 4 keeps the STALLED line already printed" "$OUT" cnt_is "$OUT" '^! stall STALLED alpha ' 1
+try "an exit of 4 quotes the error line from stderr" "$OUT" has "$OUT" "stall unavailable (exit 4: sister-stall-check.sh: internal error: boom)"
 
 # ---------------------------------------------------------------- controls
 note "Controls: a copy with one behaviour removed must fail the same assertions"
@@ -737,12 +916,12 @@ if patch_copy stop-off '^/\^\$/ \{ exit \}$' '/^$/ { next }'; then
 fi
 rm_scanned
 
-p_resolved_only() { has "$OUT" "blocks 0 open (5 clear)" && lacks "$OUT" "OPEN"; }
+p_resolved_only() { has "$OUT" "blocks 0 open (5 clear)" && lacks "$OUT" "OPEN" && lacks "$OUT" "blocks-conflict"; }
 resolved_state() {
     clean_state
     put_blocked alpha blocked-discharged-inside.md
-    put_blocked bravo blocked-discharged-heading.md
-    put_blocked charlie blocked-struck-heading.md
+    put_blocked bravo blocked-heading-discharged.md
+    compose charlie blocked-head-zero.md blocked-discharged-stanza.md
     put_blocked delta blocked-was-blocked.md
     put_blocked echo blocked-zero-open.md
 }
@@ -756,6 +935,29 @@ if patch_copy discharge-off '^DISCHARGE_WORDS=' "DISCHARGE_WORDS='zzzneverzzz'";
     try "discharge control: the copy still runs (exit 0 or 1)" "rc=$RC" test "$RC" -le 1
     try "discharge control: the copy reached the blocks line" "$OUT" has "$OUT" "blocks "
     if p_resolved_only; then bad "discharge control: the copy fails the resolved-only assertion" "the copy still read the history as resolved"; else ok "discharge control: the copy fails the resolved-only assertion"; fi
+fi
+
+# A copy whose status test is widened back to a discharge word anywhere in a
+# stanza line reads the pre-cleared NEEDS as discharged, so the open
+# assertions that hold for the real script go red.
+# shellcheck disable=SC2016 # awk program text, not shell expansions
+WIDE_LINE='        if (is_status($0) || tolower($0) ~ /(discharged|resolved|cleared|lifted|spent|closed|settled|superseded|struck|withdrawn|fixed|was)/) disc[np] = 1'
+p_pre_cleared_open() { has "$OUT" "! OPEN alpha: BLOCKED: I cannot reach amilyn" && has "$OUT" "! blocks 1 open ("; }
+pre_cleared_state() {
+    clean_state
+    put_blocked alpha blocked-ask-pre-cleared.md
+}
+pre_cleared_state
+run_summary
+try "widening control: the real script reads the pre-cleared ask as open" "$OUT" p_pre_cleared_open
+# shellcheck disable=SC2016 # an ERE anchor, not a shell expansion
+if patch_copy widened-status '^        if \(is_status\(\$0\)\) disc\[np\] = 1$' "$WIDE_LINE"; then
+    pre_cleared_state
+    SUMMARY=$CTL/widened-status.sh run_summary
+    unset SUMMARY
+    try "widening control: the copy still runs (exit 0 or 1)" "rc=$RC" test "$RC" -le 1
+    try "widening control: the copy reached the blocks line" "$OUT" has "$OUT" "blocks "
+    if p_pre_cleared_open; then bad "widening control: the copy fails the open assertion" "the copy still read the ask as open"; else ok "widening control: the copy fails the open assertion"; fi
 fi
 
 # ------------------------------------------------------------------ argv audit

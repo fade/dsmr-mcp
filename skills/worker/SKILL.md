@@ -126,7 +126,7 @@ WHY:     <the phase/task it gates>
 SCOPE:   <what this grant does and does NOT authorise>
 ```
 
-`BLOCKED:` stays at column 0 only while the ask is open. When it clears, write `WAS BLOCKED:` (or add a `DISCHARGED` line) and put a zero-open status line, such as `0 OPEN`, at the top of the file: the leader's summary counts a column-0 `BLOCKED:` as open.
+An open ask begins with `BLOCKED:`. When it clears, rename it `WAS BLOCKED:` or put a `DISCHARGED <date>` line in the stanza. Keep the status line at the top of the file true (`N OPEN`): a zero status above an unmarked ask is reported as a conflict.
 
 ### ⛔ AN APPROVED PROMPT IS INVISIBLE TO YOU, AND THIS STEP CAN SPEND THE OPERATOR SILENTLY
 

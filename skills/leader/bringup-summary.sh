@@ -33,22 +33,28 @@
 # detail lines. A line that needs the leader's attention starts with "! ".
 # Repositories reached by several spellings print once. Agent-bearing
 # repositories outside the config and the map, and map rows of another fleet,
-# are counted on one "others" line and never flagged. Blocks: a column-0
-# "BLOCKED:" stanza is open unless it, or the paragraph straight before it when
-# that is not itself such a stanza, holds a discharge word; with no open
-# stanza, a zero-open statement in the first 12 lines makes a file clear, else
-# it is unclassified and named. Text taken from files is truncated and stripped
-# of control characters.
+# are counted on one "others" line and never flagged. Blocks: a stanza is a
+# paragraph (blank lines and code fences separate paragraphs) whose first line,
+# after whitespace and quote marks, begins with "BLOCKED:". It is open unless a
+# status line discharges it: a line inside it, or a heading straight above it,
+# whose first word is DISCHARGED, RESOLVED and the like. Words elsewhere in a
+# line never discharge. With no open stanza, a zero-open statement in the first
+# 12 lines makes a file clear, else it is unclassified and named. Open stanzas
+# under a zero-open statement are a conflict, reported once per file. Text
+# taken from files is truncated and stripped of control characters.
 #
 # Exit status: 0 nothing needs attention, 1 at least one "! " line, 2 usage
 # error or not a git work tree.
 
 set -uo pipefail
-export LC_ALL=C
+export LC_ALL=C GIT_OPTIONAL_LOCKS=0
 
 PLAN=.planning
-# One alternation, matched case-insensitively on whole words.
-DISCHARGE_WORDS='discharged|resolved|cleared|lifted|spent|withdrawn|closed|settled|superseded|struck|was open|was blocked'
+# Field separator for records between awk and read: not whitespace, so an empty
+# field keeps its position.
+US=$'\037'
+# The words that discharge a stanza when one opens a status line.
+DISCHARGE_WORDS='DISCHARGED RESOLVED CLEARED LIFTED SPENT WITHDRAWN CLOSED SETTLED SUPERSEDED FIXED STRUCK WAS'
 
 usage() {
     cat >&2 <<'EOF'
@@ -136,7 +142,7 @@ park_state() {
     n=$(grep -c '^sha:' "$PS_FILE" 2>/dev/null) || n=0
     if ((n == 0)); then PS_STATE=NO-PARK-FILE; return 0; fi
     if ((n > 1)); then PS_STATE=SCHEMA; return 0; fi
-    PS_PARKED=$(awk '/^sha:/ { print $2; exit }' "$PS_FILE")
+    PS_PARKED=$(awk '/^sha:/ { print $2; exit }' "$PS_FILE" | clean)
     if ((${#PS_PARKED} >= 7)) && [[ ${PS_LIVE#"$PS_PARKED"} != "$PS_LIVE" ]]; then
         PS_STATE=OK
     else
@@ -145,46 +151,62 @@ park_state() {
     [[ -n $PS_PARKED ]] || PS_PARKED=-
 }
 
-# block_awk DISCHARGE_WORDS FILE: S lines (an open stanza: BLOCKED line, NEEDS
-# line) and one C line (class, line count).
+# block_awk DISCHARGE_WORDS FILE: US-separated records. S: an open stanza (its
+# BLOCKED line and NEEDS line), at most two, only for a file read as open. C:
+# the class (empty, clear, unclassified, open, conflict), the line count, the
+# number of open stanzas and the zero-open statement of the head, if any.
 block_awk() {
-    awk -v dis="$1" '
+    awk -v dis="$1" -v us="$US" '
 function zero(l) {
     return (l ~ /(^|[^0-9])0 open/ || l ~ /no blocks? (is|are) open/ || l ~ /no blocks? open/ ||
             l ~ /no outstanding blocks?/ || l ~ /no open blocks?/ || l ~ /nothing (is|else is) blocked/ ||
             l ~ /nothing blocks/ || l ~ /open blocks: *0/ || l ~ /zero open/ || l ~ /^no blocks\./)
 }
 function cut(s) { return (length(s) > 160) ? substr(s, 1, 157) "..." : s }
+# Leading whitespace and quote marks off.
+function unquote(s) { sub(/^([[:space:]]|>)+/, "", s); return s }
+# A status line opens with a discharge word, once markup and symbols are off.
+function is_status(s,   w) {
+    sub(/^[^A-Za-z0-9]+/, "", s)
+    if (!match(s, /^[A-Za-z]+/)) return 0
+    w = toupper(substr(s, 1, RLENGTH))
+    return (index(" " dis " ", " " w " ") > 0)
+}
 {
+    gsub(us, "")
     gsub(/\t/, " ")
     nlines++
-    low = tolower($0)
-    if (nlines <= 12 && zero(low)) zerostmt = 1
-    if ($0 ~ /^[[:space:]]*$/) { inpara = 0; next }
+    q = unquote($0)
+    if (nlines <= 12 && zero(tolower($0)) && zerotxt == "") zerotxt = q
+    if ($0 ~ /^[[:space:]]*$/ || $0 ~ /^[[:space:]]*(```|~~~)[[:alnum:]_-]*[[:space:]]*$/) { inpara = 0; next }
     nonblank = 1
-    if (!inpara) {
+    # A BLOCKED: line opens a stanza even with no blank line above it.
+    if (!inpara || q ~ /^BLOCKED:/) {
         inpara = 1; np++
-        stanza[np] = ($0 ~ /^BLOCKED:/)
-        bl[np] = $0; needs[np] = ""; text[np] = ""
+        stanza[np] = (q ~ /^BLOCKED:/)
+        bl[np] = q; needs[np] = ""
+        disc[np] = (prevhead && is_status(prevline))
     }
-    text[np] = text[np] " " low
-    if (needs[np] == "" && $0 ~ /^NEEDS:/) needs[np] = $0
+    if (stanza[np]) {
+        if (needs[np] == "" && q ~ /^NEEDS:/) needs[np] = q
+        if (is_status($0)) disc[np] = 1
+    }
+    prevline = $0; prevhead = (q ~ /^#/)
 }
 END {
-    rx = "(^|[^a-z])(" dis ")([^a-z]|$)"
-    nopen = 0; nstanza = 0
+    nopen = 0
     for (i = 1; i <= np; i++) {
-        if (!stanza[i]) continue
-        nstanza++
-        gone = ((" " text[i]) ~ rx)
-        if (!gone && i > 1 && !stanza[i - 1]) gone = ((" " text[i - 1]) ~ rx)
-        if (!gone) { nopen++; printf "S\t%s\t%s\n", cut(bl[i]), cut(needs[i]) }
+        if (!stanza[i] || disc[i]) continue
+        nopen++
+        if (nopen <= 2) { sb[nopen] = cut(bl[i]); sn[nopen] = cut(needs[i]) }
     }
     if (!nonblank) cls = "empty"
-    else if (nopen > 0) cls = "open"
-    else if (zerostmt) cls = "clear"
-    else cls = "unclassified"
-    printf "C\t%s\t%d\n", cls, nlines
+    else if (nopen > 0) cls = (zerotxt != "") ? "conflict" : "open"
+    else cls = (zerotxt != "") ? "clear" : "unclassified"
+    if (cls == "open") {
+        for (i = 1; i <= nopen && i <= 2; i++) printf "S%s%s%s%s\n", us, sb[i], us, sn[i]
+    }
+    printf "C%s%s%s%d%s%d%s%s\n", us, cls, us, nlines, us, nopen, us, substr(zerotxt, 1, 80)
 }' "$2"
 }
 
@@ -200,9 +222,10 @@ if [[ $list_rc != 0 ]]; then
     list_ok=0
     list_err=$(printf '%s\n' "$list_all" | sed -n '1p')
 else
-    while read -r k a b c; do
+    # The last field takes the rest of the line, so a path may hold spaces.
+    while read -r k a b; do
         case $k in
-            fleet) CONFIG_PATH=$c ;;
+            fleet) CONFIG_PATH=${b#from } ;;
             dir) LIST_DIR=$a ;;
             bus) FLEET_BUS=$a ;;
             map) MAP_VALUE=$a ;;
@@ -220,7 +243,7 @@ fi
 # directory scan. The member section runs from the "members of fleet" line to
 # the first blank line; the rest of the output (host check, launch commands) is
 # ignored. The second argument makes the launcher print and start nothing.
-launcher_members=''
+launcher_members='' members_note=''
 launcher_out=$(DSMR_SKIP_PREFLIGHT=1 timeout 15 "$SISTERS" "$LEADER" show 2>/dev/null </dev/null) || launcher_out=''
 if [[ -n $launcher_out ]]; then
     launcher_members=$(printf '%s\n' "$launcher_out" | clean | awk -v fleet="$LEADER" '
@@ -242,6 +265,7 @@ if [[ -n $launcher_members ]]; then
     members_all=$launcher_members$'\n'$members_all
 elif ((list_ok)); then
     members_src=fleet-member
+    members_note='members: launcher dry run gave no member list; the roster comes from fleet-member.sh and may omit scanned members'
 else
     members_src=none
 fi
@@ -259,30 +283,35 @@ fi
 [[ -n $MAP && -f $MAP ]] || MAP=''
 
 say "summary leader=$LEADER bus=$FLEET_BUS config=$CONFIG_PATH map=${MAP:-none} members=$members_src"
+[[ -z $members_note ]] || warn "$members_note"
 
 # ------------------------------------------------------------------ own repo
 h=$(git -C "$top" rev-parse --short=7 HEAD 2>/dev/null || echo '?')
 branch=$(git -C "$top" branch --show-current 2>/dev/null)
 dirty=$(git -C "$top" --no-optional-locks status --porcelain --untracked-files=no 2>/dev/null | wc -l)
-unpushed='?'
+unpushed_main='?'
 for b in main master; do
     if git -C "$top" rev-parse --verify -q "refs/heads/$b" >/dev/null 2>&1 &&
         git -C "$top" rev-parse --verify -q "refs/remotes/origin/$b" >/dev/null 2>&1; then
-        unpushed=$(git -C "$top" rev-list --count "origin/$b..$b" 2>/dev/null) || unpushed='?'
+        unpushed_main=$(git -C "$top" rev-list --count "origin/$b..$b" 2>/dev/null) || unpushed_main='?'
         break
     fi
 done
+# Commits on any local branch that no remote-tracking branch holds.
+unpushed=$(git -C "$top" log --branches --not --remotes --oneline 2>/dev/null | wc -l) || unpushed='?'
+unpushed=${unpushed//[[:space:]]/}
 prs=$(cd "$top" && timeout 20 "$GH" pr list --state open --json number --jq length 2>/dev/null </dev/null) || prs='?'
 [[ $prs =~ ^[0-9]+$ ]] || prs='?'
-say "repo $LEADER head=$h branch=${branch:-(detached)} dirty=${dirty//[[:space:]]/} unpushed-main=$unpushed (since last fetch) prs=$prs"
+say "repo $LEADER head=$h branch=${branch:-(detached)} dirty=${dirty//[[:space:]]/} unpushed=$unpushed unpushed-main=$unpushed_main (since last fetch) prs=$prs"
 
 # ------------------------------------------------------------------- record
 sf=$top/$PLAN/STATE.md
 if [[ ! -e $sf ]]; then
     say "state none"
 else
-    state_out=$(awk '
+    state_out=$(awk -v us="$US" '
 function val(s) {
+    gsub(us, "", s)
     sub(/^[^:]*:[[:space:]]*/, "", s); sub(/[[:space:]]+$/, "", s)
     if (s ~ /^".*"$/) s = substr(s, 2, length(s) - 2)
     return s
@@ -301,15 +330,15 @@ inpos && /^Plan:/ && p2 == "" { p2 = $0 }
 inpos && /^Status:/ && p3 == "" { p3 = $0 }
 END {
     if (inpos) cnt = NR - pos + 1
-    printf "F\t%d\t%s\t%s\t%s\t%d\t%d\n", hasfm, phase, status, milestone, pos, cnt
-    if (p1 != "") printf "D\t%s\n", p1
-    if (p2 != "") printf "D\t%s\n", p2
-    if (p3 != "") printf "D\t%s\n", p3
+    printf "F%s%d%s%s%s%s%s%s%s%d%s%d\n", us, hasfm, us, phase, us, status, us, milestone, us, pos, us, cnt
+    if (p1 != "") { gsub(us, "", p1); printf "D%s%s\n", us, p1 }
+    if (p2 != "") { gsub(us, "", p2); printf "D%s%s\n", us, p2 }
+    if (p3 != "") { gsub(us, "", p3); printf "D%s%s\n", us, p3 }
 }' "$sf")
     kb=$(( ($(wc -c <"$sf") + 1023) / 1024 ))
     details=''
-    IFS=$'\t' read -r _k hasfm phase status milestone pos cnt <<<"$(printf '%s\n' "$state_out" | sed -n '1p')"
-    while IFS=$'\t' read -r _k line; do
+    IFS=$US read -r _k hasfm phase status milestone pos cnt <<<"$(printf '%s\n' "$state_out" | sed -n '1p')"
+    while IFS=$US read -r _k line; do
         [[ $_k == D ]] || continue
         details+="$line"$'\n'
     done <<<"$state_out"
@@ -329,13 +358,13 @@ park_state "$top"
 if [[ $PS_STATE == NO-GIT ]]; then
     say "park NO-GIT"
 else
-    written=$(awk '/^written:/ { print $2; exit }' "$PS_FILE" 2>/dev/null)
+    written=$(awk '/^written:/ { print $2; exit }' "$PS_FILE" 2>/dev/null | clean)
     nxt=''
     [[ -e $PS_FILE ]] && nxt=$(awk '
 /^sha:/ { s = 1 }
 /^next:/ { if (s) { sub(/^next:[[:space:]]*/, ""); print; found = 1; exit } if (first == "") first = $0 }
 END { if (!found && first != "") { sub(/^next:[[:space:]]*/, "", first); print first } }' "$PS_FILE")
-    say "park $PS_STATE written=${written:--} next: $(tidy 300 "$nxt")"
+    say "park $PS_STATE written=$(tidy 40 "${written:--}") next: $(tidy 300 "$nxt")"
 fi
 
 if [[ -e $top/$PLAN/CURRENT-CONTEXT.md ]]; then
@@ -392,17 +421,31 @@ while IFS= read -r line; do
     esac
 done <<<"$dr"
 
-drift_parts='' drift_n=0
+[[ -x $GSD_DRIFT ]] || warn "drift unavailable: $(tidy 200 "$GSD_DRIFT") is not an executable file"
+drift_parts='' drift_n=0 drift_unk=0 drift_nogsd=0
 for ((i = 0; i < ${#M_NAME[@]}; i++)); do
     [[ ${M_PATH[i]} -ef $top ]] && continue
     drift_n=$((drift_n + 1))
-    c=$("$GSD_DRIFT" "${M_PATH[i]}" 2>/dev/null | sed -n 's/^drift=\([0-9][0-9]*\) .*/\1/p' | tail -n 1)
-    [[ -n $c && $c != 0 ]] && drift_parts+="${drift_parts:+ }${M_NAME[i]}=$c"
+    d=$("$GSD_DRIFT" "${M_PATH[i]}" 2>/dev/null)
+    c=$(printf '%s\n' "$d" | sed -n 's/^drift=\([0-9][0-9]*\) .*/\1/p' | tail -n 1)
+    if [[ -n $c ]]; then
+        [[ $c == 0 ]] || drift_parts+="${drift_parts:+ }${M_NAME[i]}=$c"
+    elif grep -q '^NO-GSD' <<<"$d"; then
+        drift_nogsd=$((drift_nogsd + 1))
+    else
+        drift_unk=$((drift_unk + 1))
+    fi
 done
+drift_extra=''
+((drift_nogsd == 0)) || drift_extra+=", $drift_nogsd NO-GSD"
+((drift_unk == 0)) || drift_extra+=", $drift_unk without an answer"
+drift_extra=${drift_extra#, }
 if [[ -n $drift_parts ]]; then
-    say "drift-sisters $drift_parts (gsd-drift.sh ROOT for detail; dispatch it to her)"
+    say "drift-sisters $drift_parts (gsd-drift.sh ROOT for detail; dispatch it to her)${drift_extra:+ ($drift_extra)}"
+elif ((drift_n > 0 && drift_unk == drift_n)); then
+    warn "drift-sisters unknown across $drift_n (gsd-drift.sh gave no answer for any)"
 else
-    say "drift-sisters 0 across $drift_n"
+    say "drift-sisters 0 across $drift_n${drift_extra:+ ($drift_extra)}"
 fi
 
 # -------------------------------------------------------------------- roster
@@ -444,7 +487,9 @@ for ((i = 0; i < ${#M_NAME[@]}; i++)); do
     if [[ -n $wbus && $wbus != "$FLEET_BUS" ]]; then flag=1; wtxt+=" WRONG-BUS"; fi
     ((flag)) && need=$((need + 1))
     R_FLAG+=("$flag")
-    R_TEXT+=("$(printf '%-18s %-12s parked=%.12s live=%.12s %s' "$name" "$PS_STATE" "$PS_PARKED" "$PS_LIVE" "$wtxt")")
+    pdisp=$PS_PARKED
+    [[ $pdisp == - || $pdisp =~ ^[0-9a-f]{7,40}$ ]] || pdisp='?'
+    R_TEXT+=("$(printf '%-18s %-12s parked=%.12s live=%.12s %s' "$name" "$PS_STATE" "$pdisp" "$PS_LIVE" "$wtxt" | clean)")
 done
 
 if ((have_members)); then
@@ -454,22 +499,30 @@ if ((have_members)); then
 else
     warn "fleet: fleet-member.sh list $LEADER failed (exit $list_rc: $(tidy 160 "${list_err:-}"))"
 fi
-for ((i = 0; i < ${#missing_lines[@]}; i++)); do warn "${missing_lines[i]}"; done
+for ((i = 0; i < ${#missing_lines[@]}; i++)); do warn "$(tidy 300 "${missing_lines[i]}")"; done
 [[ -z $disabled_names ]] || say "disabled $disabled_names"
 
 # Worktree sisters.
 for ((i = 0; i < ${#M_NAME[@]}; i++)); do
     [[ -d ${M_PATH[i]}/$PLAN/sisters ]] || continue
-    wt_out=$("$WORKTREE_STATUS" "${M_PATH[i]}" 2>/dev/null)
+    registered=$(find "${M_PATH[i]}/$PLAN/sisters/" -mindepth 2 -maxdepth 2 -name WORKTREE 2>/dev/null | wc -l)
+    ((registered > 0)) || continue
+    wt_rc=0
+    wt_out=$("$WORKTREE_STATUS" "${M_PATH[i]}" 2>/dev/null | clean; exit "${PIPESTATUS[0]}") || wt_rc=$?
+    wt_seen=0
     while read -r sname sstate swt sbranch _ _ sleft; do
         [[ $sstate =~ ^(OK|MISMATCH|SCHEMA|NO-PARK-FILE|NO-WORKTREE)$ && $swt == worktree=* ]] || continue
+        wt_seen=$((wt_seen + 1))
         f=1; [[ $sstate == OK ]] && f=0
-        row "$f" "wt ${M_NAME[i]}/$sname $sstate ${sbranch:-branch=-} ${sleft:-left=-}"
+        row "$f" "wt ${M_NAME[i]}/$(tidy 80 "$sname") $sstate $(tidy 120 "${sbranch:-branch=-}") $(tidy 40 "${sleft:-left=-}")"
     done <<<"$wt_out"
+    if ((wt_rc >= 2 || wt_seen == 0)); then
+        warn "wt ${M_NAME[i]}: worktree-sister-status.sh answered no sister line (exit $wt_rc); $registered registered"
+    fi
 done
 
 # ----------------------------------------------------------- map and others
-declare -A known_name=() known_phys=() map_this=()
+declare -A known_name=() known_phys=() map_this=() map_row=()
 other_rows=0
 if ((have_members)); then
     while IFS=$'\t' read -r phys name path; do
@@ -479,21 +532,34 @@ if ((have_members)); then
 fi
 known_phys[$(phys_of "$top")]=1
 if [[ -n $MAP ]]; then
-    while IFS=$'\t' read -r mname mroot mbus mcols; do
+    while IFS=$US read -r mname mroot mbus mcols; do
         [[ -n $mname ]] || continue
-        known_phys[$(phys_of "$mroot")]=1
+        mroot=${mroot/#\~\//$HOME/}
+        [[ -z $mroot ]] || known_phys[$(phys_of "$mroot")]=1
+        map_row[$mname]=$mroot
         if [[ $mcols == 4 && $mbus == "$FLEET_BUS" ]]; then
             map_this[$mname]=1
         else
             other_rows=$((other_rows + 1))
         fi
-    done < <(awk -F'|' '
-/^\| *=[A-Za-z0-9_-]+= *\|/ {
+    done < <(awk -F'|' -v us="$US" '
+# Only the first table under a "* Members" heading, as fleet-member.sh reads it.
+!done && !inm {
+    if ($0 ~ /^\*+[[:space:]]+Members([[:space:]]+:[^[:space:]]+:)?[[:space:]]*$/) inm = 1
+    next
+}
+inm && /^\*/ { inm = 0; done = 1; next }
+inm && /^[[:space:]]*\|/ {
+    started = 1
+    if ($0 !~ /^\| *=[A-Za-z0-9_-]+= *\|/) next
+    gsub(us, "")
     n = $2; gsub(/[ =]/, "", n)
     r = $3; gsub(/^[ \t]+|[ \t]+$/, "", r)
     b = (NF >= 6) ? $5 : ""; gsub(/[ `=~]/, "", b)
-    printf "%s\t%s\t%s\t%d\n", n, r, b, (NF >= 6) ? 4 : NF - 2
-}' "$MAP")
+    printf "%s%s%s%s%s%s%d\n", n, us, r, us, b, us, (NF >= 6) ? 4 : NF - 2
+    next
+}
+inm && started { inm = 0; done = 1 }' "$MAP")
 fi
 if ((list_ok)); then
     mo=''
@@ -524,42 +590,85 @@ done <<<"$(printf '%s' "$scan_recs" | to_records | dedupe_paths)"
 say "others $outside agent-bearing repos outside the config and the map, $other_rows map rows on another fleet (not findings)"
 
 # -------------------------------------------------------------------- blocks
-B_OPEN=0 B_CLEAR=0 B_UNCL=0 B_UNCL_TXT='' B_OPEN_LINES=''
+B_OPEN=0 B_CONF=0 B_CLEAR=0 B_UNCL=0 B_UNCL_Q=0 B_UNCL_TXT='' B_OPEN_LINES=''
+# classify_file LABEL FILE QUIET: a file of a disabled or map-only member
+# (QUIET 1) is named only when it is open or in conflict; its unclassified
+# state is counted.
 classify_file() {
-    local label=$1 file=$2 kind a b
+    local label=$1 file=$2 quiet=${3:-0} kind a b c d shown=0
+    local -a s_asks=()
     [[ -s $file ]] || return 0
-    while IFS=$'\t' read -r kind a b; do
+    while IFS=$US read -r kind a b c d; do
         case $kind in
-            S)
-                B_OPEN=$((B_OPEN + 1))
-                B_OPEN_LINES+="! OPEN $label: $(tidy 160 "$a")"$'\n'
-                B_OPEN_LINES+="!   $(tidy 160 "$b")"$'\n' ;;
+            S) s_asks+=("$a" "$b") ;;
             C)
                 case $a in
                     clear|empty) B_CLEAR=$((B_CLEAR + 1)) ;;
                     unclassified)
-                        B_UNCL=$((B_UNCL + 1))
-                        B_UNCL_TXT+="${B_UNCL_TXT:+, }$label $file $b lines" ;;
+                        if ((quiet)); then
+                            B_UNCL_Q=$((B_UNCL_Q + 1))
+                        else
+                            B_UNCL=$((B_UNCL + 1))
+                            B_UNCL_TXT+="${B_UNCL_TXT:+, }$label $file $b lines"
+                        fi ;;
+                    open)
+                        B_OPEN=$((B_OPEN + c))
+                        while ((shown < ${#s_asks[@]})); do
+                            B_OPEN_LINES+="! OPEN $label: $(tidy 160 "${s_asks[shown]}")"$'\n'
+                            B_OPEN_LINES+="!   $(tidy 160 "${s_asks[shown + 1]}")"$'\n'
+                            shown=$((shown + 2))
+                        done
+                        ((c <= 2)) || B_OPEN_LINES+="!   (+$((c - 2)) more)"$'\n' ;;
+                    conflict)
+                        B_CONF=$((B_CONF + 1))
+                        B_OPEN_LINES+="! blocks-conflict $label: head says \"$(tidy 60 "$d")\" but $c BLOCKED: stanzas carry no discharge line; owner should mark them"$'\n' ;;
                 esac ;;
         esac
     done < <(block_awk "$DISCHARGE_WORDS" "$file")
 }
-for ((i = 0; i < ${#M_NAME[@]}; i++)); do
-    classify_file "${M_NAME[i]}" "${M_PATH[i]}/$PLAN/BLOCKED.md"
+
+# Every member of record: the roster's, then the disabled and excluded ones the
+# config or the launcher names, then the map's members of this bus the config
+# lacks. Each directory once.
+BL_NAME=() BL_PATH=() BL_QUIET=()
+declare -A bl_seen=()
+add_block_root() { # NAME PATH QUIET
+    local p
+    [[ -d $2 ]] || return 0
+    p=$(phys_of "$2")
+    [[ -z ${bl_seen[$p]:-} ]] || return 0
+    bl_seen[$p]=1
+    BL_NAME+=("$1"); BL_PATH+=("$2"); BL_QUIET+=("$3")
+}
+for ((i = 0; i < ${#M_NAME[@]}; i++)); do add_block_root "${M_NAME[i]}" "${M_PATH[i]}" 0; done
+if ((have_members)); then
+    while IFS=$'\t' read -r _p bname bpath; do
+        [[ -n $bname ]] || continue
+        add_block_root "$bname(disabled)" "$bpath" 1
+    done <<<"$(printf '%s' "$members_all" | to_records | dedupe_paths)"
+fi
+for n in "${!map_this[@]}"; do
+    [[ -z ${known_name[$n]:-} && -n ${map_row[$n]:-} ]] && add_block_root "$n(map-only)" "${map_row[$n]}" 1
+done
+for ((i = 0; i < ${#BL_NAME[@]}; i++)); do
+    classify_file "${BL_NAME[i]}" "${BL_PATH[i]}/$PLAN/BLOCKED.md" "${BL_QUIET[i]}"
     while IFS= read -r bf; do
         [[ -n $bf ]] || continue
         sname=${bf%/BLOCKED.md}; sname=${sname##*/}
-        classify_file "${M_NAME[i]}/$sname" "$bf"
-    done < <(find "${M_PATH[i]}/$PLAN/sisters/" -mindepth 2 -maxdepth 2 -name BLOCKED.md 2>/dev/null | sort)
+        classify_file "${BL_NAME[i]}/$sname" "$bf" "${BL_QUIET[i]}"
+    done < <(find "${BL_PATH[i]}/$PLAN/sisters/" -mindepth 2 -maxdepth 2 -name BLOCKED.md 2>/dev/null | sort)
 done
 paren="$B_CLEAR clear"
 ((B_UNCL == 0)) || paren+=", $B_UNCL unclassified: $B_UNCL_TXT"
-if ((B_OPEN == 0)); then
+((B_UNCL_Q == 0)) || paren+=", $B_UNCL_Q unclassified among disabled and map-only members"
+if ((B_OPEN == 0 && B_CONF == 0)); then
     say "blocks 0 open ($paren)"
 else
-    warn "blocks $B_OPEN open ($paren)"
+    conf_txt=''
+    ((B_CONF == 0)) || conf_txt=", $B_CONF in conflict"
+    warn "blocks $B_OPEN open$conf_txt ($paren)"
     printf '%s' "$B_OPEN_LINES" | clean
-    attn=$((attn + B_OPEN))
+    attn=$((attn + B_OPEN + B_CONF))
 fi
 
 # --------------------------------------------------------------------- stall
@@ -568,13 +677,22 @@ if ((${#M_NAME[@]} > 0)); then
     for ((i = 0; i < ${#M_NAME[@]}; i++)); do
         [[ ${M_PATH[i]} -ef $top ]] || roots+=("${M_PATH[i]}")
     done
-    stall_out=''
+    stall_out='' stall_err=''
     stall_rc=0
+    stall_errf=$(mktemp) || stall_errf=/dev/null
+    trap '[[ $stall_errf == /dev/null ]] || rm -f "$stall_errf"' EXIT
     if ((${#roots[@]} > 0)); then
-        stall_out=$(timeout 60 "$STALL_CHECK" "${roots[@]}" 2>&1 </dev/null) || stall_rc=$?
+        stall_out=$(timeout 60 "$STALL_CHECK" "${roots[@]}" 2>"$stall_errf" </dev/null) || stall_rc=$?
+        stall_err=$(sed -n '1p' "$stall_errf" 2>/dev/null)
     fi
     if ((stall_rc == 2 || stall_rc == 3 || stall_rc == 4 || stall_rc == 124 || stall_rc == 126 || stall_rc == 127)); then
-        say "stall unavailable (exit $stall_rc: $(tidy 160 "$(printf '%s\n' "$stall_out" | sed -n '1p')"))"
+        # Lines printed before the failure still count: a stall found is a finding.
+        while read -r skind rest; do
+            case $skind in
+                STALLED|UNREADABLE|AMBIGUOUS) warn "stall $(tidy 200 "$skind $rest")" ;;
+            esac
+        done <<<"$stall_out"
+        say "stall unavailable (exit $stall_rc: $(tidy 160 "${stall_err:-$(printf '%s\n' "$stall_out" | sed -n '1p')}"))"
     elif ((${#roots[@]} > 0)); then
         declare -A sc=()
         quiet=0

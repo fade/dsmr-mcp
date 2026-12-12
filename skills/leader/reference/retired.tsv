@@ -5,7 +5,7 @@
 59-61	Read only what the summary does not carry: the Current Position section of `STATE.md` at the offset
 124-128	Its `routing-mod` line is the check: `ok`, or a first-reply line as below.
 149	The `drift` line runs `gsd-drift.sh` on this repo. **Name each `! OFF-PROCESS` line (sha, subject) in your first reply.** `UNACCOUNTED`: check its `in-flight` plan first. `NO-GSD` is an answer. `window since`: unreliable; say so.
-200-221	The summary's `roster` section reads the fleet's own config (`fleet-member.sh list`), each repository
+200-221	The summary's `roster` section takes its members from the launcher's dry run (`members=launcher`), else
 226-227	dependency-fork repos legitimately have agents without being members. A repo outside both the config
 340-343	A **worktree sister** (git worktree, registered as `sisters/<name>/` in the planning bucket) parks out of the loop's sight. The summary's `wt MEMBER/NAME STATE` lines check each; a state other than `OK` starts with `! `.
-400-407	The summary's `blocks` line reads every member's `BLOCKED.md` and each worktree sister's. Open asks print
+400-407	The summary's `blocks` line reads the `BLOCKED.md` of every member of record (disabled and map-only

@@ -51,6 +51,46 @@ blocked-appended-after-discharged.md
   line, then the stanza of blocked-open.md. It stands for a new ask written
   straight under a discharged one.
 
+blocked-discharged-heading.md and blocked-struck-heading.md read as a conflict,
+not as clear: their discharge word sits at the end of the heading, not first.
+
+blocked-heading-discharged.md
+  The blocked-discharged-heading.md excerpt with one edit: the heading now
+  opens with DISCHARGED ("## DISCHARGED 2026-09-11 - 2. alpha was down in this
+  tree"), the form a status line takes.
+
+blocked-head-zero.md
+  Source: the head of the gamma live file (first line, 2026-10-13 stamp). Edits:
+  the host names and bus sequence text were neutralised, and a title line was
+  added. A zero-open statement and nothing else; the test places it above a
+  stanza to make the conflict shape.
+
+blocked-was-blocked-stanza.md
+  The stanza of blocked-was-blocked.md (lines 3-6), without its status line.
+
+blocked-discharged-stanza.md
+  The stanza of blocked-discharged-inside.md with its own DISCHARGED line,
+  without the status block and with no heading above it.
+
+blocked-ask-fenced.md
+  Source: the open ask of the alpha live file, written inside a code fence in
+  the form the worker skill's template shows (sisters copy the fence). Edits:
+  phase and plan numbers dropped, paths neutralised.
+
+blocked-ask-indented.md
+  Source: a stanza indented four spaces in the beta (leader) live file. Edits:
+  names and a tool name neutralised, one commit sha dropped.
+
+blocked-ask-pre-cleared.md
+  Source: a stanza of the delta live file whose NEEDS line reads "first
+  pre-cleared invocation". The heading above it, which carries a discharge
+  word, was left out. Edits: host and user names neutralised.
+
+blocked-conflict.md
+  Source: the gamma live file, the 2026-09-11 stamp paragraph and two of its
+  stanzas, which carry no discharge line while the stamp says none is open.
+  Edits: counts and names neutralised, the stanzas shortened.
+
 blocked-reads-waiting.md
   Source: the zeta file, lines 1-15. The statement that no block is open
   appears only past line 12 of the file (line 13 of the live file). Edits:
@@ -102,6 +142,10 @@ sisters-show-valis.out and sisters-show-dsmr-mcp.out
   /home/op/ws replaced by its scratch workspace. The "(wait Ns)" line starts
   with two spaces, as a member line does, so it proves the parser stops at the
   blank line.
+
+The default launcher answer of a test run is sisters-show-dsmr-mcp.out with
+its member lines replaced by the test fleet's six members, in the recorded
+column layout.
 
 States with no capture of the launcher: a failing launcher, an empty answer, an
 answer with no member section, and an answer for another fleet are stubs (exit

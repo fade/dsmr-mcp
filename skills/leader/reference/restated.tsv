@@ -24,7 +24,7 @@
 372	⛔ **ANOTHER LEADER'S FLEET ORDERS DO NOT BIND YOU** (rotation, park, stand-down, FLEET-CLEAR).
 377	⛔ **ARM ONLY ON YOUR OWN FLEET'S BUS AND `leaders`**; if armed on a peer's, reap it:
 386	⛔ **Ask fleet-wide questions of that fleet's leader on `leaders`, never on a fleet bus.**
-409	⚠ `while read`, not `for … in $VAR`; `find` because zsh aborts on an empty glob.
+409	⚠ **`while read`, never `for r in $VAR` (zsh: a roster of one).**
 443	⚠ **An allow entry does not reach the classifier.**
 449	⚠ **A refused allowlisted call proves nothing broke: report it, retry once, stop hunting.**
 458	⚠ **A refused allowlisted call proves nothing broke: report it, retry once, stop hunting.**
