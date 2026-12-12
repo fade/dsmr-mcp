@@ -15,6 +15,7 @@
 
 (defpackage #:dsmr-mcp/tests/memory/memory-search-tool-test
   (:use #:cl #:zebra)
+  (:local-nicknames (#:jzon #:com.inuoe.jzon))
   ;; Importing the class forces the tool file to load, which registers it.
   (:import-from #:dsmr-mcp/src/tools/memory-search
                 #:memory-search-tool)
@@ -25,7 +26,11 @@
                 #:make-ht)
   (:import-from #:dsmr-mcp/src/state
                 #:make-session
-                #:get-tool-instance)
+                #:get-tool-instance
+                #:initialized-p
+                #:*current-session-id*)
+  (:import-from #:dsmr-mcp/src/protocol
+                #:process-json-line)
   (:import-from #:dsmr-mcp/src/memory
                 #:*claude-config-dir*
                 #:*search-time-limit*
@@ -294,6 +299,99 @@ invents one for it."
           (sort (mapcar (lambda (r) (gethash "store" r)) (%results payload))
                 #'string<))
       (true (search "-other-store/theirs.md" (%content-text payload))))))
+
+(define-test store-argument-needs-scope-all
+  "A store argument with scope project, given or defaulted, is an argument
+error, since that scope already names one store. With scope all the same
+argument is accepted and confines the search, and a store that does not
+exist is reported in the text as not found."
+  (with-tool-fixture (tmp repo store)
+    (%plant tmp store "mine.md" :name "mine" :body "a planted term
+")
+    (%plant tmp "-other-store" "theirs.md" :name "theirs" :body "a planted term
+")
+    (dolist (payload (list (%call repo "query" "planted" "store" store)
+                           (%call repo "query" "planted" "scope" "project"
+                                       "store" store)))
+      (is eq t (gethash "isError" payload))
+      (is string= "invalid-argument" (gethash "error_type" payload))
+      (false (gethash "results" payload)))
+    (let ((payload (%call repo "query" "planted" "scope" "all"
+                               "store" "-other-store")))
+      (false (gethash "isError" payload))
+      (is equal '("theirs") (mapcar (lambda (r) (gethash "name" r))
+                                    (%results payload))))
+    (let ((payload (%call repo "query" "planted" "scope" "all"
+                               "store" "-no-such-store")))
+      (is = 0 (gethash "count" payload))
+      (true (search "-no-such-store" (%content-text payload)))
+      (true (search "not found" (%content-text payload))))))
+
+(define-test structured-output-matches-text
+  "The result carries structuredContent holding exactly results, count,
+total_matches, limited and coverage, each equal to the same key at the top of
+the result, and it survives a JSON round trip. The text content keeps its
+summary line."
+  (with-tool-fixture (tmp repo store)
+    (%plant tmp store "a.md" :name "a" :body "a planted term
+")
+    (%plant tmp store "b.md" :name "b" :body "a planted term
+")
+    (let* ((payload (%call repo "query" "planted"))
+           (structured (gethash "structuredContent" payload))
+           (keys '("count" "coverage" "limited" "results" "total_matches")))
+      (true (hash-table-p structured))
+      (when (hash-table-p structured)
+        (is equal keys
+            (sort (loop for k being the hash-keys of structured collect k)
+                  #'string<))
+        (dolist (key keys)
+          (is equalp (gethash key payload) (gethash key structured)
+              "~A matches the top-level key" key))
+        (let ((parsed (gethash "structuredContent"
+                               (jzon:parse (jzon:stringify payload)))))
+          (is = 2 (gethash "count" parsed))
+          (is = 2 (length (gethash "results" parsed)))
+          (is eq nil (gethash "limited" parsed))))
+      (is string= "2 of 2 matching pages for \"planted\" (scope project, 1 store searched, 2 pages scanned, 0 skipped)."
+          (%line-containing (%content-text payload) "matching pages")))))
+
+(define-test tools-list-declares-output-schema
+  "The whole tools/list response parses, memory-search's descriptor carries an
+object outputSchema naming the structured keys, and no other descriptor
+carries one."
+  (let* ((session (make-session :id "memory-search-tools-list"))
+         (*current-session-id* "memory-search-tools-list"))
+    ;; Marked initialized directly: the initialize reply names the server
+    ;; version, which needs the whole server loaded, and this leaf loads only
+    ;; the protocol layer and the tools it imports.
+    (setf (initialized-p session) t)
+    (let* ((response (jzon:parse
+                      (process-json-line
+                       "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}"
+                       session)))
+           (tools (gethash "tools" (gethash "result" response)))
+           (search-tool (and (vectorp tools)
+                             (find "memory-search" tools
+                                   :key (lambda (d) (gethash "name" d))
+                                   :test #'equal))))
+      (true (vectorp tools))
+      (true search-tool)
+      (when search-tool
+        (let ((schema (gethash "outputSchema" search-tool)))
+          (true (hash-table-p schema))
+          (when (hash-table-p schema)
+            (is string= "object" (gethash "type" schema))
+            (is equal '("count" "coverage" "limited" "results" "total_matches")
+                (sort (loop for k being the hash-keys of (gethash "properties" schema)
+                            collect k)
+                      #'string<)))))
+      (when (vectorp tools)
+        (is equal '()
+            (loop for d across tools
+                  when (and (nth-value 1 (gethash "outputSchema" d))
+                            (not (equal "memory-search" (gethash "name" d))))
+                    collect (gethash "name" d)))))))
 
 (define-test missing-store-text-says-nothing-searched
   "An absent project store is not an error, and both the coverage and the

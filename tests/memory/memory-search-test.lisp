@@ -134,6 +134,47 @@ matching page in another store is not returned."
       (is string= "all" (%coverage outcome :scope))
       (is = 2 (length (%coverage outcome :stores))))))
 
+(define-test store-argument-confines-search
+  "With scope all, a store argument returns only that store's pages, and the
+coverage lists that store alone and records it as found. The same search
+without the argument finds all three pages, so the confinement is not an
+empty search."
+  (with-search-fixture (tmp repo store)
+    (dolist (name '("-store-a" "-store-b" "-store-c"))
+      (%plant tmp name (format nil "~A.md" name) :name name :body "a needle here
+"))
+    (is = 3 (outcome-total (search-memory "needle" :scope "all" :session-root repo)))
+    (let ((outcome (search-memory "needle" :scope "all" :session-root repo
+                                           :store "-store-b")))
+      (is equal '("-store-b.md") (%hit-files outcome))
+      (is equal '("-store-b")
+          (mapcar (lambda (record) (getf record :name)) (%coverage outcome :stores)))
+      (is equal "-store-b" (getf (%coverage outcome :store) :name))
+      (is eq t (getf (%coverage outcome :store) :found)))))
+
+(define-test store-argument-reads-nothing-scope-all-would-not
+  "A store name holding a slash, a dot-dot or a leading dot, an empty name,
+and a well-formed name of no existing store all search nothing, signal
+nothing, and leave the store recorded as not found. A dot-named store with a
+matching page exists, so a name that reached it would show a hit. The
+well-formed name of a real store finds its page, so the zeros are not an
+empty fixture."
+  (with-search-fixture (tmp repo store)
+    (%plant tmp "-store-b" "b.md" :name "b" :body "a needle here
+")
+    (%plant tmp ".hidden" "h.md" :name "h" :body "a needle here
+")
+    (is = 1 (outcome-total (search-memory "needle" :scope "all" :session-root repo
+                                                   :store "-store-b")))
+    (dolist (name '(".hidden" ".." "../-store-b" "-store-b/../-store-b"
+                    "-store-b/memory" "" "-no-such-store"))
+      (let ((outcome (search-memory "needle" :scope "all" :session-root repo
+                                             :store name)))
+        (is = 0 (outcome-total outcome) "~S finds nothing" name)
+        (is equal '() (%coverage outcome :stores) "~S lists no store" name)
+        (is equal name (getf (%coverage outcome :store) :name))
+        (false (getf (%coverage outcome :store) :found) "~S is not found" name)))))
+
 (define-test scope-all-needs-a-root
   "Scope all with no session root signals, as scope project does, rather
 than reading every project's store for a caller with no project."
