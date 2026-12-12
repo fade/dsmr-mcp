@@ -1,5 +1,5 @@
 {
   "name": "subagent-routing",
   "version": "0.7.0",
-  "description": "Sets a subagent's agent type, model, and effort by role when it spawns, logs each decision, and, in a session that opts in, recalls into its brief the decisions on record for its area and the work-product standards."
+  "description": "Sets a subagent's agent type, model, and effort by role when it spawns, logs each decision, and, in a session that opts in, recalls into its brief the decisions on record for its area and the work-product standards, and holds a dispatch once to show the records on its target."
 }

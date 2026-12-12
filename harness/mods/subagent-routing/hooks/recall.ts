@@ -154,6 +154,8 @@ const STOPWORDS: ReadonlySet<string> = new Set([
 ])
 
 const LOCUS_LINE = /^[ \t]*Locus:[ \t]*(.+)$/m
+// The line that marks a bus message as a dispatch: `Locus:` opening a line, with text after it.
+const DISPATCH_LOCUS = /^Locus:[ \t]*\S/m
 // An absolute path: a slash, not two, after the text's start, whitespace, a
 // bracket, a quote, a backtick, or an equals sign.
 const ABSOLUTE_PATH = /(?<=^|[\s(<[{`'"=])\/(?!\/)[^\s`'"()<>[\]{},;|]+/g
@@ -171,6 +173,15 @@ const INTRO = [
 /** The memory store name of `repository`: every character outside A-Z, a-z and 0-9 becomes a hyphen. */
 export function storeName(repository: string): string {
   return repository.replace(/[^A-Za-z0-9]/g, '-')
+}
+
+/**
+ * Whether a bus message is a dispatch: `to` names one recipient and
+ * `message` has a line that opens with `Locus:` followed by text. A
+ * broadcast, and a message with no such line, is not a dispatch.
+ */
+export function isDispatch(to: unknown, message: unknown): boolean {
+  return typeof to === 'string' && to.trim() !== '' && typeof message === 'string' && DISPATCH_LOCUS.test(message)
 }
 
 /**

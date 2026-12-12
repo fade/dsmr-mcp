@@ -32,6 +32,13 @@
 // or cannot reach dsmr-mcp leaves the prompt as it was. Every spawn line
 // records what recall did. `/subagent-routing recall <file>` prints the block
 // for the brief in a file.
+//
+// Behind the same gate, the main loop's first bus-publish of a dispatch (a
+// message to one recipient with a `Locus:` line) whose locus has records is
+// refused once with those records; the same message to the same recipient
+// on the same bus, published again within HOLD_WINDOW_MS, goes out. Every
+// other publish, and any publish whose recall fails or runs out of time,
+// goes out on the first call. Each gated publish writes one `hold` line.
 
 import type { AgentSpawnInput, AgentSpawnResult, EngineInterface, HookFailure, Register } from 'claude-code'
 import {
@@ -40,6 +47,7 @@ import {
   STANDARDS_SOURCE,
   STANDARDS_TYPES,
   hasStandards,
+  isDispatch,
   recall,
   standardsSection,
   type RecallIo,
@@ -491,7 +499,8 @@ async function record($: EngineInterface, configDir: string, line: SpawnLogLine,
 export function statusText(path: string, text: string): string {
   const lines = logLines(text)
   const loaded = lines.filter(l => l.event === 'loaded').at(-1)?.ts
-  const spawns = lines.filter(l => typeof l.toolUseId === 'string')
+  // A hold line carries a toolUseId and an event; a spawn line has no event.
+  const spawns = lines.filter(l => typeof l.toolUseId === 'string' && l.event === undefined)
   const count = (action: string): number => spawns.filter(l => l.action === action).length
   const [rewrote, cleared, unchanged, undecided, fellBack, refusedBoth, failed] = COUNTED.map(count)
   return (
@@ -569,6 +578,115 @@ async function recallCommand($: EngineInterface, file: string, io: RecallIo): Pr
   return r.block === null ? head : `${head}\n${r.block}`
 }
 
+/** How long a held dispatch waits for its re-publish; after that the same message is held anew. */
+const HOLD_WINDOW_MS = 15 * 60 * 1000
+
+/**
+ * - `held`: the publish was refused once, with the records on its locus.
+ * - `released`: the re-publish of a held dispatch; it went out.
+ * - `passed`: a dispatch whose locus has no terms or no hits; it went out.
+ * - `not-dispatch`: no recipient, or no `Locus:` line; it went out, unsearched.
+ * - `error`: recall or the hook failed; it went out.
+ * - `timeout`: recall ran past its budget; it went out.
+ */
+export type HoldOutcome = 'held' | 'released' | 'passed' | 'not-dispatch' | 'error' | 'timeout'
+
+/** One line of the log for a gated bus-publish. It never carries the message. */
+export type HoldLogLine = {
+  ts: string
+  session: string
+  toolUseId: string
+  event: 'hold'
+  outcome: HoldOutcome
+  /** The recipient; empty for a broadcast. */
+  to: string
+  repository: string | null
+  terms: string[]
+  /** Paths of the memory pages shown. */
+  pages: string[]
+  /** `path:line` of each record heading shown. */
+  records: string[]
+  ms: number
+  version: string
+}
+
+// Each dispatch held and not yet re-published, keyed by bus, recipient and
+// message, with the time it was held.
+const holds = new Map<string, number>()
+
+function holdKey(bus: unknown, to: unknown, message: string): string {
+  return `${typeof bus === 'string' ? bus : ''}\u0000${typeof to === 'string' ? to : ''}\u0000${message}`
+}
+
+/** What the hold does with one gated publish, and the deny text when it holds it. */
+type HoldVerdict = { outcome: HoldOutcome; recalled: RecallResult; deny?: string }
+
+/**
+ * The verdict on one main-loop bus-publish with the gate on. Holds only a
+ * dispatch whose locus has hits and that was not held in the last
+ * HOLD_WINDOW_MS; never rejects, and any failure lets the publish out.
+ */
+async function holdVerdict($: EngineInterface, bus: unknown, to: unknown, message: unknown): Promise<HoldVerdict> {
+  if (!isDispatch(to, message) || typeof message !== 'string') return { outcome: 'not-dispatch', recalled: noRecall('off') }
+  try {
+    const now = await $.clock.now().catch(() => Date.now())
+    for (const [k, at] of holds) if (now - at > HOLD_WINDOW_MS) holds.delete(k)
+    const key = holdKey(bus, to, message)
+    if (holds.has(key)) {
+      holds.delete(key)
+      return { outcome: 'released', recalled: noRecall('off') }
+    }
+    const { config, home } = await configDirOf($, [])
+    const sessionRoot = await $.session.root().catch(() => undefined)
+    const dirs = ioDirs(config, home, sessionRoot ?? (await $.session.cwd()))
+    const r = await recallWithin($, message, undefined, sessionRoot, recallIo($, dirs.configDir, dirs.homeDir))
+    if (r.outcome === 'error' || r.outcome === 'timeout') return { outcome: r.outcome, recalled: r }
+    if (r.outcome !== 'injected' || r.block === null) return { outcome: 'passed', recalled: r }
+    holds.set(key, now)
+    return {
+      outcome: 'held',
+      recalled: r,
+      deny:
+        `Held once for an identification check. This dispatch names ${r.terms.join(', ')} in ` +
+        `${r.repository ?? 'an unknown repository'}; these records bear on it:\n${r.block}\n` +
+        'If the dispatch still stands, publish it again unchanged and it goes out.',
+    }
+  } catch (err) {
+    return { outcome: 'error', recalled: { ...noRecall('error'), reason: messageOf(err) } }
+  }
+}
+
+/** Writes the hold line for one gated publish. Never rejects. */
+async function recordHold($: EngineInterface, toolUseId: string, to: unknown, verdict: HoldVerdict): Promise<void> {
+  try {
+    const session = await $.session.id()
+    if (!SAFE_NAME.test(session)) return
+    const { config, home } = await configDirOf($, [])
+    const { configDir } = ioDirs(config, home, await $.session.cwd())
+    const r = verdict.recalled
+    const line: HoldLogLine = {
+      ts: new Date().toISOString(),
+      session,
+      toolUseId,
+      event: 'hold',
+      outcome: verdict.outcome,
+      to: typeof to === 'string' ? to : '',
+      repository: r.repository,
+      terms: r.terms,
+      pages: r.pages,
+      records: r.records,
+      ms: r.ms,
+      version: VERSION,
+    }
+    const appended = await appendLine($, logPath(configDir, session), line)
+    if (appended.failure !== undefined) {
+      toastOnce($, `${session}\tlog`, `subagent-routing could not write its log, so spawns go unrecorded: ${appended.failure}`)
+    }
+  } catch {
+    // The publish goes on whether or not the line was written.
+  }
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const result = await next(e)
@@ -628,6 +746,21 @@ export const register: Register = on => {
     } finally {
       callEfforts.delete(e.tool_use_id)
     }
+  })
+
+  // The identification hold. A subagent's publish and a session without the
+  // gate pass untouched and write no line. The deny is returned without
+  // next, so the held publish never reaches the bus.
+  on('tool.call', { tool: 'mcp__dsmr-mcp__bus-publish' }, async ($, e, next) => {
+    if (e.tool !== 'mcp__dsmr-mcp__bus-publish' || e.agentId !== undefined) return next(e)
+    const recallOn = await $.env.get('DSMR_RECALL').then(
+      v => v === '1',
+      () => false,
+    )
+    if (!recallOn) return next(e)
+    const verdict = await holdVerdict($, e.bus, e.to, e.message)
+    await recordHold($, e.tool_use_id, e.to, verdict)
+    return verdict.deny === undefined ? next(e) : { deny: verdict.deny }
   })
 
   on('agent.offer', async ($, e, next) => {

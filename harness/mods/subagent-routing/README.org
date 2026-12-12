@@ -11,7 +11,9 @@ The mod also sets the effort of one agent type, =gsd-plan-checker=, on the
 Agent call that spawns it (see Effort). In a session that opts in, it appends
 to a subagent's brief the design decisions on record for the area the brief
 names, and gives a GSD executor or planner the work-product standards its own
-definition lacks (see Recall).
+definition lacks (see Recall). In the same session, it holds a dispatch to
+another session once, showing the records on its target, before the dispatch
+goes out (see Identification hold).
 
 In a project whose GSD configuration sets =planning.agents.specialized= to true,
 the mod refuses a =gsd-executor= spawn it cannot place. I made it refuse there
@@ -245,6 +247,58 @@ runs against the session root whether or not =DSMR_RECALL= is set, changes no
 spawn, and writes a =recall-command= line carrying the file to the log, which
 the spawn counts leave out.
 
+* Identification hold
+
+Behind the same gate, the mod holds a dispatch once so that the records on
+its target are in view before it goes out. A coordinating session that has
+forgotten the settled architecture of a system can send a fleet after the
+wrong target with full confidence, and it does not know to look. I made the
+check a hook rather than a step the session has to remember.
+
+A dispatch is a =bus-publish= from the main loop that names one recipient
+(=to= is set) and whose message has a line beginning =Locus:=. On the first
+publish of a dispatch, the mod runs recall on the message, as for a brief, in
+the repository of the session root unless the message names an absolute path
+in another. When recall finds records, the publish is refused, and the refusal
+reads =Held once for an identification check=, names the terms and the
+repository, and carries the recall block. Publish the same message to the
+same recipient on the same bus again, unchanged, within 15 minutes, and it
+goes out. Change it, and it is a new dispatch.
+
+These go out on the first publish, unsearched:
+
+- a broadcast, which names no recipient;
+- an acknowledgement, a status line, or a reply, which carries no =Locus:= line;
+- a publish from a subagent;
+- any publish in a session where =DSMR_RECALL= is not =1=.
+
+A dispatch also goes out on the first publish when its locus has no terms or
+no hits, or when recall fails or runs past its 4,000 ms. The hold never
+refuses a message twice, and never refuses one because of its own failure.
+
+The test for a dispatch can be wrong in two ways:
+
+- a dispatch sent without its =Locus:= line goes out unchecked. This is the
+  costly error. The leader skill makes the line part of every dispatch, and the
+  log records such a publish as =not-dispatch= with its recipient, so the
+  directed publishes that were not checked can be counted;
+- a routine message that happens to carry a =Locus:= line is held once and
+  goes out on the re-publish. This is the cheap error.
+
+Each gated publish writes one line to the session's log, with =ts=,
+=session=, =toolUseId=, =event= (=hold=), =outcome=, =to= (empty for a
+broadcast), =repository=, =terms=, =pages=, =records=, =ms=, and =version=.
+The line never carries the message. Its =outcome= is one of these:
+
+| Outcome        | Meaning                                                     |
+|----------------+-------------------------------------------------------------|
+| =held=         | refused once, with the records on its locus                 |
+| =released=     | the re-publish of a held dispatch; it went out              |
+| =passed=       | a dispatch whose locus has no terms or no hits; it went out |
+| =not-dispatch= | no recipient, or no =Locus:= line; it went out unsearched   |
+| =error=        | recall or the hook failed; it went out                      |
+| =timeout=      | recall ran past its budget; it went out                     |
+
 * The spawn log
 
 The mod writes each session's log to
@@ -290,6 +344,8 @@ fields:
 | =refused=       | no agent started: the mod refused a =gsd-executor= spawn it could not place in a specialized project, or the changed spawn and the spawn as requested were both refused |
 | =error=         | the mod failed, and the spawn proceeded                                                                                                                                 |
 
+A gated =bus-publish= writes a =hold= line instead (see Identification hold).
+
 A log about to pass 1,048,576 characters is moved aside to the first free name
 from =<session>.jsonl.1= to =<session>.jsonl.99=, and the new line starts a
 fresh log.
@@ -298,7 +354,7 @@ fresh log.
 
 Run =/subagent-routing= in a session to get one line: the mod's version, when it
 loaded, the path of the session's log, and this session's spawns counted by
-action.
+action. Hold lines are not counted as spawns.
 
 #+begin_example
 subagent-routing 0.7.0 loaded <time>; log <path>; this session: <n> spawns, <n> rewrote, <n> cleared-model, <n> unchanged, <n> cannot-decide, <n> fallback, <n> refused, <n> error
