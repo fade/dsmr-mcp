@@ -1,0 +1,11 @@
+# SKILL.md text retired on purpose: the bring-up summary command now does the job.
+# Format: <old line number> or <first>-<last> TAB <the SKILL.md line that now does the job>.
+# Numbers are lines of SKILL.md at b32fa70. Checked by scripts/skill-coverage.sh.
+53-56	bash ~/.claude/skills/leader/bringup-summary.sh
+59-61	Read only what the summary does not carry: the Current Position section of `STATE.md` at the offset
+124-128	Its `routing-mod` line is the check: `ok`, or a first-reply line as below.
+149	The `drift` line runs `gsd-drift.sh` on this repo. **Name each `! OFF-PROCESS` line (sha, subject) in your first reply.** `UNACCOUNTED`: check its `in-flight` plan first. `NO-GSD` is an answer. `window since`: unreliable; say so.
+200-221	The summary's `roster` section reads the fleet's own config (`fleet-member.sh list`), each repository
+226-227	dependency-fork repos legitimately have agents without being members. A repo outside both the config
+340-343	A **worktree sister** (git worktree, registered as `sisters/<name>/` in the planning bucket) parks out of the loop's sight. The summary's `wt MEMBER/NAME STATE` lines check each; a state other than `OK` starts with `! `.
+400-407	The summary's `blocks` line reads every member's `BLOCKED.md` and each worktree sister's. Open asks print

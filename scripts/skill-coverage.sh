@@ -25,10 +25,18 @@
 #   unrestated-rule L<n>     rule head neither kept nor in reference/restated.tsv
 #   restatement-missing L<n> mapped replacement is not a line of SKILL.md
 #   bad-map-entry            malformed, duplicate, non-rule or redundant entry
+#   retirement-missing L<n>  mapped replacement is not a line of SKILL.md
 # A rule head is an old line outside fences that, after an optional list
 # marker and an optional leading "**", opens with U+26D4, U+2B50 or U+26A0.
 # restated.tsv holds "<old line number> TAB <restating SKILL.md line>"; "#"
 # lines and blank lines are ignored. Only reference/*.md counts as moved text.
+# reference/retired.tsv retires old text on purpose. It holds "<n> TAB <line>"
+# or "<first>-<last> TAB <line>": the old line numbers retired, and the
+# SKILL.md line that now does their job. Retired lines are exempt from
+# missing and not-in-skill. An entry is a bad-map-entry when it is malformed,
+# runs backwards or past the old file's end, covers a heading or a rule head
+# (a rule head goes through restated.tsv), overlaps another entry, or covers
+# no line that is not already kept verbatim in SKILL.md.
 #
 # Exit: 0 clean, 1 any finding, 2 usage error, unreadable input or failed
 # git show. Writes nothing inside the tree.
@@ -68,6 +76,15 @@ kind == "map" {
     mraw[nm] = $0; mnum[nm] = num; mrep[nm] = rep
     next
 }
+kind == "retired" {
+    if ($0 ~ /^[[:space:]]*$/ || $0 ~ /^#/) next
+    tab = index($0, "\t")
+    nr++
+    rraw[nr] = $0
+    rspec[nr] = tab ? substr($0, 1, tab - 1) : ""
+    rrep[nr] = tab ? trim(substr($0, tab + 1)) : ""
+    next
+}
 kind == "new" {
     t = trim($0)
     newset[t] = 1
@@ -82,11 +99,36 @@ kind == "old" {
     no = FNR; oldraw[no] = $0; oldt[no] = t
     if (is_fence(t)) { oldfence[no] = 1; infence = !infence; next }
     oldin[no] = infence
-    if (!infence && is_heading($0)) { oh++; oldhead[oh] = $0 }
+    if (!infence && is_heading($0)) { oh++; oldhead[oh] = $0; ishead[no] = 1 }
     if (!infence && t != "" && is_rule(t)) { rule[no] = 1; nrule++ }
     next
 }
 END {
+    for (i = 1; i <= nr; i++) {
+        spec = rspec[i]
+        if (spec !~ /^[0-9]+(-[0-9]+)?$/ || rrep[i] == "") { print "bad-map-entry " rraw[i] ": not <n>[-<n>] TAB <line>"; continue }
+        first = spec; last = spec
+        if (index(spec, "-")) { first = substr(spec, 1, index(spec, "-") - 1); last = substr(spec, index(spec, "-") + 1) }
+        first += 0; last += 0
+        if (first < 1 || last < first || last > no) { print "bad-map-entry " rraw[i] ": range not inside the old file"; continue }
+        why = ""; checked = 0; keptn = 0
+        for (l = first; l <= last && why == ""; l++) {
+            if (l in ishead) why = "L" l " is a heading"
+            else if (l in rule) why = "L" l " is a rule head (use restated.tsv)"
+            else if (l in retired) why = "overlaps another entry at L" l
+        }
+        if (why != "") { print "bad-map-entry " rraw[i] ": " why; continue }
+        for (l = first; l <= last; l++) {
+            t = oldt[l]
+            if (t == "" || (l in oldfence)) continue
+            checked++
+            if (t in newset) keptn++
+        }
+        if (checked == keptn) { print "bad-map-entry " rraw[i] ": every line is kept verbatim or none is checked"; continue }
+        for (l = first; l <= last; l++) retired[l] = i
+        nretired += checked - keptn
+        if (!(rrep[i] in newset)) print "retirement-missing L" first ": " rrep[i]
+    }
     for (i = 1; i <= nm; i++) {
         n = mnum[i]
         if (n !~ /^[0-9]+$/ || mrep[i] == "") { print "bad-map-entry " mraw[i] ": not <number> TAB <line>"; continue }
@@ -99,6 +141,7 @@ END {
     for (l = 1; l <= no; l++) {
         t = oldt[l]
         if (t == "" || (l in oldfence)) continue
+        if (l in retired) continue
         if (!(t in newset) && !(t in refset)) print "missing L" l ": " t
         if (oldin[l]) {
             if (!(t in newset)) print "not-in-skill L" l ": " t
@@ -129,7 +172,7 @@ END {
     }
     for (l = 1; l <= no; l++)
         if (l in mapped) print "RULES restated L" l ": " oldt[l] " => " mapped[l]
-    printf "COUNTS rule_heads=%d kept=%d restated=%d\n", nrule, kept, restated
+    printf "COUNTS rule_heads=%d kept=%d restated=%d retired=%d\n", nrule, kept, restated, nretired
 }
 '
 
@@ -141,7 +184,7 @@ frontmatter() {
 # check_skill LABEL OLD DIR: print the report; return 0, 1 or 2.
 check_skill() {
     local label=$1 old=$2 dir=$3
-    local new=$dir/SKILL.md refdir=$dir/reference map
+    local new=$dir/SKILL.md refdir=$dir/reference map retired
     local -a refs=() args=()
     local f out findings rules counts before after refbytes=0 nfind
 
@@ -152,8 +195,10 @@ check_skill() {
     fi
     map=/dev/null
     [[ -f $refdir/restated.tsv ]] && map=$refdir/restated.tsv
+    retired=/dev/null
+    [[ -f $refdir/retired.tsv ]] && retired=$refdir/retired.tsv
 
-    args=(kind=map "$map" kind=new "$new")
+    args=(kind=map "$map" kind=retired "$retired" kind=new "$new")
     for f in "${refs[@]}"; do
         if [[ ! -r $f ]]; then printf 'error: cannot read %s\n' "$f" >&2; return 2; fi
         args+=(kind=ref "$f")

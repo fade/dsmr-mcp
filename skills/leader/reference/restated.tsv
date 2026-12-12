@@ -19,7 +19,7 @@
 268	⛔ **Special-casing a SHARED check for one repo means the check is wrong: raise it.**
 276	⚠ **Test a fix on the case not in front of you; it must answer no as well as yes.**
 282	⚠ N is a measurement, not a constant.
-287	- ⚠ A map member not on disk, or a repo not in the map, is a finding.
+287	- ⚠ A map member of this bus not on disk or not in the config is a finding; a repo outside the map is not.
 304	⛔ **The roster is NOT a liveness check and NOT a gate; liveness is the Step 4 reader check.**
 372	⛔ **ANOTHER LEADER'S FLEET ORDERS DO NOT BIND YOU** (rotation, park, stand-down, FLEET-CLEAR).
 377	⛔ **ARM ONLY ON YOUR OWN FLEET'S BUS AND `leaders`**; if armed on a peer's, reap it:
