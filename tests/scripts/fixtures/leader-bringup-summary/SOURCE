@@ -1,0 +1,67 @@
+Fixtures for tests/scripts/leader-bringup-summary-test.sh.
+
+The test also replays recorded files that live beside other tests; their
+provenance is in the SOURCE files there:
+  tests/scripts/fixtures/bus-watch-check-live-live.out (and -dead, -unknown)
+  tests/scripts/fixtures/bus-watch-park/check-live-parked.out
+  tests/scripts/fixtures/host-status/live.out and not-installed.out
+
+BLOCKED fixtures
+----------------
+Each blocked-*.md is an excerpt of a BLOCKED file read from a live repository
+on 2026-12-12 (read only; nothing was written into any repository). Every
+excerpt was neutralised by hand: repository, host, bus, and person names became
+alpha, beta, gamma, delta, epsilon, theta, iota and op, with one mapping for the
+whole set; long dashes became hyphens; local paths became /home/op/ws/<name>;
+fingerprints, planning-directory paths, and numbering of internal work were
+dropped or replaced with letters. Dates, sequence numbers, and shas stayed.
+
+blocked-open.md
+  Source: the stanza under the "dsmr-mcp was down in this tree" heading in the
+  epsilon file (lines 14-25 of the live file). One documented edit: the heading
+  line above it, which carries the discharge marker, was left out, so the
+  stanza stands alone with no discharge word in or above it.
+
+blocked-discharged-inside.md
+  Source: the delta file, lines 1-8 (the status block that says nothing blocks
+  the repository) and the first stanza with its own DISCHARGED line (lines
+  26-35). Edits: the last line of the status block (a grep count) was
+  dropped, and a blank line was added between the status block and the
+  stanza.
+
+blocked-discharged-heading.md
+  Source: the epsilon file, line 1 and line 3 (the "Open blocks: 0." status
+  line), then the heading "2. ... DISCHARGED 2026-09-11" and the stanza under
+  it (lines 12-25). Shape: heading, blank line, stanza whose own text holds no
+  discharge word. One edit: the long dash in the heading became a hyphen.
+
+blocked-struck-heading.md
+  Source: the gamma file, line 1 (the "0 OPEN" head) and the stanza under the
+  heading "THE ORIGINAL BLOCK, STRUCK" (lines 61-72 of the live file). Edits:
+  the SCOPE lines of the stanza were left out, and the two stanza paths were
+  neutralised.
+
+blocked-was-blocked.md
+  Source: the eta file, lines 1-6. The stanza opens with "WAS BLOCKED:", not
+  "BLOCKED:", at column 0. Edits: fingerprint and key-id text dropped from the
+  WHY and SCOPE lines, store paths neutralised.
+
+blocked-appended-after-discharged.md
+  Composition of two recorded excerpts: blocked-discharged-inside.md, one blank
+  line, then the stanza of blocked-open.md. It stands for a new ask written
+  straight under a discharged one.
+
+blocked-reads-waiting.md
+  Source: the zeta file, lines 1-15. The statement that no block is open
+  appears only past line 12 of the file (line 13 of the live file). Edits:
+  internal numbering in the READS-WAITING lines was replaced with R1 to R6, and
+  the person name became op.
+
+blocked-zero-open.md
+  Source: the whole of a four-line live file from a small library repository
+  (cl-kademlia in the live tree). Edits: bus and host names neutralised.
+
+Not captured: no live BLOCKED file shows a stanza that is open in a worktree
+sister's directory, so that case reuses blocked-open.md under a sisters
+directory made by the test. No live file carries a terminal escape sequence;
+the test writes one on purpose.
