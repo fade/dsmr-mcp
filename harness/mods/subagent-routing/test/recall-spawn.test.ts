@@ -1,0 +1,285 @@
+// Recall in the spawn hook: what reaches the subagent's prompt with
+// DSMR_RECALL on and off, when the search hangs or fails, through a
+// fallback, and from the recall subcommand; and that recall never changes
+// how a spawn is routed.
+//
+// Sources of the fixtures: the brief is test/fixtures/recall/briefs.ts,
+// written for the tests; the memory-search replies are the captures in
+// test/fixtures/recall/search-*.ts (see that folder's SOURCE). The project
+// config, plan and agent definitions are planted.
+
+import { expect, test, type Engine } from 'claude-code/testing'
+import type { AgentSpawnInput, McpToolResult, On } from 'claude-code'
+import { statusText } from '../hooks/register'
+import { ABSOLUTE } from './fixtures/recall/briefs'
+import ledger from './fixtures/recall/search-ledger'
+import settlement from './fixtures/recall/search-settlement'
+
+const SID = '11111111-2222-3333-4444-555555555555'
+const CONFIG = '/home/op/.claude'
+const ALPHA = '/home/op/ws/alpha'
+const LOG = `${CONFIG}/logs/subagent-routing/${SID}.jsonl`
+// The planning directory gsd-core reads, named once.
+const PLANNING_DIR = '.planning'
+const PROJECT_CONFIG = `${ALPHA}/${PLANNING_DIR}/config.json`
+const PLAN = `${ALPHA}/${PLANNING_DIR}/phases/01-x/01-01-PLAN.md`
+const SPECIALIZED = JSON.stringify({ planning: { agents: { executor: 'lisp-developer', specialized: true } } })
+const LISP_DEFINITION = `${CONFIG}/agents/lisp-developer.md`
+const PAGES = `${CONFIG}/projects/-home-op-ws-alpha/memory`
+const BUDGET_MS = 4000
+
+type Capture = { query: string; response: { result: { content: unknown; structuredContent?: unknown } } }
+const CAPTURES: Capture[] = [ledger, settlement]
+
+/** How the stand-in dsmr-mcp answers memory-search. */
+type Mcp = 'captures' | 'never' | 'reject' | 'isError'
+
+type Eng = {
+  beneath: AgentSpawnInput[]
+  mcpCalls: { server: string; tool: string; args: Record<string, unknown> }[]
+  writes: string[]
+  lines: () => Record<string, unknown>[]
+  log: () => string
+  setRecall: (on: boolean) => void
+}
+
+/**
+ * Stand-in engine rooted at the alpha repository. `recall` sets DSMR_RECALL
+ * to 1; `files` are readable files and `dirs` existing directories;
+ * `deny(e, n)` refuses the nth spawn passed beneath when it returns a reason.
+ */
+function engine(
+  on: On,
+  opts: {
+    recall?: boolean
+    mcp?: Mcp
+    files?: Record<string, string>
+    dirs?: string[]
+    deny?: (e: AgentSpawnInput, n: number) => string | undefined
+  } = {},
+): Eng {
+  let recallOn = opts.recall === true
+  const files: Record<string, string> = { [LISP_DEFINITION]: '---\nname: lisp-developer\n---\n# Lisp\n', ...opts.files }
+  const dirs = [`${ALPHA}/.git`, ...(opts.dirs ?? [])]
+  const eng: Eng = {
+    beneath: [],
+    mcpCalls: [],
+    writes: [],
+    lines: () =>
+      log
+        .split('\n')
+        .filter(l => l.trim() !== '')
+        .map(l => JSON.parse(l) as Record<string, unknown>),
+    log: () => log,
+    setRecall: v => {
+      recallOn = v
+    },
+  }
+  let log = ''
+  on('env.get', (_$, e) => ({
+    value:
+      e.name === 'CLAUDE_CONFIG_DIR'
+        ? CONFIG
+        : e.name === 'HOME'
+          ? '/home/op'
+          : e.name === 'DSMR_RECALL' && recallOn
+            ? '1'
+            : undefined,
+  }))
+  on('session.cwd', () => ({ value: ALPHA }))
+  on('session.root', () => ({ value: ALPHA }))
+  on('session.id', () => ({ value: SID }))
+  on('fs.exists', (_$, e) => ({ value: e.path === LOG ? log !== '' : e.path in files || dirs.includes(e.path) }))
+  on('fs.read', (_$, e) => {
+    if (e.path === LOG) {
+      if (log === '') throw new Error(`ENOENT: ${e.path}`)
+      return { value: log }
+    }
+    const text = files[e.path]
+    if (text === undefined) throw new Error(`ENOENT: ${e.path}`)
+    return { value: text }
+  })
+  on('fs.list', (_$, e) => {
+    const dir = e.path ?? ''
+    if (!dirs.includes(dir)) throw new Error(`ENOENT: ${dir}`)
+    return { value: [] }
+  })
+  on('fs.write', (_$, e) => {
+    eng.writes.push(e.path)
+    if (e.path === LOG) log = e.text
+    return { value: undefined }
+  })
+  on('mcp.call', (_$, e) => {
+    eng.mcpCalls.push({ server: e.server, tool: e.tool, args: e.args })
+    const mode = opts.mcp ?? 'captures'
+    if (mode === 'never') return new Promise(() => undefined)
+    if (mode === 'reject') throw new Error('dsmr-mcp is not connected')
+    if (mode === 'isError') return { value: { content: [{ type: 'text', text: 'search-error' }], isError: true } }
+    const capture = CAPTURES.find(c => c.query === e.args.query)
+    const result = capture?.response.result
+    return {
+      value: {
+        content: (result?.content ?? []) as McpToolResult['content'],
+        isError: false,
+        structuredContent: result?.structuredContent ?? { results: [] },
+      },
+    }
+  })
+  on('agent.offer', () => ({ isOffered: true }))
+  on('settings.read', () => ({ value: {} }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('agent.spawn', (_$, e) => {
+    eng.beneath.push(e)
+    const deny = opts.deny?.(e, eng.beneath.length)
+    return deny === undefined ? { model: e.model ?? 'definition', agentId: 'a' } : { deny }
+  })
+  return eng
+}
+
+const spawn = (id: string, subagentType: string, prompt = ABSOLUTE, model?: string): AgentSpawnInput =>
+  ({
+    tool_use_id: id,
+    prompt,
+    description: 'd',
+    subagentType,
+    ...(model === undefined ? {} : { model }),
+    provider: { plugin: 'user', tier: 'user' },
+    parentModel: 'opus',
+    background: false,
+    fork: false,
+  }) as AgentSpawnInput
+
+async function offerAll($: { agent: { offer: (e: never) => Promise<unknown> } }): Promise<void> {
+  for (const agent of ['lisp-developer', 'shell-developer', 'gsd-executor']) {
+    await $.agent.offer({ agent, description: '', source: 'userSettings', provider: { plugin: 'user', tier: 'user' } } as never)
+  }
+}
+
+const lineOf = (eng: Eng, id: string): Record<string, unknown> => eng.lines().find(l => l.toolUseId === id) ?? {}
+const recallOf = (eng: Eng, id: string): Record<string, unknown> => (lineOf(eng, id).recall ?? {}) as Record<string, unknown>
+
+/** The command input as the test kit takes it; the engine stamps the rest. */
+type CommandArgs = Parameters<Engine['command']['run']>[0]
+
+const OPENING = `\n\n<recall repository="${ALPHA}">\n`
+
+test('gate-on-injects: with DSMR_RECALL=1 the prompt carries the block and the log says injected', async ($, on) => {
+  const eng = engine(on, { recall: true })
+  await $.agent.spawn(spawn('toolu_on', 'lisp-developer'))
+  const prompt = eng.beneath[0]?.prompt ?? ''
+  expect(prompt.startsWith(`${ABSOLUTE}${OPENING}`)).toBe(true)
+  expect(prompt.endsWith('\n</recall>')).toBe(true)
+  expect(prompt).toContain(`(${PAGES}/posting-order.md)`)
+  expect(eng.mcpCalls.map(c => [c.server, c.tool, c.args])).toEqual([
+    ['dsmr-mcp', 'memory-search', { query: 'ledger', scope: 'all', store: '-home-op-ws-alpha', hide_retired: true, limit: 5, context: 0 }],
+    ['dsmr-mcp', 'memory-search', { query: 'settlement', scope: 'all', store: '-home-op-ws-alpha', hide_retired: true, limit: 5, context: 0 }],
+  ])
+  const r = recallOf(eng, 'toolu_on')
+  expect(r.outcome).toBe('injected')
+  expect(r.repository).toBe(ALPHA)
+  expect(r.store).toBe('-home-op-ws-alpha')
+  expect(r.terms).toEqual(['ledger', 'settlement'])
+  expect(r.pages).toEqual([`${PAGES}/posting-order.md`, `${PAGES}/ledger-rounding.md`])
+  expect(typeof r.ms).toBe('number')
+})
+
+test('gate-off-unchanged: without DSMR_RECALL the prompt is byte-identical and nothing is searched', async ($, on) => {
+  const eng = engine(on)
+  await $.agent.spawn(spawn('toolu_off', 'lisp-developer'))
+  expect(eng.beneath[0]?.prompt).toBe(ABSOLUTE)
+  expect(eng.mcpCalls).toEqual([])
+  expect(recallOf(eng, 'toolu_off').outcome).toBe('off')
+})
+
+test('timeout-passes-unchanged: a search that never answers costs the budget, not the spawn', async ($, on) => {
+  const eng = engine(on, { recall: true, mcp: 'never' })
+  const started = Date.now()
+  await $.agent.spawn(spawn('toolu_slow', 'lisp-developer'))
+  const elapsed = Date.now() - started
+  expect(elapsed).toBeLessThan(BUDGET_MS + 500)
+  expect(eng.beneath[0]?.prompt).toBe(ABSOLUTE)
+  expect(recallOf(eng, 'toolu_slow').outcome).toBe('timeout')
+})
+
+test('failure-passes-unchanged: a rejected or failed search leaves the prompt and the routing as they were', async ($, on) => {
+  for (const mcp of ['reject', 'isError'] as const) {
+    const eng = engine(on, { recall: true, mcp })
+    await $.agent.spawn(spawn(`toolu_${mcp}`, 'lisp-developer', ABSOLUTE, 'opus'))
+    expect(eng.beneath.at(-1)?.prompt).toBe(ABSOLUTE)
+    expect(eng.beneath.at(-1)?.subagentType).toBe('lisp-developer')
+    expect(eng.beneath.at(-1)?.model).toBe(undefined)
+    expect(lineOf(eng, `toolu_${mcp}`).action).toBe('cleared-model')
+    expect(recallOf(eng, `toolu_${mcp}`).outcome).toBe('error')
+  }
+})
+
+test('routing-unchanged-by-recall: type, model and action are the same with recall on and off', async ($, on) => {
+  const planPrompt = `<files_to_read>\n- ${PLAN} (Plan)\n</files_to_read>\nFix the rounding in ${ALPHA}/src/ledger.lisp.`
+  const eng = engine(on, { files: { [PROJECT_CONFIG]: SPECIALIZED, [PLAN]: '---\nwave: 1\n---\n' } })
+  await offerAll($ as never)
+  const inputs: [string, string, string | undefined][] = [
+    ['gsd-executor', planPrompt, 'opus'],
+    ['gsd-executor', ABSOLUTE, 'opus'],
+    ['shell-developer', ABSOLUTE, 'sonnet'],
+    ['lisp-developer', ABSOLUTE, undefined],
+    ['Explore', ABSOLUTE, undefined],
+    ['general-purpose', ABSOLUTE, 'haiku'],
+  ]
+  let n = 0
+  for (const [type, prompt, model] of inputs) {
+    const outcome: Record<string, unknown>[] = []
+    for (const recallOn of [false, true]) {
+      eng.setRecall(recallOn)
+      const id = `toolu_route_${n++}`
+      const before = eng.beneath.length
+      const result = await $.agent.spawn(spawn(id, type, prompt, model))
+      const down = eng.beneath.length > before ? eng.beneath.at(-1) : undefined
+      outcome.push({
+        deny: result.deny !== undefined,
+        type: down?.subagentType ?? null,
+        model: down?.model ?? null,
+        action: lineOf(eng, id).action,
+      })
+    }
+    expect(outcome[1]).toEqual(outcome[0])
+  }
+  expect(inputs.length).toBeGreaterThanOrEqual(5)
+  // The plan-less gsd-executor spawn was refused, and the refusal did no recall work.
+  expect(recallOf(eng, 'toolu_route_3').outcome).toBe('not-run')
+  expect(eng.mcpCalls.length).toBeGreaterThan(0)
+})
+
+test('fallback-carries-prompt: a changed spawn refused beneath runs as requested with the same prompt', async ($, on) => {
+  const eng = engine(on, {
+    recall: true,
+    files: { [PROJECT_CONFIG]: SPECIALIZED, [PLAN]: '---\nwave: 1\n---\n' },
+    deny: (_e, n) => (n === 1 ? 'Agent type lisp-developer not found' : undefined),
+  })
+  await offerAll($ as never)
+  const prompt = `<files_to_read>\n- ${PLAN} (Plan)\n</files_to_read>\nFix the rounding in ${ALPHA}/src/ledger.lisp.`
+  await $.agent.spawn(spawn('toolu_fb', 'gsd-executor', prompt, 'opus'))
+  expect(eng.beneath.map(e => e.subagentType)).toEqual(['lisp-developer', 'gsd-executor'])
+  const [first, second] = eng.beneath.map(e => e.prompt)
+  expect(first?.startsWith(`${prompt}${OPENING}`)).toBe(true)
+  expect(second?.startsWith(`${prompt}${OPENING}`)).toBe(true)
+  expect(lineOf(eng, 'toolu_fb').action).toBe('fallback')
+  expect(recallOf(eng, 'toolu_fb').outcome).toBe('injected')
+})
+
+test('status-recall-command: /subagent-routing recall <file> prints the block; bare, the status line', async ($, on) => {
+  const brief = '/home/op/briefs/ledger.txt'
+  // DSMR_RECALL unset: the subcommand changes no spawn, so it runs regardless.
+  const eng = engine(on, { files: { [brief]: ABSOLUTE } })
+  const shown = await $.command.run({ command: 'subagent-routing', args: `recall ${brief}` } as CommandArgs)
+  const text = String(shown.text ?? '')
+  expect(text).toContain(`<recall repository="${ALPHA}">`)
+  expect(text).toContain('ledger, settlement')
+  expect(text).toContain(ALPHA)
+  const lines = eng.lines()
+  expect(lines.length).toBe(1)
+  expect(lines[0]?.event).toBe('recall-command')
+  expect(lines[0]?.file).toBe(brief)
+  expect('recall' in (lines[0] ?? {})).toBe(false)
+  const bare = await $.command.run({ command: 'subagent-routing', args: '' } as CommandArgs)
+  expect(bare.text).toBe(statusText(LOG, eng.log()))
+})
