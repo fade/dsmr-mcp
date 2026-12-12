@@ -50,7 +50,7 @@ WORKER_CORE_IMAGE ?= $(WORKER_CORE)
         deploy rollback register test-leaf qlot-lock test-build \
         test-worktree-sister install-worktree-sister check-worktree-sister test-lisp-edit-guard test-notification-filter \
         install-worktree-permissions check-worktree-permissions install-fleet-member check-fleet-member \
-        test-adopt-repo install-adopt-repo check-adopt-repo test-leader-bringup-summary
+        test-adopt-repo install-adopt-repo check-adopt-repo test-leader-bringup-summary test-agent-standards
 
 PREFIX ?= $(HOME)/.local
 BINDIR ?= $(PREFIX)/bin
@@ -584,6 +584,15 @@ test-adopt-repo:
 ##   after listing proves the summary writes nothing.
 test-leader-bringup-summary:
 	@$(TEST_UNSET_DSMR) bash tests/scripts/leader-bringup-summary-test.sh
+
+## test-agent-standards: check the work-product standards section in the agent definitions.
+##
+##   Both lisp-developer and shell-developer must carry the section,
+##   byte-identical, within its byte budget, with no long dash and no
+##   planning index. Planted copies in a scratch directory prove each of the
+##   identity, budget, dash, and leak checks can fail. Reads only this tree.
+test-agent-standards:
+	@$(TEST_UNSET_DSMR) bash tests/scripts/agent-standards-test.sh
 
 ## check-hooks: report where a deployed hook differs from this tree.
 ##
