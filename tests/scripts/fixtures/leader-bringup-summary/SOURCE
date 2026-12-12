@@ -1,0 +1,182 @@
+Fixtures for tests/scripts/leader-bringup-summary-test.sh.
+
+The test also replays recorded files that live beside other tests. The
+bus-watch-park and host-status directories each hold a SOURCE file with their
+provenance; the three bus-watch-check-live files have none:
+  tests/scripts/fixtures/bus-watch-check-live-live.out (and -dead, -unknown)
+  tests/scripts/fixtures/bus-watch-park/check-live-parked.out
+  tests/scripts/fixtures/host-status/live.out and not-installed.out
+
+BLOCKED fixtures
+----------------
+Each blocked-*.md is an excerpt of a BLOCKED file read from a live repository
+on 2026-12-12 (read only; nothing was written into any repository). Every
+excerpt was neutralized by hand: repository, host, bus, and person names became
+alpha, beta, gamma, delta, epsilon, zeta, eta, theta, iota, and op, with one mapping for the
+whole set; long dashes became hyphens; local paths became /home/op/ws/<name>;
+fingerprints, planning-directory paths, and numbering of internal work were
+dropped or replaced with letters. Dates, sequence numbers, and shas stayed.
+
+blocked-open.md
+  Source: the stanza under the "dsmr-mcp was down in this tree" heading in the
+  epsilon file (lines 14-25 of the live file). One documented edit: the heading
+  line above it, which carries the discharge marker, was left out, so the
+  stanza stands alone with no discharge word in or above it.
+
+blocked-discharged-inside.md
+  Source: the delta file, lines 1-8 (the status block that says nothing blocks
+  the repository) and the first stanza with its own DISCHARGED line (lines
+  26-35). Edits: the last line of the status block (a grep count) was
+  dropped, and a blank line was added between the status block and the
+  stanza.
+
+blocked-discharged-heading.md
+  Source: the epsilon file, line 1 and line 3 (the "Open blocks: 0." status
+  line), then the heading "2. ... DISCHARGED 2026-09-11" and the stanza under
+  it (lines 12-25). Shape: heading, blank line, stanza whose own text holds no
+  discharge word. One edit: the long dash in the heading became a hyphen.
+
+blocked-struck-heading.md
+  Source: the gamma file, line 1 (the "0 OPEN" head) and the stanza under the
+  heading "THE ORIGINAL BLOCK, STRUCK" (lines 61-72 of the live file). Edits:
+  the SCOPE lines of the stanza were left out, and the two stanza paths were
+  neutralized.
+
+blocked-was-blocked.md
+  Source: the eta file, lines 1-6. The stanza opens with "WAS BLOCKED:", not
+  "BLOCKED:", at column 0. Edits: fingerprint and key-id text dropped from the
+  WHY and SCOPE lines, store paths neutralized.
+
+blocked-appended-after-discharged.md
+  Composition of two recorded excerpts: blocked-discharged-inside.md, one blank
+  line, then the stanza of blocked-open.md. It stands for a new ask written
+  straight under a discharged one.
+
+blocked-discharged-heading.md and blocked-struck-heading.md read as a conflict,
+not as clear: their discharge word sits at the end of the heading, not first.
+
+blocked-heading-discharged.md
+  The blocked-discharged-heading.md excerpt with one edit: the heading now
+  opens with DISCHARGED ("## DISCHARGED 2026-09-11 - 2. alpha was down in this
+  tree"), the form a status line takes.
+
+blocked-head-zero.md
+  Source: the head of the gamma live file (first line, 2026-10-13 stamp). Edits:
+  the host names and bus sequence text were neutralized, and a title line was
+  added. A zero-open statement and nothing else; the test places it above a
+  stanza to make the conflict shape.
+
+blocked-was-blocked-stanza.md
+  The stanza of blocked-was-blocked.md (lines 3-6), without its status line.
+
+blocked-discharged-stanza.md
+  The stanza of blocked-discharged-inside.md with its own DISCHARGED line,
+  without the status block and with no heading above it.
+
+blocked-ask-fenced.md
+  Source: the open ask of the alpha live file, written inside a code fence in
+  the form the worker skill's template shows (sisters copy the fence). Edits:
+  internal numbering dropped, paths neutralized.
+
+blocked-ask-indented.md
+  Source: a stanza indented four spaces in the beta (leader) live file. Edits:
+  names and a tool name neutralized, one commit sha dropped.
+
+blocked-ask-pre-cleared.md
+  Source: a stanza of the delta live file whose NEEDS line reads "first
+  pre-cleared invocation". The heading above it, which carries a discharge
+  word, was left out. Edits: host and user names neutralized.
+
+blocked-conflict.md
+  Source: the gamma live file, the 2026-09-11 stamp paragraph and two of its
+  stanzas, which carry no discharge line while the stamp says none is open.
+  Edits: counts and names neutralized, the stanzas shortened.
+
+blocked-reads-waiting.md
+  Source: the zeta file, lines 1-15. The statement that no block is open
+  appears only past line 12 of the file (line 13 of the live file). Edits:
+  internal numbering in the READS-WAITING lines was replaced with R1 to R6, and
+  the person name became op.
+
+blocked-zero-open.md
+  Source: the whole of a four-line live file from a small library repository
+  (cl-kademlia in the live tree). Edits: bus and host names neutralized.
+
+Stall check and gh fixtures
+---------------------------
+stall-check.out
+  bash scripts/sister-stall-check.sh --state-dir <SCRATCH>/s
+  --capture-dir <SCRATCH>/c <eight live fleet roots and one disabled member's
+  root>, run read-only on 2026-12-12T17:03Z against the live kitty tabs, with
+  the state and capture directories under a scratch directory so the live
+  state directory stayed untouched. Exit 0. Stdout, byte for byte apart from
+  neutralizing: the nine directory names became alpha to india, one mapping,
+  and the window ids stayed. States present: IDLE (eight lines) and NOTAB
+  (one line). The test's stub prints, per root, the line whose second field is
+  the root's directory name.
+
+stall-unsupported.err
+  The same script with DSMR_KITTY_SOCKET_DIR pointing at an empty scratch
+  directory. Exit 3, nothing on stdout. The file is its stderr line with the
+  scratch path replaced by <SCRATCH>.
+
+stall-usage.err
+  The same script given --bogus. Exit 2, nothing on stdout. Its stderr line.
+
+gh-pr-count.out
+  gh pr list --state open --json number --jq length, run in this checkout on
+  2026-12-12 (gh version 2.107.0), exit 0. Stdout, byte for byte. The test's
+  count of three is this file with the digit edited.
+
+Launcher dry runs
+-----------------
+sisters-show-valis.out and sisters-show-dsmr-mcp.out
+  DSMR_SKIP_PREFLIGHT=1 ~/.local/bin/sisters.sh <fleet> show, run on
+  2026-12-12 (exit 0, nothing started), for the fleets valis and dsmr-mcp.
+  Each file is the first lines of the output: the DRY RUN line, the member
+  section (valis also has the "and every repository in" section), the blank
+  line, the host-check line, a blank line, the first kitten launch line and its
+  "(wait Ns)" line, then the final "N tab(s) would be opened" line, with the
+  middle launch lines omitted. Edits: the PATH= value became <PATH>, the kitty
+  socket became <KITTY-SOCKET>, and /home/fade became /home/op (workspace
+  /home/op/ws). Repository names are as recorded. The test replays them with
+  /home/op/ws replaced by its scratch workspace. The "(wait Ns)" line starts
+  with two spaces, as a member line does, so it proves the parser stops at the
+  blank line.
+
+The default launcher answer of a test run is sisters-show-dsmr-mcp.out with
+its member lines replaced by the test fleet's six members, in the recorded
+column layout.
+
+States with no capture of the launcher: a failing launcher, an empty answer, an
+answer with no member section, and an answer for another fleet are stubs (exit
+status, an empty file, the recorded file from its host-check line on, and a
+sed edit of the fleet name).
+
+Binary identity: each check-live and host-status file named at the top was
+recorded before this test existed; the SOURCE files beside the bus-watch-park
+and host-status fixtures name the binary. The live run of 2026-12-12 used
+~/.local/bin/dsmr-bus-watch from the release built from commit
+d3eea5ea69256622d59b8f199202e6cd037036ff. scripts/sister-stall-check.sh was
+the tree copy.
+
+States with no capture, derived or edited, never claimed as recorded:
+  STALLED, UNREADABLE, AMBIGUOUS, RUNNING, NOFRAME and CHANGING stall lines:
+    the live fleet showed only IDLE and NOTAB. The test derives STALLED,
+    UNREADABLE and AMBIGUOUS lines from the grammar in the usage text of
+    scripts/sister-stall-check.sh, by editing one IDLE line.
+  A --check-live answer with deaf=, verbs=absent, or a dead answer with
+    parked=1: appended to recorded lines following the --check-live usage text
+    in src/bus/watch.lisp (precedent: tests/scripts/fleet-member-test.sh). A
+    bus name edited in a recorded line stands for an answer from another bus.
+  --host-status with owner=client, memory pressure, or a stale service: single
+    sed edits of host-status/live.out. fixtures/host-status/SOURCE records that
+    none of these was captured.
+  A gh answer other than a count of zero, and a failing or absent gh: the
+    count is the recorded one with its digit edited; the failing cases are
+    stubs that exit 1 or are missing.
+
+Not captured: no live BLOCKED file shows a stanza that is open in a worktree
+sister's directory, so that case reuses blocked-open.md under a sisters
+directory made by the test. No live file carries a terminal escape sequence;
+the test writes one on purpose.

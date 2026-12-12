@@ -23,15 +23,18 @@ Why: reference/arming-and-listening.md
 ⛔ **Read the record before any analysis.**
 
 ```bash
-git rev-parse --short HEAD; git branch --show-current
-git status --porcelain --untracked-files=no | wc -l          # dirty TRACKED
-git log --branches --not --remotes --oneline | wc -l         # unpushed
-gh pr list --state open 2>/dev/null | wc -l                  # gh-checked NOW
+bash ~/.claude/skills/leader/bringup-summary.sh
 ```
 
-Then read `.planning/STATE.md` — the entry point. It either carries real GSD state (state the phase
-number out loud in your first reply) or names where state actually lives; both are valid, and a repo
-with no milestone is correctly served by the latter.
+It writes nothing itself and arms nothing (the stall check it calls saves screens in its own state
+directory), so arming above comes first. A line starting `! ` needs attention;
+exit 1 means at least one exists. Run it again before each report: it carries the footer items (watch,
+stall, host, blocks).
+
+Read only what the summary does not carry: the Current Position section of `STATE.md` at the offset
+its `state` line gives (`position=L<n>+<count>`), and `CURRENT-CONTEXT.md` when a `context` line
+appears. Read further only when the record and the repo disagree, or the head of `STATE.md` names
+where state lives. State the phase number in your first reply.
 
 ⚠ **Also read `.planning/CURRENT-CONTEXT.md` if it exists. It is a DIFFERENT document with a
 different job, and `/leader` alone will miss it.** A context rotation writes the in-flight handoff
@@ -52,17 +55,11 @@ Why: reference/state-records.md
 
 ### Is this repo running through GSD? Check it at bring-up
 
-Run both read-only checks before Step 2.
+The summary runs both read-only checks.
 
 **(a) The subagent-routing mod** (source `harness/mods/subagent-routing/`).
 
-```bash
-jq -e --arg want "$HOME/.claude/mods/subagent-routing" \
-  '(.["env"]["CLAUDE_CODE_PLUGIN_DIRS"] // "") | split(":") | map(sub("^\\s+"; "") | sub("/?\\s*$"; ""))
-   | any(. == $want or . == "~/.claude/mods/subagent-routing")' ~/.claude/settings.json \
-  && test -f ~/.claude/mods/subagent-routing/hooks/hooks.json \
-  && test -f ~/.claude/mods/subagent-routing/hooks/register.ts
-```
+Its `routing-mod` line is the check: `ok`, or a first-reply line as below.
 
 - jq fails: FIRST reply says `routing mod not enabled: CLAUDE_CODE_PLUGIN_DIRS has no ~/.claude/mods/subagent-routing entry`.
 - a file test fails: FIRST reply says `routing mod not installed: <missing file>`.
@@ -70,11 +67,9 @@ jq -e --arg want "$HOME/.claude/mods/subagent-routing" \
 
 **(b) Off-process drift.**
 
-```bash
-bash ~/.claude/skills/leader/gsd-drift.sh "$PWD"
-```
+The `drift` line runs `gsd-drift.sh` on this repo. **Name each `! OFF-PROCESS` line (sha, subject) in your first reply.** `UNACCOUNTED`: check its `in-flight` plan first. `NO-GSD` is an answer. `window since`: unreliable; say so.
 
-Repeat per Step 2 repo. **Name each `OFF-PROCESS` line (sha, subject) in your first reply.** `UNACCOUNTED`: check its `in-flight` plan first. `NO-GSD` is an answer. `window since`: unreliable; say so.
+The `drift-sisters` line counts each sister's drift. A sister's count is hers to account for: dispatch `gsd-drift.sh <her root>` to her.
 
 ## Step 2 — The fleet roster, DISCOVERED, then read from files
 
@@ -95,35 +90,18 @@ diff <(grep -oE '=[a-z0-9-]+=\s*\|'     docs/CONSTELLATION.org | tr -d '=| ' | s
      <(grep -oE '=[A-Za-z0-9_-]+=\s*\|' docs/CONSTELLATION.org | tr -d '=| ' | sort -u)
 ```
 
-```bash
-grep -oE '=[A-Za-z0-9_-]+=\s*\|' docs/CONSTELLATION.org | tr -d '=| ' | sort -u \
-  | cat - <(ls -1 "$LISP_WORKSPACE" 2>/dev/null) | sort -u \
-  | while read -r r; do
-      d=""
-      # The map's own root column first: a member may live outside the workspace.
-      root=$(grep -E "^\| =$r= " docs/CONSTELLATION.org | awk -F'|' '{gsub(/ /, "", $3); print $3}')
-      for c in "$root" "$(dirname "$PWD")/$r" "$LISP_WORKSPACE/$r"; do
-        [ -n "$c" ] && [ -d "$c/.git" ] && [ -d "$c/.planning" ] && d="$c" && break
-      done
-      [ -n "$d" ] || continue
-      live=$(git -C "$d" rev-parse HEAD 2>/dev/null)
-      n=$(grep -c '^sha:' "$d/.planning/PARK.md" 2>/dev/null) || n=0
-      parked=$(awk '/^sha:/{print $2; exit}' "$d/.planning/PARK.md" 2>/dev/null)
-      if   [ "$n" -eq 0 ];      then st=NO-PARK-FILE; parked=NO-PARK-FILE
-      elif [ "$n" -gt 1 ];      then st=SCHEMA
-      else case "$live" in
-             "$parked"*) st=OK ;;          # prefix: a park sha is often ABBREVIATED
-             *)          st=MISMATCH ;;
-           esac
-      fi
-      printf "%-12s %-12s parked=%.12s live=%.12s\n" "$r" "$st" "$parked" "$live"
-    done
-```
+The summary's `roster` section takes its members from the launcher's dry run (`members=launcher`), else
+from the fleet's config (`members=fleet-member`, with a `! members:` line: scanned members may be
+missing), each repository once however many spellings reach it. Each member prints `NAME STATE parked=<sha12> live=<sha12>` and
+her `watch=` answer (`bus=`, `readers=`, `watch-parked=`, `deaf=`, `verbs=`). `disabled` names the
+members left out. `map-only` names a map member of this bus the config lacks; `missing-on-disk` a
+config member with no directory. `others` counts agent-bearing repos outside the config and the map,
+and map rows of another fleet.
 
 ⚠ **Two sets to keep apart, and report the difference:** repos named in `CONSTELLATION.org`
 (constellation members) versus repos carrying `.planning/PARK.md` (agent-bearing). Tooling and
-dependency-fork repos legitimately have agents without being members. A repo in one and not the
-other is a FINDING.
+dependency-fork repos legitimately have agents without being members. A repo outside both the config
+and the map is counted on the `others` line, never a finding (operator, 2026-12-12).
 
 ### ⛔ EXACTLY ONE `^sha:` AT COLUMN 0. More than one is a SCHEMA defect, never divergence.
 
@@ -146,7 +124,7 @@ The stacked-sha table: reference/roster-and-fleets.md
 
 - **MISMATCH ⇒ STOP for that repo**; reconcile before dispatching there.
 - **NO-PARK-FILE ⇒ unresolved**, not absent.
-- ⚠ A map member not on disk, or a repo not in the map, is a finding.
+- ⚠ A map member of this bus not on disk or not in the config is a finding; a repo outside the map is not.
 
 ### The bus roster answers a DIFFERENT question. Read it, do not infer it.
 
@@ -164,14 +142,7 @@ Read it; never reconstruct it from disk.
 
 ### Worktree sisters
 
-A **worktree sister** (git worktree, registered as `sisters/<name>/` in the planning bucket) parks out of the loop's sight. Check each:
-
-```bash
-ls -1d "$(dirname "$PWD")"/*/ "$LISP_WORKSPACE"/*/ 2>/dev/null | while read -r d; do
-  [ -d "${d%/}/.planning"/sisters ] || continue
-  bash ~/.claude/skills/leader/worktree-sister-status.sh "${d%/}"
-done
-```
+A **worktree sister** (git worktree, registered as `sisters/<name>/` in the planning bucket) parks out of the loop's sight. The summary's `wt MEMBER/NAME STATE` lines check each; a state other than `OK` starts with `! `.
 
 States as above; `--park` exits non-zero on anything but OK. **NO-WORKTREE** is a FINDING.
 - **Create**: `worktree-sister.sh create <repo> <branch> [--name N] [--bus B]`; she is up only when `RESUMED <name>` arrives.
@@ -196,17 +167,15 @@ Peer leaders coordinate on `leaders`.
 
 ## Step 3 — Every block in the fleet, batched
 
-```bash
-ls -1d "$(dirname "$PWD")"/*/ "$LISP_WORKSPACE"/*/ 2>/dev/null | while read -r d; do
-  p="${d%/}/.planning"
-  [ -s "$p"/BLOCKED.md ] && { echo "== $(basename "${d%/}")"; cat "$p"/BLOCKED.md; }
-  find "$p/sisters" -mindepth 2 -maxdepth 2 -name BLOCKED.md 2>/dev/null | sort | while read -r b; do
-    [ -s "$b" ] || continue
-    echo "== $(basename "${d%/}")/$(basename "$(dirname "$b")") (worktree sister)"; cat "$b"
-  done
-done
-```
-⚠ `while read`, not `for … in $VAR`; `find` because zsh aborts on an empty glob.
+The summary's `blocks` line reads the `BLOCKED.md` of every member of record (disabled and map-only
+ones too) and each worktree sister's. A stanza is a paragraph whose first line begins `BLOCKED:`, even
+indented, quoted or inside a code fence. It is open unless a status line discharges it: a line inside
+it, or the heading just above it, whose first word is DISCHARGED, RESOLVED, CLEARED, LIFTED, SPENT,
+WITHDRAWN, CLOSED, SETTLED, SUPERSEDED, FIXED, STRUCK or WAS. Open asks print with their `NEEDS:` line
+on `! ` lines, two per file and then a count. `! blocks-conflict` is a file whose head says zero open
+above stanzas with no status line: carry it as a stale record the owner must mark, not as an ask.
+Clear files are counted; an unclassified file is named with its path and size: read it yourself and
+carry any open ask you find.
 
 **Carry every block into your first reply as a standing footer, always: one list, each with its exact literal grant.**
 
@@ -269,6 +238,8 @@ Then **confirm your own ears** on each bus:
 ⛔ **`--check-live` cannot detect a wrong arm shape; it must print `live`, the right `bus=`, AND `readers=1` or more.**
 
 `dead`, `stale` or wrong `bus=`: deaf; `--detach`, re-arm. `deaf=`: drain, arm. `readers=0` at bring-up: arm the `--wake`. No `bus=`/`readers=`: `make deploy REF=<sha>`.
+
+The summary already ran each member's `--check-live` and `--host-status`; the reader check below is still run before each dispatch.
 
 ### The host bus service: restore order, then keep a fleet-log listener
 

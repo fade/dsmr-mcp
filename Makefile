@@ -50,7 +50,7 @@ WORKER_CORE_IMAGE ?= $(WORKER_CORE)
         deploy rollback register test-leaf qlot-lock test-build \
         test-worktree-sister install-worktree-sister check-worktree-sister test-lisp-edit-guard test-notification-filter \
         install-worktree-permissions check-worktree-permissions install-fleet-member check-fleet-member \
-        test-adopt-repo install-adopt-repo check-adopt-repo
+        test-adopt-repo install-adopt-repo check-adopt-repo test-leader-bringup-summary
 
 PREFIX ?= $(HOME)/.local
 BINDIR ?= $(PREFIX)/bin
@@ -574,6 +574,16 @@ test-worktree-sister:
 ##   when sbcl is.
 test-adopt-repo:
 	@$(TEST_UNSET_DSMR) bash tests/scripts/adopt-repo-test.sh
+
+## test-leader-bringup-summary: drive the leader bring-up summary against scratch fleets.
+##
+##   git, fleet-member.sh, gsd-drift.sh, and the worktree status report run for
+##   real in scratch repositories. The bus watcher and the stall check are stubs
+##   replaying recorded output, and gh a stub that logs its arguments. Nothing
+##   reaches a bus, kitty, or the operator's configuration, and a before and
+##   after listing proves the summary writes nothing.
+test-leader-bringup-summary:
+	@$(TEST_UNSET_DSMR) bash tests/scripts/leader-bringup-summary-test.sh
 
 ## check-hooks: report where a deployed hook differs from this tree.
 ##

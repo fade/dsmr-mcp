@@ -5,12 +5,17 @@
 # the check go red.
 #
 # BASE names the revision whose SKILL.md text must survive in SKILL.md or in
-# reference/*.md. Move it forward only when text is retired on purpose.
+# reference/*.md. Text retired on purpose is listed in reference/retired.tsv,
+# beside the SKILL.md line that now does its job; a rule head goes through
+# reference/restated.tsv instead. The retired controls read their target from
+# that file at run time, and the leader's must hold an entry so they cannot
+# pass vacuously.
 #
-# The size caps (leader 20000 bytes, worker 17000) are a one-time acceptance
+# The size caps (leader 20000 bytes, worker 17500) are a one-time acceptance
 # check for slimming the two skills against BASE b32fa70, not a standing
 # invariant: a later edit that grows a skill past its cap revises or drops the
-# cap, never cuts a rule to fit.
+# cap, never cuts a rule to fit. The worker cap rose from 17000 when the
+# BLOCKED convention note went in.
 #
 # Usage: bash tests/scripts/skill-coverage-test.sh
 #   BASE  revision to check against (default b32fa70)
@@ -40,12 +45,15 @@ trap 'rm -rf "$SCRATCH"' EXIT
 # Control lines, verbatim from the BASE text of each skill.
 declare -A LOST CMD CAP
 LOST[leader]='⚠ Measured 2026-08-15: with arming last, a leader completed a bring-up, held the correct identity,'
-CMD[leader]='git rev-parse --short HEAD; git branch --show-current'
+# The leader's command control is a fenced Step 4 line kept in SKILL.md; the
+# older control line is retired in reference/retired.tsv.
+# shellcheck disable=SC2088 # literal skill text, not a path to expand
+CMD[leader]='~/.local/bin/dsmr-bus-watch --check-live --bus <TAG> --agent <sister> --namespace <sister-root>/'
 CAP[leader]=20000
 LOST[worker]='is running, the identity is right. Measured 2026-08-15: a sister reached its assigned work without'
 # shellcheck disable=SC2088 # literal skill text, not a path to expand
 CMD[worker]='~/.local/bin/dsmr-bus-watch --park --all-buses --agent <name> --namespace <absolute-project-root>/'
-CAP[worker]=17000
+CAP[worker]=17500
 
 # drop_trimmed FILE: delete lines whose trimmed text equals $CONTROL; print
 # the number deleted.
@@ -160,6 +168,40 @@ for s in leader worker; do
             test "$removed" -gt 0 -a "$RC" = 1 -a -n "$(printf '%s\n' "$OUT" | grep '^restatement-missing ')"
     else
         bad "[$s] a restatement missing from SKILL.md goes red" "no entry in $map"
+    fi
+
+    # Retired controls read their target from retired.tsv at run time.
+    rmap=$REPO_ROOT/skills/$s/reference/retired.tsv
+    rentry=$( [[ -f $rmap ]] && grep -vE '^(#|[[:space:]]*$)' "$rmap" | head -n 1)
+    if [[ $s == leader ]]; then
+        try "[$s] retired.tsv holds an entry, so the retired controls cannot pass vacuously" "no entry in $rmap" \
+            test -n "$rentry"
+    fi
+    if [[ -n $rentry ]]; then
+        rspec=${rentry%%$'\t'*}
+        rrep=${rentry#*$'\t'}
+        rfirst=${rspec%%-*}
+
+        dir=$(fresh_copy "$s" retired-dropped)
+        grep -vF -x -- "$rentry" "$dir/reference/retired.tsv" >"$SCRATCH/rmap"
+        cp "$SCRATCH/rmap" "$dir/reference/retired.tsv"
+        run_check "$old" "$dir"
+        try "[$s] a retired line whose entry is dropped goes red" "entry=$rentry rc=$RC out=$OUT" \
+            test "$RC" = 1 -a -n "$(printf '%s\n' "$OUT" | grep -E "^(missing|not-in-skill) L$rfirst: ")"
+
+        dir=$(fresh_copy "$s" retirement)
+        export CONTROL=$rrep
+        removed=$(drop_trimmed "$dir/SKILL.md")
+        run_check "$old" "$dir"
+        try "[$s] a retirement whose replacement line is missing goes red" "removed=$removed rc=$RC out=$OUT" \
+            test "$removed" -gt 0 -a "$RC" = 1 -a -n "$(printf '%s\n' "$OUT" | grep "^retirement-missing L$rfirst: ")"
+
+        dir=$(fresh_copy "$s" retired-heading)
+        hnum=$(grep -n -m1 '^## ' "$old" | cut -d: -f1)
+        printf '%s\tbash ~/.claude/skills/leader/bringup-summary.sh\n' "$hnum" >>"$dir/reference/retired.tsv"
+        run_check "$old" "$dir"
+        try "[$s] a retired entry over a heading goes red" "hnum=$hnum rc=$RC out=$OUT" \
+            test -n "$hnum" -a "$RC" = 1 -a -n "$(printf '%s\n' "$OUT" | grep "^bad-map-entry $hnum")"
     fi
 done
 

@@ -126,6 +126,8 @@ WHY:     <the phase/task it gates>
 SCOPE:   <what this grant does and does NOT authorise>
 ```
 
+An open ask begins with `BLOCKED:`. When it clears, rename it `WAS BLOCKED:` or put a `DISCHARGED <date>` line in the stanza. Keep the status line at the top of the file true (`N OPEN`): a zero status above an unmarked ask is reported as a conflict.
+
 ### ⛔ AN APPROVED PROMPT IS INVISIBLE TO YOU, AND THIS STEP CAN SPEND THE OPERATOR SILENTLY
 
 ⚠ **An approved prompt looks like none: report a probe far slower than the rest, not a clean pass.**
