@@ -59,6 +59,7 @@
                 #:*tool-classes*
                 #:tool-name
                 #:tool-input-schema
+                #:tool-output-schema
                 #:tool-description)
   (:import-from #:dsmr-mcp/src/log
                 #:log-event
@@ -162,15 +163,19 @@ before dsmr-mcp/src/main is loaded."
 (defun %handle-tools-list (id)
   "Return the tools/list result. Walks *tool-classes* to build descriptors.
 Returns result.tools as a simple-vector (#() when no tools are registered)
-so jzon encodes it as a JSON array, never null."
+so jzon encodes it as a JSON array, never null. A descriptor carries
+outputSchema only when its tool declares one."
   (let ((descriptors '()))
     (maphash (lambda (name class)
                (declare (ignore name))
                (let* ((proto (c2mop:class-prototype class))
+                      (output-schema (tool-output-schema proto))
                       (desc (make-ht
                              "name"        (tool-name proto)
                              "description" (tool-description proto)
                              "inputSchema" (schema->json (tool-input-schema proto)))))
+                 (when output-schema
+                   (setf (gethash "outputSchema" desc) (schema->json output-schema)))
                  (push desc descriptors)))
              *tool-classes*)
     (result id (make-ht "tools" (coerce descriptors 'simple-vector)))))
