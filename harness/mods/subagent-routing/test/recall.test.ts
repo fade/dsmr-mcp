@@ -15,6 +15,7 @@ import {
   rankHits,
   recall,
   recallBlock,
+  recallQueries,
   recordHeadings,
   selectEntries,
   standardsSection,
@@ -188,4 +189,14 @@ test('record-headings-match-whole-words: a term matches a heading word, never pa
 test('standards-section-extraction: the section runs from its heading to before the next one', () => {
   expect(standardsSection(DEFINITION)).toBe(STANDARDS)
   expect(standardsSection(DEFINITION_WITHOUT)).toBe(null)
+})
+
+test('other-stores-dropped: a page from another repository\'s store never reaches the block', async () => {
+  // A server that predates the store argument searches every store and names each result's.
+  const own = reply(ledger)
+  const results = (own.structuredContent as { results: Record<string, unknown>[] }).results
+  const foreign = { ...results[0], store: '-home-op-ws-beta', file: '/home/op/.claude/projects/-home-op-ws-beta/memory/ledger-close.md', name: 'ledger-close' }
+  const io = { mcpCall: async () => ({ ...own, structuredContent: { results: [foreign, ...results] } }) }
+  const [hits] = await recallQueries('-home-op-ws-alpha', ['ledger'], io)
+  expect(hits?.hits.map(h => h.name)).toEqual(['ledger-rounding', 'posting-order'])
 })

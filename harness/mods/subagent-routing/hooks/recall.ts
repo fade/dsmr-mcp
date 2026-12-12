@@ -288,10 +288,12 @@ export function termsOf(prompt: string, repositoryName: string, io: Pick<RecallI
 }
 
 /**
- * The pages of one memory-search reply, retired pages left out. Throws when
- * the reply is an error or carries no structured results.
+ * The pages of one memory-search reply, retired pages left out, and with
+ * `store` given, every page another store names left out too: a server that
+ * predates the store argument searches every store. Throws when the reply is
+ * an error or carries no structured results.
  */
-export function parseSearch(reply: SearchReply): MemoryHit[] {
+export function parseSearch(reply: SearchReply, store?: string): MemoryHit[] {
   if (reply.isError === true) throw new Error(`memory-search failed: ${clip(firstText(reply.content))}`)
   const results = field(reply.structuredContent, 'results')
   if (!Array.isArray(results)) throw new Error('memory-search returned no structured results')
@@ -299,6 +301,8 @@ export function parseSearch(reply: SearchReply): MemoryHit[] {
   for (const r of results) {
     const file = field(r, 'file')
     if (typeof file !== 'string' || field(r, 'retired') === true) continue
+    const from = field(r, 'store')
+    if (store !== undefined && typeof from === 'string' && from !== store) continue
     const name = field(r, 'name')
     const description = field(r, 'description')
     const status = field(r, 'status')
@@ -327,6 +331,7 @@ export async function recallQueries(store: string, terms: readonly string[], io:
       term,
       hits: parseSearch(
         await io.mcpCall({ query: term, scope: 'all', store, hide_retired: true, limit: SEARCH_LIMIT, context: 0 }),
+        store,
       ),
     })),
   )
