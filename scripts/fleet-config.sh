@@ -26,6 +26,9 @@
 #       bus TAG          the fleet's bus (default: the file name without .conf,
 #                        which is the leader's name)
 #       map PATH         the fleet's map file, an absolute or ~/ path
+#       recall on|off    start each session with DSMR_RECALL=1, which turns on
+#                        the subagent-routing mod's recall and identification
+#                        hold (default off)
 #     Each key except exclude appears at most once.
 #   - Any other line holding more than one field is an error.
 #
@@ -34,7 +37,7 @@
 #
 # shellcheck disable=SC2034  # the FC_ results are read by the sourcing script
 
-FC_KEYS=(dir scan exclude stagger bus map)
+FC_KEYS=(dir scan exclude stagger bus map recall)
 
 # fc_is_key WORD: succeed when WORD is a directive key.
 fc_is_key() {
@@ -94,6 +97,7 @@ _fc_disabled_token() {
 #   FC_STAGGER         MIN-MAX, or empty
 #   FC_BUS             bus tag
 #   FC_MAP             map file with ~/ expanded, or empty
+#   FC_RECALL          on or off
 #   FC_ENTRIES         active member entries, trailing slashes dropped
 #   FC_ENTRY_LINES     line number of each entry
 #   FC_DISABLED        disabled member tokens ("# member NAME" and #NAME lines)
@@ -114,6 +118,7 @@ fc_read() {
     FC_BUS=${file##*/}
     FC_BUS=${FC_BUS%.conf}
     FC_MAP=
+    FC_RECALL=off
     FC_ENTRIES=()
     FC_ENTRY_LINES=()
     FC_DISABLED=()
@@ -214,6 +219,12 @@ fc_read() {
                     _fc_err "$lineno" "map takes an absolute or ~/ path: $value"
                     return 1
                 fi
+                ;;
+            recall)
+                case $value in
+                    on|off) FC_RECALL=$value ;;
+                    *) _fc_err "$lineno" "recall takes on or off: $value"; return 1 ;;
+                esac
                 ;;
         esac
     done <"$file"

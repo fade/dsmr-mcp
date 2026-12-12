@@ -233,9 +233,11 @@ for ex in "${examples[@]}"; do
         repo_set | grep -q meta-bridge && fail "example $fleet" "meta-bridge reached the host check"
         has_line launcher --no-scan && fail "example $fleet" "valis passed --no-scan"
         [[ $(flag_values launcher --exclude) = meta-bridge ]] || fail "example $fleet" "no --exclude meta-bridge"
+        has_line launcher --recall && fail "example $fleet" "valis turned recall on; its leader opts in"
     else
         has_line launcher --no-scan || fail "example $fleet" "no --no-scan"
         differs "$(repo_set)" "$(extra_set)" && fail "example $fleet" "--repo differs from --extra"
+        has_line launcher --recall || fail "example $fleet" "no --recall"
     fi
     pass "the shipped example $fleet parses and starts its members"
 done
@@ -460,6 +462,53 @@ grep -qF -- '# member NAME' "$T/out" || fail "usage" "help does not name the '# 
 grep -qF -- 'only #NAME' "$T/out" && fail "usage" "help still names #NAME as the disabled form"
 pass "the usage text names the disabled-member form"
 
+# Case 29: recall on starts every session with DSMR_RECALL=1, a config without
+# the line or with recall off starts none with it, and any other value stops
+# the run. The real launcher runs here in its dry-run mode, behind a kitten
+# that answers nothing, so its launch lines are what a start would send kitty.
+mkdir -p "$T/kbin"
+printf '%s\n' '#!/usr/bin/env bash' 'exit 1' > "$T/kbin/kitten"
+chmod +x "$T/kbin/kitten"
+run_real() {
+    rm -f "$T/argv/launcher" "$T/argv/preflight"
+    (
+        export DSMR_START_SISTERS=$REPO_ROOT/scripts/start-sisters.sh PATH=$T/kbin:$PATH \
+            KITTY_LISTEN_ON=unix:$T/kitty.sock
+        unset KITTY_WINDOW_ID
+        cd "$T" && bash "$SCRIPT" "$@"
+    ) > "$T/out" 2> "$T/err"
+    rc=$?
+}
+launch_lines() { grep -c '^kitten @ --to ' "$T/out"; }
+recall_lines() { grep '^kitten @ --to ' "$T/out" | grep -cF -- ' --env DSMR_RECALL=1 '; }
+printf '%s\n' "$T/ws3/hive/orbweaver" 'lone' 'recall on' > "$conf"
+run orbweaver show
+[[ $rc = 0 ]] || fail "recall on" "exit $rc: $(cat "$T/err")"
+has_line launcher --recall || fail "recall on" "no --recall"
+run_real orbweaver show
+[[ $rc = 0 ]] || fail "recall on" "real launcher exit $rc: $(cat "$T/err")"
+[[ $(launch_lines) = 2 ]] || fail "recall on" "$(launch_lines) launch lines, want 2: $(cat "$T/out")"
+[[ $(recall_lines) = 2 ]] || fail "recall on" "$(recall_lines) of 2 launch lines carry DSMR_RECALL=1"
+pass "recall on: 2 of 2 launch lines carry --env DSMR_RECALL=1"
+for off in '' 'recall off'; do
+    printf '%s\n' "$T/ws3/hive/orbweaver" 'lone' ${off:+"$off"} > "$conf"
+    run orbweaver show
+    [[ $rc = 0 ]] || fail "recall ${off:-absent}" "exit $rc: $(cat "$T/err")"
+    has_line launcher --recall && fail "recall ${off:-absent}" "--recall passed"
+    run_real orbweaver show
+    [[ $rc = 0 ]] || fail "recall ${off:-absent}" "real launcher exit $rc: $(cat "$T/err")"
+    [[ $(launch_lines) = 2 ]] || fail "recall ${off:-absent}" "$(launch_lines) launch lines, want 2"
+    [[ $(recall_lines) = 0 ]] || fail "recall ${off:-absent}" "$(recall_lines) launch lines carry DSMR_RECALL=1"
+done
+pass "recall absent or off: 0 of 2 launch lines carry DSMR_RECALL=1"
+printf '%s\n' 'lone' 'recall maybe' > "$conf"
+expect_stop "recall maybe" "orbweaver.conf:2:" "recall takes on or off" "maybe"
+printf '%s\n' 'lone' 'recall on' 'recall on' > "$conf"
+expect_stop "second recall" "orbweaver.conf:3:" "second recall"
+pass "recall maybe, or a second recall line, stops the run"
+# Case 28 runs the fleet as case 27 left it.
+printf '%s\n' "$T/ws3/hive/orbweaver" '#lone' '# Disabled: lone' > "$conf"
+
 # Case 28: install and check, every destination under the scratch directory.
 # The installed wrapper finds the library under ../lib/dsmr-mcp; a lone copy
 # names both places it looked.
@@ -475,7 +524,7 @@ grep -qxF "match: $S/lib/dsmr-mcp/fleet-config.sh" "$T/out" || fail "check" "lib
 grep -q MIGRATE "$T/out" && fail "check" "a config seeded from its example needs migrating: $(cat "$T/out")"
 printf '%s\n' 'dsmr-mcp' 'alpha' > "$S/cfg/dsmr-mcp.conf"
 make -s -C "$REPO_ROOT" check-sisters "${mk_vars[@]}" > "$T/out" 2>&1 || fail "check" "check-sisters failed: $(cat "$T/out")"
-for k in scan stagger bus map; do
+for k in scan stagger bus map recall; do
     grep -qxF "MIGRATE $S/cfg/dsmr-mcp.conf: lacks the $k directive config/fleet/dsmr-mcp.conf.example carries" "$T/out" \
         || fail "check" "no MIGRATE line for $k: $(cat "$T/out")"
 done
