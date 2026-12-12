@@ -47,6 +47,12 @@
                 #:bus-publish-tool)
   (:import-from #:dsmr-mcp/src/tools/bus-receive
                 #:bus-receive-tool)
+  (:import-from #:dsmr-mcp/src/tools/bus-status
+                #:bus-status-tool)
+  (:import-from #:dsmr-mcp/src/tools/bus-leave
+                #:bus-leave-tool)
+  (:import-from #:dsmr-mcp/src/tools/bus-inspect
+                #:bus-inspect-tool)
   (:import-from #:dsmr-mcp/src/state
                 #:make-session
                 #:session-project-root)
@@ -679,3 +685,29 @@ Nothing is published and no identity holding the path is created."
       (false (find-if (lambda (id) (search "/tmp/elsewhere/sister" id))
                       (agent:known-participant-ids (agent:agent-paths sender)))
              "no identity holding the path exists on the bus"))))
+
+(define-test every-other-verb-taking-an-agent-id-refuses-a-path
+  "Each bus verb that takes agent_id refuses one containing a separator the way
+bus-publish does: invalid-argument, prefixed with the verb's own name, pointing
+at the to argument. None of them creates an identity holding the path."
+  (with-three-participants (session sender named bystander)
+    (declare (ignore named bystander))
+    (loop for (class verb) in '((bus-receive-tool "bus-receive")
+                                (bus-status-tool "bus-status")
+                                (bus-leave-tool "bus-leave")
+                                (bus-inspect-tool "bus-inspect"))
+          do (let* ((refused (ignore-errors
+                              (%invoke class session
+                                       (list "agent_id" "/tmp/elsewhere/sister"))))
+                    (text (and refused (%content-text refused))))
+               (is string= "invalid-argument"
+                   (and refused (%error-type refused))
+                   "the verb refuses the path as invalid-argument")
+               (true (and text (search "to argument" text))
+                     "and points at the to argument")
+               (true (and text
+                          (eql 0 (search (concatenate 'string verb ":") text)))
+                     "with the verb's own name first")))
+    (false (find-if (lambda (id) (search "/tmp/elsewhere/sister" id))
+                    (agent:known-participant-ids (agent:agent-paths sender)))
+           "no identity holding the path exists on the bus")))

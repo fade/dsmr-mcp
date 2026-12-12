@@ -14,7 +14,8 @@
   (:import-from #:dsmr-mcp/src/tools/status-fields
                 #:reported-field)
   (:import-from #:dsmr-mcp/src/tools/bus-helpers
-                #:session-agent #:bus-label #:identity-summary #:no-project-root)
+                #:session-agent #:bus-label #:identity-summary #:no-project-root
+                #:agent-name-is-a-path)
   (:import-from #:dsmr-mcp/src/bus/bus
                 #:+default-batch-size+)
   (:import-from #:dsmr-mcp/src/bus/selector
@@ -406,6 +407,8 @@ delivered.~%~%~A"
       ;; downgraded, so a caller is never quietly handed the shared bus's
       ;; backlog in place of the one it named.
       (invalid-bus-name (e)
+        (%invalid-argument id (format nil "bus-receive: ~A" e)))
+      (agent-name-is-a-path (e)
         (%invalid-argument id (format nil "bus-receive: ~A" e)))
       ;; The cursor position is the one state read on this path that signals;
       ;; the log generation and the cursor's recorded generation read as
