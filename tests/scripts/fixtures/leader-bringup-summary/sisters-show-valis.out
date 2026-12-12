@@ -1,0 +1,21 @@
+sisters.sh: DRY RUN of fleet valis, nothing will be started
+
+sisters.sh: members of fleet valis from /home/op/.config/dsmr-mcp/fleet/valis.conf
+  clim-clog                /home/op/ws/clim-clog
+sisters.sh: and every repository in /home/op/ws/DeepSkyV2
+  c3po                     /home/op/ws/DeepSkyV2/c3po
+  dsmr                     /home/op/ws/DeepSkyV2/dsmr
+  fulcrum                  /home/op/ws/DeepSkyV2/fulcrum
+  hekate                   /home/op/ws/DeepSkyV2/hekate
+  mercer                   /home/op/ws/DeepSkyV2/mercer
+  runciter                 /home/op/ws/DeepSkyV2/runciter
+  seven                    /home/op/ws/DeepSkyV2/seven
+  ubik                     /home/op/ws/DeepSkyV2/ubik
+  valis                    /home/op/ws/DeepSkyV2/valis
+
+sisters.sh: host check SKIPPED by DSMR_SKIP_PREFLIGHT=1
+
+kitten @ --to unix:<KITTY-SOCKET> launch --type=tab '<--keep-focus while a kitty OS window has focus>' --match '<ids of the windows in the OS window>' --tab-title valis --cwd /home/op/ws/DeepSkyV2/valis --env PATH=<PATH> -- direnv exec /home/op/ws/DeepSkyV2/valis claude --permission-mode auto /leader
+  (wait 4s)
+
+10 tab(s) would be opened

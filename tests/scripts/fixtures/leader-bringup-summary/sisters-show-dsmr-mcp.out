@@ -1,0 +1,19 @@
+sisters.sh: DRY RUN of fleet dsmr-mcp, nothing will be started
+
+sisters.sh: members of fleet dsmr-mcp from /home/op/.config/dsmr-mcp/fleet/dsmr-mcp.conf
+  dsmr-mcp                 /home/op/ws/dsmr-mcp
+  rhizome                  /home/op/ws/rhizome
+  fade-rhizome-init        /home/op/ws/fade-rhizome-init
+  fade-stumpwm-init        /home/op/ws/fade-stumpwm-init
+  system_scripts           /home/op/ws/system_scripts
+  clink                    /home/op/ws/clink
+  boomer                   /home/op/ws/boomer
+  zebra                    /home/op/ws/zebra
+  parsector                /home/op/ws/parsector
+
+sisters.sh: host check SKIPPED by DSMR_SKIP_PREFLIGHT=1
+
+kitten @ --to unix:<KITTY-SOCKET> launch --type=tab '<--keep-focus while a kitty OS window has focus>' --match '<ids of the windows in the OS window>' --tab-title dsmr-mcp --cwd /home/op/ws/dsmr-mcp --env PATH=<PATH> -- direnv exec /home/op/ws/dsmr-mcp claude --permission-mode auto /leader
+  (wait 10s)
+
+9 tab(s) would be opened

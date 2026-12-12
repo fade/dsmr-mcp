@@ -87,6 +87,27 @@ gh-pr-count.out
   2026-12-12 (gh version 2.107.0), exit 0. Stdout, byte for byte. The test's
   count of three is this file with the digit edited.
 
+Launcher dry runs
+-----------------
+sisters-show-valis.out and sisters-show-dsmr-mcp.out
+  DSMR_SKIP_PREFLIGHT=1 ~/.local/bin/sisters.sh <fleet> show, run on
+  2026-12-12 (exit 0, nothing started), for the fleets valis and dsmr-mcp.
+  Each file is the first lines of the output: the DRY RUN line, the member
+  section (valis also has the "and every repository in" section), the blank
+  line, the host-check line, a blank line, the first kitten launch line and its
+  "(wait Ns)" line, then the final "N tab(s) would be opened" line, with the
+  middle launch lines omitted. Edits: the PATH= value became <PATH>, the kitty
+  socket became <KITTY-SOCKET>, and /home/fade became /home/op (workspace
+  /home/op/ws). Repository names are as recorded. The test replays them with
+  /home/op/ws replaced by its scratch workspace. The "(wait Ns)" line starts
+  with two spaces, as a member line does, so it proves the parser stops at the
+  blank line.
+
+States with no capture of the launcher: a failing launcher, an empty answer, an
+answer with no member section, and an answer for another fleet are stubs (exit
+status, an empty file, the recorded file from its host-check line on, and a
+sed edit of the fleet name).
+
 Binary identity: the bus watcher in the check-live and host-status files named
 at the top is ~/.local/bin/dsmr-bus-watch; the live run of 2026-12-12 resolved
 to the release built from commit d3eea5ea69256622d59b8f199202e6cd037036ff

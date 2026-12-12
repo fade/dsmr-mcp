@@ -18,7 +18,9 @@
 #
 # Environment (each has a default):
 #   DSMR_FLEET_MEMBER    fleet-member.sh (~/.local/bin, else on PATH)
-#   DSMR_BUS_WATCH       dsmr-bus-watch (~/.local/bin)
+#   DSMR_SISTERS         sisters.sh (~/.local/bin, else on PATH); asked only
+#                        for its dry run, which starts nothing
+#   DSMR_BUS_WATCH      dsmr-bus-watch (~/.local/bin)
 #   DSMR_STALL_CHECK     sister-stall-check.sh (~/.local/bin)
 #   DSMR_GSD_DRIFT       gsd-drift.sh beside this script
 #   DSMR_WORKTREE_STATUS worktree-sister-status.sh beside this script
@@ -80,6 +82,13 @@ elif [[ -x $HOME/.local/bin/fleet-member.sh ]]; then
     FLEET_MEMBER=$HOME/.local/bin/fleet-member.sh
 else
     FLEET_MEMBER=fleet-member.sh
+fi
+if [[ -n ${DSMR_SISTERS:-} ]]; then
+    SISTERS=$DSMR_SISTERS
+elif [[ -x $HOME/.local/bin/sisters.sh ]]; then
+    SISTERS=$HOME/.local/bin/sisters.sh
+else
+    SISTERS=sisters.sh
 fi
 BUS_WATCH=${DSMR_BUS_WATCH:-$HOME/.local/bin/dsmr-bus-watch}
 STALL_CHECK=${DSMR_STALL_CHECK:-$HOME/.local/bin/sister-stall-check.sh}
@@ -207,6 +216,38 @@ else
     done <<<"$list_all"
 fi
 
+# Membership from the launcher's dry run: only the launcher knows a fleet's
+# directory scan. The member section runs from the "members of fleet" line to
+# the first blank line; the rest of the output (host check, launch commands) is
+# ignored. The second argument makes the launcher print and start nothing.
+launcher_members=''
+launcher_out=$(DSMR_SKIP_PREFLIGHT=1 timeout 15 "$SISTERS" "$LEADER" show 2>/dev/null </dev/null) || launcher_out=''
+if [[ -n $launcher_out ]]; then
+    launcher_members=$(printf '%s\n' "$launcher_out" | clean | awk -v fleet="$LEADER" '
+$0 ~ "^sisters\\.sh: members of fleet " fleet " from " { inside = 1; next }
+!inside { next }
+/^$/ { exit }
+/^sisters\.sh: and every repository in / { next }
+/^  [^ ]/ {
+    s = substr($0, 3)
+    n = index(s, " ")
+    if (n == 0) next
+    p = substr(s, n + 1); sub(/^ +/, "", p)
+    if (p != "") printf "%s\t%s\n", substr(s, 1, n - 1), p
+}')
+fi
+if [[ -n $launcher_members ]]; then
+    members_src=launcher
+    members_run=$launcher_members$'\n'$members_run
+    members_all=$launcher_members$'\n'$members_all
+elif ((list_ok)); then
+    members_src=fleet-member
+else
+    members_src=none
+fi
+have_members=0
+[[ $members_src == none ]] || have_members=1
+
 MAP=${DSMR_FLEET_MAP:-}
 if [[ -z $MAP ]]; then
     if [[ $MAP_VALUE != none ]]; then
@@ -217,7 +258,7 @@ if [[ -z $MAP ]]; then
 fi
 [[ -n $MAP && -f $MAP ]] || MAP=''
 
-say "summary leader=$LEADER bus=$FLEET_BUS config=$CONFIG_PATH map=${MAP:-none}"
+say "summary leader=$LEADER bus=$FLEET_BUS config=$CONFIG_PATH map=${MAP:-none} members=$members_src"
 
 # ------------------------------------------------------------------ own repo
 h=$(git -C "$top" rev-parse --short=7 HEAD 2>/dev/null || echo '?')
@@ -323,7 +364,7 @@ fi
 # ------------------------------------------------------------- fleet members
 M_NAME=() M_PATH=()
 missing_lines=()
-if ((list_ok)); then
+if ((have_members)); then
     recs=$(printf '%s' "$members_run" | to_records | dedupe_paths)
     while IFS=$'\t' read -r phys name path; do
         [[ -n $name ]] || continue
@@ -406,9 +447,10 @@ for ((i = 0; i < ${#M_NAME[@]}; i++)); do
     R_TEXT+=("$(printf '%-18s %-12s parked=%.12s live=%.12s %s' "$name" "$PS_STATE" "$PS_PARKED" "$PS_LIVE" "$wtxt")")
 done
 
-if ((list_ok)); then
+if ((have_members)); then
     say "roster ${#M_NAME[@]} members ($need need attention)"
     for ((i = 0; i < ${#R_TEXT[@]}; i++)); do row "${R_FLAG[i]}" "${R_TEXT[i]}"; done
+    ((list_ok)) || say "fleet-member.sh list $LEADER failed (exit $list_rc: $(tidy 160 "${list_err:-}")); disabled members unknown"
 else
     warn "fleet: fleet-member.sh list $LEADER failed (exit $list_rc: $(tidy 160 "${list_err:-}"))"
 fi
@@ -429,7 +471,7 @@ done
 # ----------------------------------------------------------- map and others
 declare -A known_name=() known_phys=() map_this=()
 other_rows=0
-if ((list_ok)); then
+if ((have_members)); then
     while IFS=$'\t' read -r phys name path; do
         [[ -n $name ]] || continue
         known_name[$name]=1; known_phys[$phys]=1

@@ -109,6 +109,16 @@ printf '%s\n' "$*" >>"$BSL_LOGS/gh.argv"
 cat "$BSL_LOGS/gh-out"
 exit "$(cat "$BSL_LOGS/gh-rc" 2>/dev/null || echo 0)"
 EOF
+cat >"$STUBS/sisters.sh" <<'EOF'
+#!/usr/bin/env bash
+# Replays $BSL_LOGS/sisters-out with the exit status in sisters-rc; exits 1
+# with no output when the file is absent. Logs its argv and whether the
+# preflight skip was set. Starts nothing.
+printf '%s skip=%s\n' "$*" "${DSMR_SKIP_PREFLIGHT:-}" >>"$BSL_LOGS/sisters.argv"
+[ -f "$BSL_LOGS/sisters-out" ] || exit 1
+cat "$BSL_LOGS/sisters-out"
+exit "$(cat "$BSL_LOGS/sisters-rc" 2>/dev/null || echo 0)"
+EOF
 # scripts/fleet-member.sh is not executable in the tree; the real script runs
 # through this wrapper.
 cat >"$STUBS/fleet-member.sh" <<EOF
@@ -126,6 +136,7 @@ export DSMR_BUS_WATCH=$STUBS/dsmr-bus-watch
 export DSMR_STALL_CHECK=$STUBS/sister-stall-check.sh
 export GH=$STUBS/gh
 export DSMR_FLEET_MEMBER=$STUBS/fleet-member.sh
+export DSMR_SISTERS=$STUBS/sisters.sh
 export DSMR_GSD_DRIFT=$REPO_ROOT/skills/leader/gsd-drift.sh
 export DSMR_WORKTREE_STATUS=$REPO_ROOT/skills/leader/worktree-sister-status.sh
 
@@ -183,6 +194,8 @@ clean_state() {
     find "$LOGS/answers" -type f ! -name default -delete
     cp "$BS/stall-check.out" "$LOGS/stall-out"
     rm -f "$LOGS/stall-err" "$LOGS/stall-rc" "$LOGS/gh-out" "$LOGS/gh-rc"
+    rm -f "$LOGS/sisters-out" "$LOGS/sisters-rc" "$CFG/valis.conf"
+    export DSMR_SISTERS=$STUBS/sisters.sh
     cp "$FIXROOT/host-status/not-installed.out" "$LOGS/host-status"
     write_map
     write_config
@@ -289,6 +302,7 @@ try "the park line carries next:" "$OUT" has "$OUT" "park OK written=2026-01-01T
 try "the context line counts the file" "$OUT" has "$OUT" "context CURRENT-CONTEXT.md 2 lines"
 try "the routing mod reads ok" "$OUT" has "$OUT" "routing-mod ok"
 try "the roster counts six members" "$OUT" has "$OUT" "roster 6 members (0 need attention)"
+try "with no launcher answer the summary line names fleet-member as the source" "$OUT" has "$OUT" " members=fleet-member"
 try "a live watcher shows its bus and readers" "$OUT" has "$OUT" "watch=live bus=dsmr-mcp readers=1"
 try "the not-installed host is one plain line" "$OUT" has "$OUT" "host not-installed"
 try "no open block reads as one blocks line" "$OUT" has "$OUT" "blocks 0 open (0 clear)"
@@ -318,6 +332,92 @@ try "the doubled member has one roster line" "$OUT" cnt_is "$OUT" '^  echo +' 1
 try "the doubled member's open block prints once" "$OUT" cnt_is "$OUT" '^! OPEN echo: ' 1
 try "the roster counts six members although seven entries exist" "$OUT" has "$OUT" "roster 6 members"
 p_echo_once() { [[ $(grep -cE '^  echo +' <<<"$OUT") -eq 1 && $(grep -cE '^! OPEN echo: ' <<<"$OUT") -eq 1 ]]; }
+
+# ---------------------------------------------------------------- launcher
+note "Membership from the launcher's dry run"
+# Recorded dry runs (fixtures/leader-bringup-summary/SOURCE); /home/op/ws in
+# them becomes the scratch workspace.
+use_launcher() { sed "s#/home/op/ws#$WS#g" "$BS/$1" >"$LOGS/sisters-out"; }
+SCAN_NAMES=(c3po dsmr fulcrum hekate mercer runciter seven ubik valis)
+DSMR_NAMES=(rhizome fade-rhizome-init fade-stumpwm-init system_scripts clink boomer zebra parsector)
+mk_scanned() { local n; mkrepo clim-clog full; for n in "${SCAN_NAMES[@]}"; do mkrepo "DeepSkyV2/$n" full; done; }
+rm_scanned() { rm -rf "$WS/clim-clog" "$WS/DeepSkyV2"; }
+mk_dsmr() { local n; for n in "${DSMR_NAMES[@]}"; do mkrepo "$n" full; done; }
+rm_dsmr() { local n; for n in "${DSMR_NAMES[@]}"; do rm -rf "${WS:?}/$n"; done; }
+
+clean_state
+mk_scanned
+use_launcher sisters-show-valis.out
+printf 'bus valis\nscan no\n%s\n' "$WS/clim-clog" >"$CFG/valis.conf"
+run_summary valis
+try "a launcher answer names itself as the member source" "$OUT" has "$OUT" " members=launcher"
+try "the header gains no new line" "$OUT" cnt_is "$OUT" '^summary ' 1
+try "the roster holds the config member and the nine scanned members once each" "$OUT" has "$OUT" "roster 10 members ("
+for n in clim-clog "${SCAN_NAMES[@]}"; do
+    try "member $n arrives through the launcher's member section" "$OUT" cnt_is "$OUT" "^(! |  )$n +" 1
+done
+try "the trailing host-check, launch and wait lines are no members" "$OUT" test "$(grep -cE 'missing-on-disk|\(wait|kitten|tab\(s\)' <<<"$OUT")" -eq 0
+p_stops_at_blank() { cnt_is "$OUT" '^! missing-on-disk' 0 && has "$OUT" "roster 10 members ("; }
+try "the parser stops at the first blank line" "$OUT" p_stops_at_blank
+try "the launcher was asked for the dry run of the named leader" "$(cat "$LOGS/sisters.argv")" has "$(cat "$LOGS/sisters.argv")" "valis show skip=1"
+
+rm_scanned
+
+clean_state
+mk_dsmr
+use_launcher sisters-show-dsmr-mcp.out
+run_summary
+try "a launcher answer with a config of its own is a union, deduped by directory" "$OUT" has "$OUT" "roster 14 members ("
+try "a launcher member the config lacks is on the roster" "$OUT" cnt_is "$OUT" '^(! |  )parsector +' 1
+try "a config member the launcher lacks stays on the roster" "$OUT" cnt_is "$OUT" '^(! |  )alpha +' 1
+try "the leader appears once though both sources name it" "$OUT" cnt_is "$OUT" '^(! |  )dsmr-mcp +' 1
+rm_dsmr
+
+# Members-only config: no settings lines at all.
+clean_state
+mk_dsmr
+printf '%s\n' dsmr-mcp alpha bravo charlie delta echo >"$CFG/dsmr-mcp.conf"
+cp "$CFG/dsmr-mcp.conf" "$WORK/members-only.conf"
+run_summary
+try "a members-only config lists its members with no launcher" "$OUT" has "$OUT" "roster 6 members ("
+use_launcher sisters-show-dsmr-mcp.out
+run_summary
+try "a members-only config with the launcher lists the union" "$OUT" has "$OUT" "roster 14 members ("
+try "a members-only config was not rewritten" "$(diff "$WORK/members-only.conf" "$CFG/dsmr-mcp.conf")" cmp -s "$WORK/members-only.conf" "$CFG/dsmr-mcp.conf"
+rm_dsmr
+
+# Fallback: the launcher fails, prints nothing, prints no member section, or is
+# absent.
+fallback_case() { # LABEL
+    run_summary
+    try "$1: the header says fleet-member" "$OUT" has "$OUT" " members=fleet-member"
+    try "$1: the roster is the config's" "$OUT" has "$OUT" "roster 6 members ("
+    try "$1: no attention line" "$OUT" cnt_is "$OUT" '^! ' 0
+}
+clean_state
+use_launcher sisters-show-dsmr-mcp.out
+printf '1\n' >"$LOGS/sisters-rc"
+fallback_case "a launcher that fails with output"
+clean_state
+: >"$LOGS/sisters-out"
+fallback_case "a launcher that prints nothing"
+clean_state
+sed -n '/host check/,$p' "$BS/sisters-show-dsmr-mcp.out" >"$LOGS/sisters-out"
+fallback_case "a launcher that prints no member section"
+clean_state
+sed 's/fleet dsmr-mcp from/fleet other from/' "$BS/sisters-show-dsmr-mcp.out" >"$LOGS/sisters-out"
+fallback_case "a launcher that names another fleet"
+clean_state
+DSMR_SISTERS=$WORK/no-such-launcher fallback_case "an absent launcher"
+clean_state
+run_summary valis
+try "neither source answering reads members=none" "$OUT" has "$OUT" " members=none"
+try "neither source answering is an attention line" "$OUT" cnt_is "$OUT" '^! fleet: fleet-member.sh list valis failed' 1
+
+# The launcher is only ever asked for its dry run.
+try "the launcher was called at least once" "no calls logged" test -s "$LOGS/sisters.argv"
+try "every launcher call carried a second argument and the preflight skip" "$(cat "$LOGS/sisters.argv")" \
+    test "$(grep -cvE '^[^ ]+ [^ ]+ skip=1$' "$LOGS/sisters.argv")" -eq 0
 
 # ------------------------------------------------------------- park states
 note "Park states"
@@ -622,6 +722,20 @@ if patch_copy dedupe-off '^dedupe_paths\(\) ' "$DEDUPE_KEY"; then
     if p_echo_once; then bad "dedupe control: the copy fails the member dedupe assertion" "the copy still printed echo once"; else ok "dedupe control: the copy fails the member dedupe assertion"; fi
     if p_others_one; then bad "dedupe control: the copy fails the workspace dedupe assertion" "the copy still counted the workspace once"; else ok "dedupe control: the copy fails the workspace dedupe assertion"; fi
 fi
+
+# A copy whose parser does not stop at the blank line reads the recorded
+# "  (wait 4s)" line as a member.
+clean_state
+mk_scanned
+use_launcher sisters-show-valis.out
+printf 'bus valis\nscan no\n%s\n' "$WS/clim-clog" >"$CFG/valis.conf"
+if patch_copy stop-off '^/\^\$/ \{ exit \}$' '/^$/ { next }'; then
+    SUMMARY=$CTL/stop-off.sh run_summary valis
+    unset SUMMARY
+    try "stop control: the copy still runs to a roster" "$OUT" has "$OUT" "roster "
+    if p_stops_at_blank; then bad "stop control: the copy fails the blank-line assertion" "the copy still stopped at the blank line"; else ok "stop control: the copy fails the blank-line assertion"; fi
+fi
+rm_scanned
 
 p_resolved_only() { has "$OUT" "blocks 0 open (5 clear)" && lacks "$OUT" "OPEN"; }
 resolved_state() {
