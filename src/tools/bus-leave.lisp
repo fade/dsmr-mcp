@@ -30,7 +30,8 @@
                 #:make-ht #:result #:text-content)
   (:import-from #:dsmr-mcp/src/tools/bus-helpers
                 #:session-agent #:forget-session-agent #:bus-label
-                #:identity-summary #:no-project-root)
+                #:identity-summary #:no-project-root
+                #:agent-name-is-a-path)
   (:import-from #:dsmr-mcp/src/bus/selector
                 #:invalid-bus-name))
 
@@ -163,6 +164,11 @@ a bus. Omit it to leave this session's own bus.")))))
                                  (%departure-text a drained departed-at
                                                   bound-reached))))))
       (invalid-bus-name (e)
+        (result id (make-ht "isError" t
+                            "error_type" "invalid-argument"
+                            "content" (text-content
+                                       (format nil "bus-leave: ~A" e)))))
+      (agent-name-is-a-path (e)
         (result id (make-ht "isError" t
                             "error_type" "invalid-argument"
                             "content" (text-content

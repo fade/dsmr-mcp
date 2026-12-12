@@ -19,6 +19,7 @@
 ;;;;                          process), so this is how it avoids stealing the main
 ;;;;                          agent's cursor. Bypasses rules 2 and 3 entirely.
 ;;;;   2. explicit agent-id -> stable <namespace>/<agent-id>, resumes its cursor.
+;;;;                          An agent-id containing a separator is refused.
 ;;;;   3. DSMR_BUS_AGENT set -> stable <namespace>/<value>; the project's main
 ;;;;                          agent identity, read from the inherited direnv env
 ;;;;                          (an empty value reads as absent).
@@ -49,7 +50,8 @@
                 #:session-bus-agents)
   (:export #:bus-namespace #:session-bus #:bus-label
            #:session-agent #:forget-session-agent #:disconnect-session-bus
-           #:identity-summary #:no-project-root))
+           #:identity-summary #:no-project-root
+           #:agent-name-is-a-path #:agent-name-is-a-path-value))
 
 (in-package #:dsmr-mcp/src/tools/bus-helpers)
 
@@ -58,6 +60,20 @@
 fs-set-project-root first")
   (:documentation "Signalled when a bus tool runs in a session with no project
 root — there is no namespace to give the agent an identity under."))
+
+(define-condition agent-name-is-a-path (error)
+  ((value :initarg :value :initform nil :reader agent-name-is-a-path-value))
+  (:report (lambda (condition stream)
+             (format stream
+                     "the agent_id ~S contains a separator, so it is not a name ~
+                      in this project and nothing was done. agent_id is this ~
+                      session's own name and is qualified with the project's ~
+                      namespace. To address another participant, pass its id as ~
+                      the to argument of bus-publish."
+                     (agent-name-is-a-path-value condition))))
+  (:documentation
+   "Signalled when an agent_id argument contains a separator. Signalled before
+    any connect, so no participant and no cursor exist for the joined id."))
 
 (defun bus-namespace (session)
   "The bus namespace for SESSION: its project root as a string. Signals
@@ -120,7 +136,12 @@ root — there is no namespace to give the agent an identity under."))
 (defun %stable-name (agent-id ephemeral)
   "The stable participant name these arguments resolve to, or NIL for the
    session's ephemeral default. Rules 1 to 4 of the identity order, with the
-   bus deliberately left out: the bus is the other dimension of the key."
+   bus deliberately left out: the bus is the other dimension of the key.
+
+   Signals AGENT-NAME-IS-A-PATH when AGENT-ID is a non-empty string containing a
+   separator, whatever EPHEMERAL says: the argument is wrong either way."
+  (when (and (stringp agent-id) (find #\/ agent-id))
+    (error 'agent-name-is-a-path :value agent-id))
   (unless ephemeral
     (cond ((and agent-id (plusp (length agent-id))) agent-id)
           (t (%env-bus-agent)))))

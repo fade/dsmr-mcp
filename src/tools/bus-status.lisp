@@ -12,7 +12,8 @@
   (:import-from #:dsmr-mcp/src/tools/helpers
                 #:make-ht #:result #:text-content)
   (:import-from #:dsmr-mcp/src/tools/bus-helpers
-                #:session-agent #:bus-label #:identity-summary #:no-project-root)
+                #:session-agent #:bus-label #:identity-summary #:no-project-root
+                #:agent-name-is-a-path)
   (:import-from #:dsmr-mcp/src/bus/selector
                 #:invalid-bus-name)
   (:import-from #:dsmr-mcp/src/bus/agent
@@ -156,6 +157,11 @@ string naming a bus. Omit it to report on this session's own bus.")))))
       ;; downgraded. A status line about the shared bus, returned to an agent
       ;; that asked about a named one, is a report of the wrong bus's health.
       (invalid-bus-name (e)
+        (result id (make-ht "isError" t
+                            "error_type" "invalid-argument"
+                            "content" (text-content
+                                       (format nil "bus-status: ~A" e)))))
+      (agent-name-is-a-path (e)
         (result id (make-ht "isError" t
                             "error_type" "invalid-argument"
                             "content" (text-content

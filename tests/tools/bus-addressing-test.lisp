@@ -35,7 +35,9 @@
   (:use #:cl #:zebra)
   (:local-nicknames (#:broker #:dsmr-mcp/src/bus/broker)
                     (#:agent #:dsmr-mcp/src/bus/agent)
-                    (#:envelope #:dsmr-mcp/src/bus/envelope))
+                    (#:envelope #:dsmr-mcp/src/bus/envelope)
+                    (#:roster #:dsmr-mcp/src/bus/roster)
+                    (#:wal #:dsmr-mcp/src/bus/wal))
   (:import-from #:dsmr-mcp/src/tools/base
                 #:tool-handle)
   (:import-from #:dsmr-mcp/src/tools/bus-helpers
@@ -45,6 +47,12 @@
                 #:bus-publish-tool)
   (:import-from #:dsmr-mcp/src/tools/bus-receive
                 #:bus-receive-tool)
+  (:import-from #:dsmr-mcp/src/tools/bus-status
+                #:bus-status-tool)
+  (:import-from #:dsmr-mcp/src/tools/bus-leave
+                #:bus-leave-tool)
+  (:import-from #:dsmr-mcp/src/tools/bus-inspect
+                #:bus-inspect-tool)
   (:import-from #:dsmr-mcp/src/state
                 #:make-session
                 #:session-project-root)
@@ -57,14 +65,15 @@
 ;;; Fixture: an isolated host bus on a temp XDG_STATE_HOME, served in-process.
 ;;; ---------------------------------------------------------------------------
 
-(defun %make-temp-directory ()
-  "Create a uniquely named temp directory under /tmp and return its pathname.
+(defun %make-temp-directory (&optional (prefix "dsmr-bus-addr-"))
+  "Create a uniquely named temp directory under /tmp whose name starts with
+   PREFIX, and return its pathname.
    The suffix is drawn from a state seeded per call, because SBCL's default
    random state is identical in every fresh image: without the seeding two runs
    walk the same names, and a leftover tree from an earlier run turns an absence
    assertion into a flake."
   (loop
-    (let* ((rand-part (format nil "dsmr-bus-addr-~8,'0X"
+    (let* ((rand-part (format nil "~A~8,'0X" prefix
                               (random #xFFFFFFFF (make-random-state t))))
            (dir-pn (uiop:ensure-directory-pathname
                     (merge-pathnames rand-part #p"/tmp/"))))
@@ -451,3 +460,254 @@ the sender's own namespace is what produced the phantom in the first place."
                         "count")
             "and neither of them is handed anything")
         (is equal '() (agent:agent-receive twin :timeout-ms 0))))))
+
+;;; ---------------------------------------------------------------------------
+;;; Full ids and the NAME@NAMESPACE form
+;;; ---------------------------------------------------------------------------
+
+(defun %log-head (a)
+  "The highest seq on the log of the bus A is connected to, or 0 for an empty
+   log. Read straight off the log, so an absence assertion sees what was written
+   and not what a reply claimed."
+  (or (values (wal:scan (broker:bus-paths-wal (agent:agent-paths a)))) 0))
+
+(defmacro with-temp-namespace ((var &key (prefix "dsmr-bus-addr-")) &body body)
+  "Bind VAR to the namestring of a fresh temp directory whose name starts with
+   PREFIX, standing in for another project's root, and remove it on the way out."
+  (let ((dir (gensym "DIR")))
+    `(let* ((,dir (%make-temp-directory ,prefix))
+            (,var (namestring ,dir)))
+       (unwind-protect (progn ,@body)
+         (ignore-errors (uiop:delete-directory-tree
+                         ,dir :validate t :if-does-not-exist :ignore))))))
+
+(define-test a-name-at-namespace-recipient-reaches-the-participant-it-names
+  "NAME@NAMESPACE is read as the participant NAMESPACE/NAME. The namespace may be
+written with or without its trailing separator; both spellings reach the same
+participant, and the reply reports the full id."
+  (with-three-participants (session sender named bystander)
+    (declare (ignore sender named bystander))
+    (with-direct-addressing (t)
+      (let* ((home (%own-namespace session))
+             (aliases (list (concatenate 'string "named@"
+                                         (string-right-trim "/" home))
+                            (concatenate 'string "named@" home))))
+        (dolist (alias aliases)
+          (let ((sent (%publish session "message" alias
+                                "agent_id" "sender" "to" alias)))
+            (true (%field sent "published")
+                  "the alias is published")
+            (is string= (%qualified session "named") (%field sent "to")
+                "and the reply names the full id it was read as")))
+        (is equal aliases
+            (%texts (%receive session "agent_id" "named" "timeout_ms" 0))
+            "the participant it names is handed both messages")
+        (is = 0 (%field (%receive session "agent_id" "bystander" "timeout_ms" 0)
+                        "count")
+            "and nobody else is shown either")))))
+
+(define-test the-sender-form-the-bus-prints-is-a-reply-address
+  "A reader shown a message from another project sees its author as
+name@namespace. Copying that string into the to argument has to reach the author,
+so the address here comes from the bus's own renderer rather than being typed."
+  (with-three-participants (session sender named bystander)
+    (declare (ignore sender named bystander))
+    (with-foreign-participant (sister "boomer")
+      (with-direct-addressing (t)
+        (let* ((alias (envelope:author-display
+                       (envelope:encode-id (agent:agent-id sister))
+                       (%own-namespace session)))
+               (sent (%publish session "message" "a reply to the author"
+                               "agent_id" "sender" "to" alias)))
+          (true (find #\@ alias)
+                "the bus prints a sender from another project as name@namespace")
+          (true (%field sent "published"))
+          (is string= (agent:agent-id sister) (%field sent "to")
+              "the reply reports the author's full id"))
+        (is equal '("a reply to the author")
+            (agent:agent-receive sister :timeout-ms 500)
+            "and the author is handed the message")))))
+
+(define-test a-full-id-nobody-holds-is-refused-and-nothing-is-logged
+  "A full id with no cursor and no roster entry on this bus names nobody. Accepted,
+it would be appended to the log and reach no reader while the reply reported a
+seq. It is refused instead, and the log does not move."
+  (with-three-participants (session sender named bystander)
+    (declare (ignore named bystander))
+    (with-direct-addressing (t)
+      (with-temp-namespace (elsewhere)
+        (let* ((ghost (concatenate 'string elsewhere "sister"))
+               (head (%log-head sender))
+               (refused (%publish session "message" "into the void"
+                                  "agent_id" "sender" "to" ghost)))
+          (is string= "unresolvable-recipient" (%error-type refused)
+              "the refusal has the same type a bare name gets")
+          (false (%field refused "published")
+                 "nothing reports itself as published")
+          (false (integerp (%field refused "seq"))
+                 "and no seq comes back")
+          (true (search ghost (%content-text refused))
+                "the refusal quotes the id it was given")
+          (is = head (%log-head sender)
+              "and nothing was appended to the log"))))))
+
+(define-test a-name-at-namespace-nobody-holds-is-refused-and-nothing-is-logged
+  "An alias is held to the same rule as a full id. When the name is held on the
+bus under another namespace, the refusal names that participant's full id, so the
+caller can see which one it probably meant."
+  (with-three-participants (session sender named bystander)
+    (declare (ignore named bystander))
+    (with-direct-addressing (t)
+      (with-temp-namespace (elsewhere)
+        (let* ((alias (concatenate 'string "named@" elsewhere))
+               (head (%log-head sender))
+               (refused (%publish session "message" "into the void"
+                                  "agent_id" "sender" "to" alias)))
+          (is string= "unresolvable-recipient" (%error-type refused))
+          (false (%field refused "published")
+                 "nothing reports itself as published")
+          (false (integerp (%field refused "seq"))
+                 "and no seq comes back")
+          (let ((text (%content-text refused)))
+            (true (search alias text)
+                  "the refusal quotes what it was given")
+            (true (search (%qualified session "named") text)
+                  "and names the participant that does answer to that name"))
+          (is = head (%log-head sender)
+              "and nothing was appended to the log"))))))
+
+(define-test an-id-whose-cursor-is-gone-is-refused
+  "What decides is the bus's record of a participant, not the spelling of its id.
+A participant that joined and left, whose cursor has since been removed and which
+was never enrolled, is nobody the bus can deliver to."
+  (with-three-participants (session sender named bystander)
+    (declare (ignore named bystander))
+    (with-temp-namespace (elsewhere)
+      (let* ((gone (agent:connect-agent elsewhere :name "departed"))
+             (id (agent:agent-id gone))
+             (cursor (broker:cursor-path-for (agent:agent-paths gone) id)))
+        (agent:disconnect-agent gone)
+        (true (probe-file cursor)
+              "the participant left a cursor behind when it disconnected")
+        (uiop:delete-file-if-exists cursor)
+        (with-direct-addressing (t)
+          (let* ((head (%log-head sender))
+                 (refused (%publish session "message" "nobody is there"
+                                    "agent_id" "sender" "to" id)))
+            (is string= "unresolvable-recipient" (%error-type refused))
+            (false (%field refused "published")
+                   "nothing reports itself as published")
+            (is = head (%log-head sender)
+                "and nothing was appended to the log")))))))
+
+(define-test a-namespace-holding-an-at-sign-is-not-misread
+  "A project root may contain an at sign. Its full id starts with a separator, so
+it is never read as an alias, and its NAME@NAMESPACE form splits at the at sign
+that comes before the first separator."
+  (with-three-participants (session sender named bystander)
+    (declare (ignore sender named bystander))
+    (with-temp-namespace (odd :prefix "dsmr-bus-addr@")
+      (let* ((sister (agent:connect-agent odd :name "sister"))
+             (id (agent:agent-id sister))
+             (alias (concatenate 'string "sister@" (string-right-trim "/" odd))))
+        (unwind-protect
+             (with-direct-addressing (t)
+               (dolist (to (list id alias))
+                 (let ((sent (%publish session "message" to
+                                       "agent_id" "sender" "to" to)))
+                   (true (%field sent "published"))
+                   (is string= id (%field sent "to")
+                       "the full id and the alias both name the participant")))
+               (is equal (list id alias)
+                   (agent:agent-receive sister :timeout-ms 500)
+                   "and the participant is handed both messages"))
+          (ignore-errors (agent:disconnect-agent sister)))))))
+
+(define-test a-participant-that-has-left-still-receives-mail-sent-meanwhile
+  "A participant that disconnected keeps its cursor, so the bus still has a record
+of it, and mail addressed to its full id while it is away is accepted. It is
+handed that mail when it comes back under the same name."
+  (with-three-participants (session sender named bystander)
+    (declare (ignore sender named bystander))
+    (with-temp-namespace (elsewhere)
+      (let ((id (let ((away (agent:connect-agent elsewhere :name "returning")))
+                  (prog1 (agent:agent-id away)
+                    (agent:disconnect-agent away)))))
+        (with-direct-addressing (t)
+          (let ((sent (%publish session "message" "while you were out"
+                                "agent_id" "sender" "to" id)))
+            (true (%field sent "published"))
+            (is string= id (%field sent "to"))))
+        (let ((back (agent:connect-agent elsewhere :name "returning")))
+          (unwind-protect
+               (is equal '("while you were out")
+                   (agent:agent-receive back :timeout-ms 500)
+                   "the participant is handed the mail when it comes back")
+            (ignore-errors (agent:disconnect-agent back))))))))
+
+(define-test an-enrolled-participant-that-has-not-joined-is-still-addressable
+  "An agent listed on the bus's roster ahead of its first connect is a participant
+the bus has a record of, so a message to its full id is accepted."
+  (with-three-participants (session sender named bystander)
+    (declare (ignore named bystander))
+    (with-temp-namespace (elsewhere)
+      (let ((paths (agent:agent-paths sender))
+            (id (concatenate 'string elsewhere "expected")))
+        (true (roster:enroll id (broker:bus-paths-roster-dir paths)
+                             (broker:bus-paths-roster-state paths))
+              "the agent is enrolled")
+        (with-direct-addressing (t)
+          (let ((sent (%publish session "message" "when you arrive"
+                                "agent_id" "sender" "to" id)))
+            (true (%field sent "published"))
+            (is string= id (%field sent "to"))))))))
+
+(define-test publishing-as-a-path-is-refused-and-points-at-the-to-argument
+  "An agent_id containing a separator is refused as invalid-argument, and the
+refusal points at the to argument, which is how another participant is named.
+Nothing is published and no identity holding the path is created."
+  (with-three-participants (session sender named bystander)
+    (declare (ignore named bystander))
+    (let* ((head (%log-head sender))
+           (refused (%publish session "message" "hello"
+                              "agent_id" "/tmp/elsewhere/sister")))
+      (is string= "invalid-argument" (%error-type refused))
+      (let ((text (%content-text refused)))
+        (true (search "to argument" text)
+              "the refusal names the to argument")
+        (true (search "bus-publish" text)
+              "and the verb it belongs to"))
+      (is = head (%log-head sender)
+          "nothing was appended to the log")
+      (is = 0 (%field (%receive session "agent_id" "named" "timeout_ms" 0)
+                      "count")
+          "and nobody is handed anything")
+      (false (find-if (lambda (id) (search "/tmp/elsewhere/sister" id))
+                      (agent:known-participant-ids (agent:agent-paths sender)))
+             "no identity holding the path exists on the bus"))))
+
+(define-test every-other-verb-taking-an-agent-id-refuses-a-path
+  "Each bus verb that takes agent_id refuses one containing a separator the way
+bus-publish does: invalid-argument, prefixed with the verb's own name, pointing
+at the to argument. None of them creates an identity holding the path."
+  (with-three-participants (session sender named bystander)
+    (declare (ignore named bystander))
+    (loop for (class verb) in '((bus-receive-tool "bus-receive")
+                                (bus-status-tool "bus-status")
+                                (bus-leave-tool "bus-leave")
+                                (bus-inspect-tool "bus-inspect"))
+          do (let* ((refused (ignore-errors
+                              (%invoke class session
+                                       (list "agent_id" "/tmp/elsewhere/sister"))))
+                    (text (and refused (%content-text refused))))
+               (is string= "invalid-argument"
+                   (and refused (%error-type refused))
+                   "the verb refuses the path as invalid-argument")
+               (true (and text (search "to argument" text))
+                     "and points at the to argument")
+               (true (and text
+                          (eql 0 (search (concatenate 'string verb ":") text)))
+                     "with the verb's own name first")))
+    (false (find-if (lambda (id) (search "/tmp/elsewhere/sister" id))
+                    (agent:known-participant-ids (agent:agent-paths sender)))
+           "no identity holding the path exists on the bus")))

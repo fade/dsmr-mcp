@@ -12,7 +12,8 @@
   (:import-from #:dsmr-mcp/src/tools/helpers
                 #:make-ht #:result #:text-content)
   (:import-from #:dsmr-mcp/src/tools/bus-helpers
-                #:session-agent #:bus-label #:identity-summary #:no-project-root)
+                #:session-agent #:bus-label #:identity-summary #:no-project-root
+                #:agent-name-is-a-path)
   (:import-from #:dsmr-mcp/src/bus/agent
                 #:agent-publish #:agent-id #:agent-name #:agent-namespace
                 #:agent-bus #:agent-stable-p #:direct-addressing-disabled
@@ -41,12 +42,14 @@ the bus log either way.")
                   :description "The message text to broadcast.")
                  (to
                   :type :string
-                  :description "Optional recipient, either a full \
-NAMESPACE/NAME bus id or the bare name of a participant already on this bus. A \
-bare name is matched against the participants the bus knows, whichever \
-repository they live in, so a sister is named by the name it answers to; a name \
-that matches nothing, or that two participants answer to, publishes nothing and \
-returns an error listing what was considered. Only the named participant is \
+                  :description "Optional recipient, in one of three forms: \
+the bare name of a participant on this bus, a full NAMESPACE/NAME bus id, or \
+NAME@NAMESPACE, the form the bus prints for a sender in another project. A bare \
+name is matched against the participants the bus knows, whichever repository \
+they live in, so a sister is named by the name it answers to. A recipient that \
+no participant on this bus holds (one with a cursor or a roster entry here), or \
+a bare name that two participants answer to, publishes nothing and returns an \
+error listing what was considered. Only the named participant is \
 handed the message; no other member of the bus is shown it. This is NOT privacy: \
 the record still travels on the fleet's shared log and any member can read it \
 there, so naming a recipient filters delivery and does not confine the text. \
@@ -55,8 +58,10 @@ DSMR_BUS_DIRECT_ADDRESSING to 1; naming a recipient while it is off publishes \
 nothing and returns an error saying so. Omit to broadcast.")
                  (agent_id
                   :type :string
-                  :description "Optional stable agent name to publish as (under \
-this project's namespace). Omit to use the session's anonymous default agent.")
+                  :description "Optional stable agent name to publish as: a \
+bare name, qualified with this project's namespace. A value containing a \
+separator is refused; to address another participant, use to. Omit to use the \
+session's anonymous default agent.")
                  (ephemeral
                   :type :boolean
                   :description "Set true to force a fresh one-shot ephemeral \
@@ -137,12 +142,10 @@ naming a bus. Omit it to publish on this session's own bus.")))
         (result id (make-ht "isError" t
                             "error_type" "direct-addressing-disabled"
                             "content" (text-content (format nil "bus-publish: ~A" e)))))
-      ;; A bare name the bus cannot place is refused rather than turned into an
-      ;; id and published to. Joining it to this session's own namespace is what
-      ;; used to happen, and across a fleet that spans repositories it minted an
-      ;; identity nothing had ever answered to: the record was appended, the
-      ;; addressed filter matched no reader, and the caller was handed a seq and
-      ;; the word published.
+      ;; A recipient the bus cannot place, in any of its three forms, is refused
+      ;; rather than published to. Accepted, the record would be appended, the
+      ;; addressed filter would match no reader, and the caller would be handed
+      ;; a seq and the word published.
       (unresolvable-recipient (e)
         (result id (make-ht "isError" t
                             "error_type" "unresolvable-recipient"
@@ -152,6 +155,8 @@ naming a bus. Omit it to publish on this session's own bus.")))
       ;; downgraded. Falling back to the session's own bus would put the message
       ;; on a bus the caller did not name while the reply said it succeeded.
       (invalid-bus-name (e)
+        (%invalid-argument id (format nil "bus-publish: ~A" e)))
+      (agent-name-is-a-path (e)
         (%invalid-argument id (format nil "bus-publish: ~A" e)))
       (no-project-root ()
         (result id (make-ht "isError" t
