@@ -34,7 +34,18 @@
 // for the brief in a file.
 
 import type { AgentSpawnInput, AgentSpawnResult, EngineInterface, HookFailure, Register } from 'claude-code'
-import { RECALL_BUDGET_MS, RECALL_TYPES, recall, type RecallIo, type RecallOutcome, type RecallResult } from './recall'
+import {
+  RECALL_BUDGET_MS,
+  RECALL_TYPES,
+  STANDARDS_SOURCE,
+  STANDARDS_TYPES,
+  hasStandards,
+  recall,
+  standardsSection,
+  type RecallIo,
+  type RecallOutcome,
+  type RecallResult,
+} from './recall'
 import { callEffort, decide, definitionEffort, ioDirs, permissionRuleAgainst, type Action, type Decision, type Effort, type RouteIo } from './route'
 
 const VERSION = '0.7.0'
@@ -115,14 +126,29 @@ export type RecallLog = {
   /** `path:line` of each record heading appended. */
   records: string[]
   ms: number
+  /** What the standards copy did. */
+  standards: StandardsOutcome
 }
+
+/**
+ * - `injected`: the standards section was appended.
+ * - `present`: the definition the spawn runs as already carries it.
+ * - `absent`: the lisp-developer definition has no section to copy.
+ * - `not-applicable`: neither gsd-executor nor gsd-planner, or no agent starts.
+ * - `off`: DSMR_RECALL is not 1 in this session.
+ * - `error`: the definitions could not be read; nothing appended.
+ */
+export type StandardsOutcome = 'injected' | 'present' | 'absent' | 'not-applicable' | 'off' | 'error'
+
+/** What the standards copy appends to one spawn: the section, or null. */
+type Standards = { outcome: StandardsOutcome; text: string | null }
 
 /** A recall result that appends nothing, for an outcome decided before any search. */
 function noRecall(outcome: RecallOutcome, ms = 0): RecallResult {
   return { outcome, repository: null, store: null, terms: [], pages: [], records: [], ms, block: null }
 }
 
-function recallLogOf(r: RecallResult): RecallLog {
+function recallLogOf(r: RecallResult, standards: StandardsOutcome): RecallLog {
   return {
     outcome: r.outcome,
     repository: r.repository,
@@ -131,6 +157,7 @@ function recallLogOf(r: RecallResult): RecallLog {
     pages: r.pages,
     records: r.records,
     ms: r.ms,
+    standards,
   }
 }
 
@@ -139,7 +166,35 @@ const recalls = new Map<string, RecallLog>()
 
 /** The log's recall entry for spawn `toolUseId`: what recall did, or `error` when it had not finished. */
 function recallSoFar(toolUseId: string): RecallLog {
-  return recalls.get(toolUseId) ?? recallLogOf(noRecall('error'))
+  return recalls.get(toolUseId) ?? recallLogOf(noRecall('error'), 'error')
+}
+
+/**
+ * The standards copy for a spawn that runs as agent type `type`. A
+ * definition that carries the section, the project's
+ * `.claude/agents/<type>.md` when readable, else `<configDir>/agents/<type>.md`,
+ * gets none; so does any type outside STANDARDS_TYPES. Otherwise the section
+ * is read from `<configDir>/agents/lisp-developer.md`. Reads only, and never
+ * rejects: a failed read appends nothing.
+ */
+async function standardsFor(
+  type: string,
+  io: Pick<RouteIo, 'read' | 'configDir' | 'projectDir'>,
+): Promise<Standards> {
+  try {
+    let definition: string | null = null
+    for (const path of [`${io.projectDir}/.claude/agents/${type}.md`, `${io.configDir}/agents/${type}.md`]) {
+      definition = await io.read(path)
+      if (definition !== null) break
+    }
+    if (definition !== null && hasStandards(definition)) return { outcome: 'present', text: null }
+    if (!STANDARDS_TYPES.has(type)) return { outcome: 'not-applicable', text: null }
+    const source = await io.read(`${io.configDir}/agents/${STANDARDS_SOURCE}.md`)
+    const section = source === null ? null : standardsSection(source)
+    return section === null ? { outcome: 'absent', text: null } : { outcome: 'injected', text: section }
+  } catch {
+    return { outcome: 'error', text: null }
+  }
 }
 
 /** Recall's file access and search through the engine. */
@@ -652,11 +707,24 @@ export const register: Register = on => {
       const sessionRoot = await $.session.root().catch(() => undefined)
       recalled = await recallWithin($, e.prompt, e.cwd, sessionRoot, recallIo($, dirs.configDir, dirs.homeDir))
     }
-    recalls.set(e.tool_use_id, recallLogOf(recalled))
-    // The block is appended to whichever spawn goes down, the as-requested retry included.
-    const block = recalled.block
-    const withRecall = (s: AgentSpawnInput): AgentSpawnInput =>
-      block === null ? s : { ...s, prompt: `${e.prompt}\n\n${block}` }
+    // The standards copy sits behind the same gate and outside the recall
+    // budget: a local read, so a search that failed or ran out of time does
+    // not cost it. It is worked out for the type each spawn goes down as.
+    const standardsIo = { read: tapedIo($, dirs, []).read, configDir: dirs.configDir, projectDir: dirs.projectDir }
+    const standardsAs = async (type: string): Promise<Standards> =>
+      !recallOn
+        ? { outcome: 'off', text: null }
+        : refusedHere || decision.kind !== 'subagent'
+          ? { outcome: 'not-applicable', text: null }
+          : standardsFor(type, standardsIo)
+    let standards = await standardsAs(decision.subagentType)
+    recalls.set(e.tool_use_id, recallLogOf(recalled, standards.outcome))
+    // The block, then the standards section, are appended to whichever spawn
+    // goes down, the as-requested retry included.
+    const withExtras = (s: AgentSpawnInput, extra: Standards): AgentSpawnInput => {
+      const parts = [recalled.block, extra.text].filter((p): p is string => p !== null)
+      return parts.length === 0 ? s : { ...s, prompt: [e.prompt, ...parts].join('\n\n') }
+    }
 
     let result: AgentSpawnResult
     let refused: string | undefined
@@ -665,13 +733,15 @@ export const register: Register = on => {
       refusals.set(e.tool_use_id, { deny: result.deny, decision, logged: false })
     } else {
       const changes = decision.action === 'rewrote' || decision.action === 'cleared-model'
-      const down = withRecall(changes ? { ...e, subagentType: decision.subagentType, model: decision.model } : e)
+      const down = withExtras(changes ? { ...e, subagentType: decision.subagentType, model: decision.model } : e, standards)
       passedDown.set(e.tool_use_id, { type: down.subagentType, model: down.model ?? null })
       result = await next(down)
       if (changes && result.deny !== undefined) {
         refused = result.deny
         passedDown.set(e.tool_use_id, { type: e.subagentType, model: e.model ?? null })
-        result = await next(withRecall(e))
+        if (e.subagentType !== decision.subagentType) standards = await standardsAs(e.subagentType)
+        recalls.set(e.tool_use_id, recallLogOf(recalled, standards.outcome))
+        result = await next(withExtras(e, standards))
       }
     }
     const set: Agent =
@@ -711,7 +781,7 @@ export const register: Register = on => {
         effort,
       ),
       effort,
-      recall: recallLogOf(recalled),
+      recall: recallLogOf(recalled, standards.outcome),
       version: VERSION,
       ...(failure === undefined ? {} : { error: failure }),
     }
