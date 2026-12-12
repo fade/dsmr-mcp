@@ -90,9 +90,14 @@ esac
 EOF
 cat >"$STUBS/sister-stall-check.sh" <<'EOF'
 #!/usr/bin/env bash
-# Replays $BSL_LOGS/stall-out with the exit status in stall-rc. Logged.
+# For each ROOT argument prints the lines of $BSL_LOGS/stall-out whose second
+# field is the root's directory name; prints $BSL_LOGS/stall-err on stderr; exits
+# with the status in stall-rc. Logged.
 printf '%s\n' "$*" >>"$BSL_LOGS/stall.argv"
-[ -f "$BSL_LOGS/stall-out" ] && cat "$BSL_LOGS/stall-out"
+for r in "$@"; do
+    [ -f "$BSL_LOGS/stall-out" ] && awk -v n="${r##*/}" '$2 == n' "$BSL_LOGS/stall-out"
+done
+[ -f "$BSL_LOGS/stall-err" ] && cat "$BSL_LOGS/stall-err" >&2
 exit "$(cat "$BSL_LOGS/stall-rc" 2>/dev/null || echo 0)"
 EOF
 cat >"$STUBS/gh" <<'EOF'
@@ -176,6 +181,18 @@ clean_state() {
     rm -f "$LOGS"/answers/*.rc
     cp "$FIXROOT/bus-watch-check-live-live.out" "$LOGS/answers/default"
     find "$LOGS/answers" -type f ! -name default -delete
+    cp "$BS/stall-check.out" "$LOGS/stall-out"
+    rm -f "$LOGS/stall-err" "$LOGS/stall-rc" "$LOGS/gh-out" "$LOGS/gh-rc"
+    cp "$FIXROOT/host-status/not-installed.out" "$LOGS/host-status"
+    write_map
+    write_config
+    rm -rf "$WS/foxtrot"
+    export GH=$STUBS/gh
+    unset DSMR_FLEET_MAP
+    mkdir -p "$HOME/.claude/mods/subagent-routing/hooks"
+    : >"$HOME/.claude/mods/subagent-routing/hooks/hooks.json"
+    : >"$HOME/.claude/mods/subagent-routing/hooks/register.ts"
+    printf '{"env":{"CLAUDE_CODE_PLUGIN_DIRS":"%s"}}\n' "$HOME/.claude/mods/subagent-routing" >"$HOME/.claude/settings.json"
 }
 
 mkrepo dsmr-mcp full
@@ -220,14 +237,25 @@ CFG=$WORK/config-fleet
 mkdir -p "$CFG"
 export DSMR_FLEET_CONFIG_DIR=$CFG
 MAPF=$WORK/map.org
-{
-    printf '| Name | Root | Role | Bus |\n'
-    for m in dsmr-mcp "${MEMBERS[@]}"; do printf '| =%s= | %s | sister | dsmr-mcp |\n' "$m" "$WS/$m"; done
-} >"$MAPF"
-{
-    printf 'scan no\nbus dsmr-mcp\nmap %s\n' "$MAPF"
-    printf '%s\n' dsmr-mcp alpha bravo charlie delta echo "$WORK/ws-link/echo"
-} >"$CFG/dsmr-mcp.conf"
+# write_map [ROW...]: the fleet map, plus any extra rows given verbatim.
+write_map() {
+    local m
+    {
+        printf '| Name | Root | Role | Bus |\n'
+        for m in dsmr-mcp "${MEMBERS[@]}"; do printf '| =%s= | %s | sister | dsmr-mcp |\n' "$m" "$WS/$m"; done
+        (($# == 0)) || printf '%s\n' "$@"
+    } >"$MAPF"
+}
+# write_config [ENTRY...]: the fleet config, plus any extra member entries.
+write_config() {
+    {
+        printf 'scan no\nbus dsmr-mcp\nmap %s\n' "$MAPF"
+        printf '%s\n' dsmr-mcp alpha bravo charlie delta echo "$WORK/ws-link/echo"
+        (($# == 0)) || printf '%s\n' "$@"
+    } >"$CFG/dsmr-mcp.conf"
+}
+write_map
+write_config
 
 # shellcheck disable=SC2119,SC2120 # arguments are optional and usually absent
 run_summary() {
@@ -371,6 +399,193 @@ try "an unknown option exits 2" "rc=$RC" rc_is 2
 OUT=$(cd "$LEADER_DIR" && bash "$SCRIPT" --help 2>&1); RC=$?
 try "--help exits 0 and prints usage" "rc=$RC out=$OUT" has "$OUT" "usage: bringup-summary.sh"
 
+# ------------------------------------------------------------ watch fields
+note "Watch answers: recorded lines, and one-field edits of them"
+# Derived lines: the suffixes ` deaf=<epoch>` and ` verbs=absent`, and a dead
+# line with ` parked=1`, are appended to recorded lines following the
+# --check-live usage text in src/bus/watch.lisp; no capture of them exists
+# (see fixtures/bus-watch-park/SOURCE).
+live_line=$(cat "$FIXROOT/bus-watch-check-live-live.out")
+dead_line=$(cat "$FIXROOT/bus-watch-check-live-dead.out")
+set_answer() { printf '%s\n' "$2" >"$LOGS/answers/$1"; }
+# watch_case LABEL ANSWER FLAG REGEX: bravo answers ANSWER; her row is flagged
+# (FLAG 1) or not (FLAG 0) and matches REGEX.
+watch_case() {
+    clean_state
+    set_answer bravo "$2"
+    run_summary
+    if [[ $3 == 1 ]]; then
+        try "$1 is an attention line" "$OUT" cnt_is "$OUT" "^! bravo .*$4" 1
+    else
+        try "$1 is not an attention line" "$OUT" cnt_is "$OUT" "^  bravo .*$4" 1
+    fi
+}
+watch_case "a live answer" "$live_line" 0 'watch=live bus=dsmr-mcp readers=1$'
+watch_case "a deaf= answer prints DEAF and" "$live_line deaf=1796575100" 1 'deaf=1796575100 DEAF$'
+watch_case "a deaf=unknown answer prints DEAF and" "$live_line deaf=unknown" 1 'deaf=unknown DEAF$'
+watch_case "verbs=absent" "$live_line verbs=absent" 1 'verbs=absent NO-VERBS$'
+watch_case "an answer for another bus" "${live_line/bus=dsmr-mcp/bus=other}" 1 'bus=other .*WRONG-BUS$'
+watch_case "a dead answer" "$dead_line" 1 'watch=dead bus=dsmr-mcp readers=0 NOT-LIVE$'
+watch_case "a dead answer with parked=1" "$dead_line parked=1" 0 'watch=dead .*watch-parked=1$'
+parked_line=$(sed 's/capture-probe/dsmr-mcp/' "$FIXROOT/bus-watch-park/check-live-parked.out")
+watch_case "a parked live answer" "$parked_line" 0 'watch=live bus=dsmr-mcp readers=0 watch-parked=1$'
+watch_case "a live answer with readers=0 and no deaf=" "${live_line/readers=1/readers=0}" 0 'watch=live bus=dsmr-mcp readers=0$'
+watch_case "the recorded unknown answer" "$(cat "$FIXROOT/bus-watch-check-live-unknown.out")" 1 'watch=unknown NO-ANSWER$'
+watch_case "an empty answer" "" 1 'watch=unknown NO-ANSWER$'
+
+# ------------------------------------------------------------------ stall
+note "Stall check"
+clean_state
+run_summary
+try "recorded quiet lines fold into one count" "$OUT" has "$OUT" "stall 5 quiet (IDLE 5)"
+try "the stall check was not asked about the leader's own repository" "$(cat "$LOGS/stall.argv")" \
+    test "$(grep -cF "$LEADER_DIR" "$LOGS/stall.argv")" -eq 0
+clean_state
+sed 's/^IDLE alpha window=3$/NOTAB alpha/' "$BS/stall-check.out" >"$LOGS/stall-out"
+run_summary
+try "a NOTAB line is quiet, counted apart" "$OUT" has "$OUT" "stall 5 quiet (IDLE 4, NOTAB 1)"
+# Derived lines: STALLED, UNREADABLE and AMBIGUOUS follow the grammar in the
+# usage text of scripts/sister-stall-check.sh; the live fleet showed only IDLE
+# and NOTAB, so no capture of them exists.
+for state_line in 'STALLED alpha window=3 since=2026-12-12T16:00:00Z capture=/tmp/capture-alpha' \
+    'UNREADABLE alpha window=3' 'AMBIGUOUS alpha windows=3,9'; do
+    clean_state
+    sed "s#^IDLE alpha window=3\$#$state_line#" "$BS/stall-check.out" >"$LOGS/stall-out"
+    run_summary
+    try "${state_line%% *} prints on an attention line" "$OUT" cnt_is "$OUT" "^! stall ${state_line%% *} alpha " 1
+    try "${state_line%% *} makes the exit status 1" "rc=$RC" rc_is 1
+done
+clean_state
+cp "$BS/stall-unsupported.err" "$LOGS/stall-err"
+printf '3\n' >"$LOGS/stall-rc"
+rm -f "$LOGS/stall-out"   # the real exit 3 printed nothing on stdout
+run_summary
+try "exit 3 prints one stall unavailable line with the first message line" "$OUT" \
+    has "$OUT" "stall unavailable (exit 3: sister-stall-check.sh: unsupported: no kitty socket"
+try "an unavailable stall check is not an attention line" "rc=$RC" rc_is 0
+clean_state
+cp "$BS/stall-usage.err" "$LOGS/stall-err"
+printf '2\n' >"$LOGS/stall-rc"
+rm -f "$LOGS/stall-out"
+run_summary
+try "exit 2 prints one stall unavailable line" "$OUT" has "$OUT" "stall unavailable (exit 2: sister-stall-check.sh: unknown option: --bogus)"
+
+# ------------------------------------------------------------------- host
+note "Host service: the recorded answer, and one-field edits of it"
+HOSTLIVE=$FIXROOT/host-status/live.out
+# The owner=client, memory pressure and stale service variants are single sed
+# edits of live.out; no capture of those states exists (see
+# fixtures/host-status/SOURCE).
+host_case() { # LABEL SED-EXPR EXPECT
+    clean_state
+    sed "$2" "$HOSTLIVE" >"$LOGS/host-status"
+    run_summary
+    try "$1" "$OUT" has "$OUT" "$3"
+}
+host_case "the recorded live host is one healthy line" 's/^$//' "host alive buses=3 beat-age=0 memory=ok"
+host_case "owner=client prints an attention line" 's/^bus alpha owner=host/bus alpha owner=client/' "! host bus alpha owner=client"
+host_case "memory pressure prints an attention line" 's/^memory state=ok/memory state=pressure/' "! host memory state=pressure"
+host_case "a stale service prints an attention line" 's/^service state=alive/service state=stale/' "! host service state=stale"
+clean_state
+: >"$LOGS/host-status"
+run_summary
+try "no answer from the host check is an attention line" "$OUT" has "$OUT" "! host unavailable"
+
+# --------------------------------------------------------- pull requests
+note "Open pull request count"
+clean_state
+cp "$BS/gh-pr-count.out" "$LOGS/gh-out"
+run_summary
+try "the recorded count reads prs=0" "$OUT" has "$OUT" " prs=0"
+clean_state
+sed 's/0/3/' "$BS/gh-pr-count.out" >"$LOGS/gh-out"
+run_summary
+try "a count of three reads prs=3" "$OUT" has "$OUT" " prs=3"
+clean_state
+run_summary
+try "a failing gh reads prs=?" "$OUT" has "$OUT" " prs=?"
+clean_state
+GH=$WORK/no-such-gh run_summary
+try "an absent gh reads prs=?" "$OUT" has "$OUT" " prs=?"
+clean_state
+printf 'not a number\n' >"$LOGS/gh-out"
+run_summary
+try "a non-numeric answer reads prs=?" "$OUT" has "$OUT" " prs=?"
+try "gh was asked only for the open pull request count" "$(cat "$LOGS/gh.argv")" \
+    test "$(grep -cvxF 'pr list --state open --json number --jq length' "$LOGS/gh.argv")" -eq 0
+
+# ----------------------------------------------------------- routing mod
+note "Routing mod"
+clean_state
+printf '{"env":{}}\n' >"$HOME/.claude/settings.json"
+run_summary
+try "no plugin entry reads not enabled" "$OUT" has "$OUT" "! routing mod not enabled: CLAUDE_CODE_PLUGIN_DIRS has no ~/.claude/mods/subagent-routing entry"
+clean_state
+rm -f "$HOME/.claude/mods/subagent-routing/hooks/register.ts"
+run_summary
+try "a missing file reads not installed" "$OUT" has "$OUT" "! routing mod not installed: $HOME/.claude/mods/subagent-routing/hooks/register.ts"
+
+# -------------------------------------------- own repository, drift, origin
+note "Own repository: unpushed commits, dirty files, off-process commits"
+git init -q --bare "$WORK/origin.git"
+git -C "$LEADER_DIR" remote add origin "$WORK/origin.git"
+git -C "$LEADER_DIR" push -q origin main
+clean_state
+run_summary
+try "a pushed main reads unpushed-main=0" "$OUT" has "$OUT" "unpushed-main=0 (since last fetch)"
+printf 'second\n' >>"$LEADER_DIR/file"
+run_summary
+try "a modified tracked file counts as dirty" "$OUT" has "$OUT" " dirty=1 "
+git -C "$LEADER_DIR" commit -qam "second change"
+run_summary
+try "one commit past origin reads unpushed-main=1" "$OUT" has "$OUT" "unpushed-main=1 (since last fetch)"
+try "a commit no summary names is an OFF-PROCESS attention line" "$OUT" \
+    cnt_is "$OUT" "^! OFF-PROCESS [0-9a-f]{12} second change$" 1
+try "the drift line counts it" "$OUT" has "$OUT" "drift drift=1 in-flight=0"
+try "a sister's drift is a count line, never an attention line" "$OUT" \
+    cnt_is "$OUT" '^drift-sisters alpha=1 bravo=1 charlie=1 delta=1 echo=1 ' 1
+clean_state
+
+# ------------------------------------------------- map, config, peer fleets
+note "Map and config disagreements, and what is only counted"
+write_map '| =peerx= | /nonexistent/peerx | sister | valis |' '| =Peerwhistler= | /nonexistent/pw | peer fleet |'
+mkrepo foxtrot full
+run_summary
+try "another fleet's rows and unlisted agent repos are counted on one line" "$OUT" \
+    has "$OUT" "others 1 agent-bearing repos outside the config and the map, 2 map rows on another fleet (not findings)"
+try "no line names another fleet's member or the unlisted repository" "$OUT" \
+    test "$(grep -cE 'peerx|Peerwhistler|foxtrot' <<<"$OUT")" -eq 0
+try "none of it starts an attention line" "rc=$RC out=$OUT" cnt_is "$OUT" '^! ' 0
+p_others_one() { has "$OUT" "others 1 agent-bearing repos"; }
+clean_state
+write_map '| =kilo= | /nonexistent/kilo | sister | dsmr-mcp |'
+run_summary
+try "a map member of this fleet missing from the config is one attention line" "$OUT" \
+    cnt_is "$OUT" '^! map-only kilo ' 1
+clean_state
+write_config "$WS/ghostly"
+run_summary
+try "a config member missing on disk is one attention line" "$OUT" \
+    cnt_is "$OUT" "^! missing-on-disk ghostly $WS/ghostly\$" 1
+try "a member missing on disk is never probed" "$(cat "$LOGS/watch.argv")" \
+    test "$(grep -cF -- '--agent ghostly' "$LOGS/watch.argv")" -eq 0
+clean_state
+mkrepo golf full
+write_config "# member golf"
+run_summary
+try "a disabled member is named on one plain line" "$OUT" cnt_is "$OUT" '^disabled golf$' 1
+try "a disabled member is not on the roster" "$OUT" has "$OUT" "roster 6 members"
+rm -rf "$WS/golf"
+
+# ------------------------------------------------------- worktree sisters
+note "Worktree sisters"
+clean_state
+mkdir -p "$WS/alpha/$PLAN/sisters/sis"
+printf 'name: sis\nworktree: %s/nowhere\nbranch: feat/x\n' "$WORK" >"$WS/alpha/$PLAN/sisters/sis/WORKTREE"
+run_summary
+try "a registration naming a missing worktree reads NO-WORKTREE on an attention line" "$OUT" \
+    cnt_is "$OUT" '^! wt alpha/sis NO-WORKTREE branch=feat/x left=no$' 1
+
 # ---------------------------------------------------------------- controls
 note "Controls: a copy with one behaviour removed must fail the same assertions"
 # patch_copy NAME ANCHOR-REGEX REPLACEMENT-LINE: replace the single script line
@@ -390,13 +605,22 @@ patch_copy() {
 
 DEDUPE_KEY="dedupe_paths() { awk -F'\\t' '1'; }"
 if patch_copy dedupe-off '^dedupe_paths\(\) ' "$DEDUPE_KEY"; then
-    clean_state
-    put_blocked echo blocked-open.md
+    dedupe_state() {
+        clean_state
+        put_blocked echo blocked-open.md
+        mkrepo foxtrot full
+    }
+    dedupe_state
+    run_summary
+    try "dedupe: the real script prints the doubled member once and counts the workspace once" "$OUT" \
+        test "$(p_echo_once && p_others_one && echo yes)" = yes
+    dedupe_state
     SUMMARY=$CTL/dedupe-off.sh run_summary
     unset SUMMARY
     try "dedupe control: the copy still runs (exit 0 or 1)" "rc=$RC" test "$RC" -le 1
     try "dedupe control: the copy reached the roster" "$OUT" has "$OUT" "roster "
-    if p_echo_once; then bad "dedupe control: the copy fails the dedupe assertions" "the copy still printed echo once"; else ok "dedupe control: the copy fails the dedupe assertions"; fi
+    if p_echo_once; then bad "dedupe control: the copy fails the member dedupe assertion" "the copy still printed echo once"; else ok "dedupe control: the copy fails the member dedupe assertion"; fi
+    if p_others_one; then bad "dedupe control: the copy fails the workspace dedupe assertion" "the copy still counted the workspace once"; else ok "dedupe control: the copy fails the workspace dedupe assertion"; fi
 fi
 
 p_resolved_only() { has "$OUT" "blocks 0 open (5 clear)" && lacks "$OUT" "OPEN"; }
@@ -425,6 +649,8 @@ note "Nothing was armed, drained or written through a probe"
 try "the bus watcher was asked only --check-live and --host-status" "$(cat "$LOGS/watch.argv")" \
     test "$(grep -cvE '^(--check-live|--host-status)' "$LOGS/watch.argv")" -eq 0
 try "the bus watcher was asked at least once" "no calls logged" test -s "$LOGS/watch.argv"
+try "the stall check was asked only for repository roots" "$(cat "$LOGS/stall.argv")" \
+    test "$(grep -cE -- '(^| )-' "$LOGS/stall.argv")" -eq 0
 try "the script runs git status with --no-optional-locks" "" grep -qF -- '--no-optional-locks status' "$SCRIPT"
 
 printf '\n%d passed, %d failed\n' "$PASSED" "$FAILED"

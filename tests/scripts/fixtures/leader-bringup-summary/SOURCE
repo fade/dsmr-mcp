@@ -61,6 +61,53 @@ blocked-zero-open.md
   Source: the whole of a four-line live file from a small library repository
   (cl-kademlia in the live tree). Edits: bus and host names neutralised.
 
+Stall check and gh fixtures
+---------------------------
+stall-check.out
+  bash scripts/sister-stall-check.sh --state-dir <SCRATCH>/s
+  --capture-dir <SCRATCH>/c <eight live fleet roots and one disabled member's
+  root>, run read-only on 2026-12-12T17:03Z against the live kitty tabs, with
+  the state and capture directories under a scratch directory so the live
+  state directory stayed untouched. Exit 0. Stdout, byte for byte apart from
+  neutralising: the nine directory names became alpha to india, one mapping,
+  and the window ids stayed. States present: IDLE (eight lines) and NOTAB
+  (one line). The test's stub prints, per root, the line whose second field is
+  the root's directory name.
+
+stall-unsupported.err
+  The same script with DSMR_KITTY_SOCKET_DIR pointing at an empty scratch
+  directory. Exit 3, nothing on stdout. The file is its stderr line with the
+  scratch path replaced by <SCRATCH>.
+
+stall-usage.err
+  The same script given --bogus. Exit 2, nothing on stdout. Its stderr line.
+
+gh-pr-count.out
+  gh pr list --state open --json number --jq length, run in this checkout on
+  2026-12-12 (gh version 2.107.0), exit 0. Stdout, byte for byte. The test's
+  count of three is this file with the digit edited.
+
+Binary identity: the bus watcher in the check-live and host-status files named
+at the top is ~/.local/bin/dsmr-bus-watch; the live run of 2026-12-12 resolved
+to the release built from commit d3eea5ea69256622d59b8f199202e6cd037036ff
+(binary mtime 1797040906). scripts/sister-stall-check.sh was the tree copy.
+
+States with no capture, derived or edited, never claimed as recorded:
+  STALLED, UNREADABLE, AMBIGUOUS, RUNNING, NOFRAME and CHANGING stall lines:
+    the live fleet showed only IDLE and NOTAB. The test derives STALLED,
+    UNREADABLE and AMBIGUOUS lines from the grammar in the usage text of
+    scripts/sister-stall-check.sh, by editing one IDLE line.
+  A --check-live answer with deaf=, verbs=absent, or a dead answer with
+    parked=1: appended to recorded lines following the --check-live usage text
+    in src/bus/watch.lisp (precedent: tests/scripts/fleet-member-test.sh). A
+    bus name edited in a recorded line stands for an answer from another bus.
+  --host-status with owner=client, memory pressure, or a stale service: single
+    sed edits of host-status/live.out. fixtures/host-status/SOURCE records that
+    none of these was captured.
+  A gh answer other than a count of zero, and a failing or absent gh: the
+    count is the recorded one with its digit edited; the failing cases are
+    stubs that exit 1 or are missing.
+
 Not captured: no live BLOCKED file shows a stanza that is open in a worktree
 sister's directory, so that case reuses blocked-open.md under a sisters
 directory made by the test. No live file carries a terminal escape sequence;
