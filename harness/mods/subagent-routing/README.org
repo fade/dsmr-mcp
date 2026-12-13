@@ -167,9 +167,11 @@ places the other leaves empty. A page shows its name, its status, its
 description, and its path. A heading shows its text and =path:line=. The
 block never holds a page's body, and it says that the code and git outrank a
 page. It holds at most 2,000 bytes: descriptions are cut to fit, a path never
-is. An entry whose path holds =-PLAN.md=, in any letter case, is left out,
-and that name loses its =.md= wherever it appears in a name, description, or
-heading, so the block cannot change how a later spawn is routed.
+is. An entry whose path ends in =-PLAN.md=, in that case, is left out, and
+that name, in that case, loses its =.md= wherever it appears in a name,
+description, or heading, so the block cannot change how a later spawn is
+routed. A page named in another case, such as =reopens-the-plan.md=, is kept
+whole, because the router reads only =-PLAN.md= as a plan.
 
 #+begin_example
 <recall repository="/home/op/ws/alpha">

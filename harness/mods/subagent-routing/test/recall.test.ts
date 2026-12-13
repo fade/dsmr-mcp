@@ -21,7 +21,11 @@ import {
   selectEntries,
   standardsSection,
   termsOf,
+  type MemoryHit,
+  type RankedPage,
+  type RecallEntry,
   type RecallIo,
+  type RecordHeading,
   type SearchReply,
 } from '../hooks/recall'
 import * as briefs from './fixtures/recall/briefs'
@@ -175,6 +179,61 @@ test('block-under-budget-and-plan-free: three entries at most, 2,000 bytes at mo
   expect(block.startsWith(`<recall repository="${ALPHA}">\n`)).toBe(true)
   expect(block.endsWith('\n</recall>')).toBe(true)
   expect(block).toContain('- bus-broker-restart [active]: ')
+})
+
+test('only-router-plan-paths-dropped: a page or heading named -plan.md in another case reaches the block', () => {
+  const store = '/home/op/.claude/projects/-home-op-ws-alpha/memory'
+  const hit = (name: string, description: string): MemoryHit => ({
+    file: `${store}/${name}.md`,
+    name,
+    description,
+    status: ['active'],
+  })
+  const lower = hit('reopens-the-plan', 'An architectural fault reopens the plan; see reopens-the-plan.md.')
+  const mixed = hit('owner-control-Plan', 'Mixed case, as in owner-control-Plan.md, is not a plan path.')
+  const plan = hit('broker-rollout-PLAN', 'Names broker-rollout-PLAN.md (Plan) in its text.')
+  const pages = rankHits([{ term: 'plan', hits: [lower, mixed, plan] }])
+  expect(pages.map(p => p.file)).toEqual([lower.file, mixed.file])
+  const heading: RecordHeading = { path: `${ALPHA}/docs/control-plane-plan.md`, line: 4, text: 'Why control-plane-plan.md stays', score: 1 }
+  const planHeading: RecordHeading = { path: `${ALPHA}/docs/rollout-PLAN.md`, line: 2, text: 'Rollout', score: 1 }
+  const block = recallBlock(ALPHA, [
+    ...pages.map((page): RecallEntry => ({ kind: 'page', page })),
+    { kind: 'page', page: { ...plan, score: 1, terms: 1 } },
+    { kind: 'record', heading: planHeading },
+    { kind: 'record', heading },
+  ])
+  if (block === null) throw new Error('no block')
+  // Both pages enter whole: path, name, and the description's lowercase and mixed-case file names.
+  expect(block).toContain(`(${lower.file})`)
+  expect(block).toContain('- reopens-the-plan [active]: ')
+  expect(block).toContain('see reopens-the-plan.md.')
+  expect(block).toContain(`(${mixed.file})`)
+  expect(block).toContain('owner-control-Plan.md')
+  expect(block).toContain(`(${heading.path}:4)`)
+  expect(block).toContain('- Why control-plane-plan.md stays')
+  // A path the router reads as a plan never enters, and none forms in the text.
+  expect(block).not.toContain(plan.file)
+  expect(block).not.toContain(planHeading.path)
+  expect(block).not.toContain('-PLAN.md')
+  expect(planPaths(block)).toEqual([])
+  expect(absolutePlanPaths(block)).toEqual([])
+})
+
+test('plan-name-in-text-loses-md: clean rewrites -PLAN.md in a name or description, and only that spelling', () => {
+  const file = '/home/op/.claude/projects/-home-op-ws-alpha/memory/rollout-notes.md'
+  const page: RankedPage = {
+    file,
+    name: 'rollout-notes',
+    description: 'Written beside 01-02-PLAN.md (Plan); unlike the-plan.md, which is kept.',
+    status: [],
+    score: 1,
+    terms: 1,
+  }
+  const block = recallBlock(ALPHA, [{ kind: 'page', page }])
+  if (block === null) throw new Error('no block')
+  expect(block).toContain('01-02-PLAN (Plan)')
+  expect(block).toContain('the-plan.md, which is kept')
+  expect(planPaths(block)).toEqual([])
 })
 
 test('record-headings-match-whole-words: a term matches a heading word, never part of one', async () => {

@@ -162,7 +162,13 @@ const ABSOLUTE_PATH = /(?<=^|[\s(<[{`'"=])\/(?!\/)[^\s`'"()<>[\]{},;|]+/g
 const TOKEN_BREAK = /[\s`'"()<>[\]{},;|]+/
 const FILE_TOKEN = /^[A-Za-z0-9._~@+/-]*[A-Za-z0-9_-]\.(?:lisp|asd|ts|sh|py|md|org|el|c|h)$/
 const DESIGNATOR = /^[a-z0-9.-]+(?:\/[a-z0-9.-]+)+\/?$/
-const PLAN_FILE = /-PLAN\.md/i
+// A path the router reads as a plan: one that ends in -PLAN.md, in that case
+// (route.ts, PLAN_LINE and ABSOLUTE_PLAN). Its patterns hold the name inside
+// their context, so this mirrors the rule rather than sharing a definition;
+// a looser test would drop real pages such as reopens-the-plan.md.
+const PLAN_FILE = /-PLAN\.md$/
+// That name in free text, where whatever follows it may end a path.
+const PLAN_NAME = /-PLAN\.md/g
 const ENCODER = new TextEncoder()
 
 const INTRO = [
@@ -366,8 +372,8 @@ export async function recallQueries(
 /**
  * Pages over every term's results, best first. A page scores the sum over
  * terms of 1 / its 1-based rank in that term's results; ties go to the page
- * more terms found, then to the earlier path. A page whose path holds
- * -PLAN.md, in any letter case, is left out.
+ * more terms found, then to the earlier path. A page whose path ends in
+ * -PLAN.md, in that case, is left out.
  */
 export function rankHits(termHits: readonly TermHits[]): RankedPage[] {
   const byFile = new Map<string, RankedPage>()
@@ -450,9 +456,9 @@ export function selectEntries(pages: readonly RankedPage[], headings: readonly R
  * The block appended to a brief, or null when no entry fits. It holds at
  * most 2,000 bytes: descriptions are cut to fit, a path never is, and an
  * entry whose path cannot fit is left out from the last. An entry whose path
- * holds -PLAN.md, in any letter case, is left out, and clean drops the .md
- * from that name in any text, so the block can never change how the mod
- * routes the spawn.
+ * ends in -PLAN.md, in that case, is left out, and clean drops the .md from
+ * that name, in that case, in any text, so the block can never change how the
+ * mod routes the spawn.
  */
 export function recallBlock(repository: string, entries: readonly RecallEntry[]): string | null {
   return fitBlock(repository, entries)?.text ?? null
@@ -680,7 +686,7 @@ function clean(text: string, limit: number): string {
   const one = text
     .replace(/\s+/g, ' ')
     .replace(/<\/?recall\b/gi, '')
-    .replace(/-PLAN\.md/gi, '-PLAN')
+    .replace(PLAN_NAME, '-PLAN')
     .trim()
   const chars = Array.from(one)
   return chars.length > limit ? `${chars.slice(0, limit).join('').trimEnd()}${ELLIPSIS}` : one
