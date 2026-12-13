@@ -321,8 +321,10 @@ test('indented-locus-agrees: a dispatch and its terms read the same Locus line, 
   }
 })
 
-// Recall against the replies recorded through Claude Code. Every modified
-// reply below is a copy of a recorded one, never a hand-written envelope.
+// Recall against the replies recorded through Claude Code. A reply a test
+// changes is a copy of a recorded one. The one reply built here is in
+// engine-reply-structured-content-path: the server's own captured result in
+// the shape the engine's typings declare.
 
 /** The server's own reply to one search, as captured from the verb. */
 type ServerCapture = { query: string; response: { result: { content: unknown; structuredContent: { results: Record<string, unknown>[] } } } }
@@ -333,7 +335,7 @@ const SERVER_CAPTURES: Record<string, ServerCapture> = {
   'fleet-config': fleetConfig,
 }
 
-/** Where the reader before this one looked for results: structuredContent.results. */
+/** The results at structuredContent.results, which no recorded engine reply carries. */
 const oldLocation = (reply: SearchReply): unknown =>
   typeof reply.structuredContent === 'object' && reply.structuredContent !== null
     ? (reply.structuredContent as Record<string, unknown>).results
@@ -401,7 +403,7 @@ test('engine-reply-error: the recorded error makes the searches reject and recal
       ? (entry.error ?? '')
       : ((entry.reply as { content: { text: string }[] }).content[0]?.text ?? '')
   expect(text).not.toBe('')
-  // A rejected call's message stands as it is; an error reply's text is named as a failed search.
+  // A rejected call's message is the reason unchanged; an error reply's text follows "memory-search failed: ".
   const message = entry.outcome === 'rejected' ? text : `memory-search failed: ${text}`
   const io = { ...plantedIo(), mcpCall: () => answerOf(entry) }
   let rejected = ''

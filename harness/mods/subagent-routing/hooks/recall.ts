@@ -354,9 +354,9 @@ export function parseSearch(reply: SearchReply, store?: string): MemoryHit[] {
  *
  * Claude Code 2.1.341's typings declare the tool's structured result as
  * `structuredContent`, so a results array there is read first. The replies
- * that engine actually hands back carry no `structuredContent`: the
- * structured result arrives as JSON in the first text block, as the replies
- * recorded in test/fixtures/recall/engine-replies.ts show.
+ * that version returns carry no `structuredContent`: the structured result
+ * arrives as JSON in the first text block, as the replies recorded in
+ * test/fixtures/recall/engine-replies.ts show.
  *
  * Throws, naming the shape it got, when the reply has neither.
  */
