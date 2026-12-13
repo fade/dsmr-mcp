@@ -363,7 +363,7 @@ test('status-recall-command: /subagent-routing recall <file> prints the block; b
   // The test's copy of the module loaded at another time: compare all but that.
   const loadedAt = /loaded \S+;/
   expect(String(bare.text).replace(loadedAt, 'loaded T;')).toBe(statusText(LOG, eng.log()).replace(loadedAt, 'loaded T;'))
-  expect(String(bare.text).startsWith('subagent-routing 0.7.0 loaded ')).toBe(true)
+  expect(String(bare.text).startsWith('subagent-routing 0.7.1 loaded ')).toBe(true)
 })
 
 // The standards copy: a GSD executor or planner whose own definition lacks
