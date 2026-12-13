@@ -606,7 +606,7 @@ memory, which a caller with no project of its own is not given."
 
 (defun %store-name-p (name)
   "True when NAME can name a store directory: one or more ASCII letters,
-digits and hyphens. Such a name holds no slash and no dot, so it never
+digits, and hyphens. Such a name holds no slash and no dot, so it never
 reaches outside the projects directory or a hidden directory."
   (and (stringp name)
        (plusp (length name))
@@ -766,13 +766,13 @@ regular expression that backtracks deeply can cause; simplify the pattern"))))))
                               (time-limit *search-time-limit*))
   "Search memory pages for QUERY and return a MEMORY-SEARCH-OUTCOME.
 QUERY is split on whitespace and a page matches when every term matches its
-filename, name, description or body, ignoring case. Terms are literal unless
+filename, name, description, or body, ignoring case. Terms are literal unless
 REGEX is true, and a malformed regular expression signals the regex
 library's syntax error. SCOPE project searches the store derived from
 SESSION-ROOT and scope all searches every store; both signal an error when
 SESSION-ROOT is not given.
 STORE, when given, keeps only the store of exactly that name from the ones
-SCOPE covers. A name that is not letters, digits and hyphens matches nothing,
+SCOPE covers. A name that is not letters, digits, and hyphens matches nothing,
 so a search never reads a store SCOPE would not read. The coverage then
 records the name as :STORE, with :FOUND true only when that store exists.
 Hits are ranked by metadata tier, then body hits, then store and filename,

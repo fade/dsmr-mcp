@@ -329,7 +329,7 @@ exist is reported in the text as not found."
 
 (define-test structured-output-matches-text
   "The result carries structuredContent holding exactly results, count,
-total_matches, limited and coverage, each equal to the same key at the top of
+total_matches, limited, and coverage, each equal to the same key at the top of
 the result, and it survives a JSON round trip. The text content keeps its
 summary line."
   (with-tool-fixture (tmp repo store)

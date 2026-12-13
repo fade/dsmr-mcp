@@ -106,8 +106,8 @@ at tools/list time by dsmr-mcp/src/tools/helpers:schema->json. Backed by a
 
 (defgeneric tool-output-schema (tool)
   (:documentation "Return the s-expression output-schema literal for TOOL, or NIL
-when the tool declares none. A tool that declares one returns
-structuredContent matching it, and tools/list advertises it as outputSchema.
+when the tool declares none. A tool that declares one must return
+structuredContent that matches it, and tools/list advertises it as outputSchema.
 Backed by a :allocation :class slot whose default is NIL."))
 
 (defgeneric tool-session (tool)

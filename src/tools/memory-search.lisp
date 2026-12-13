@@ -108,7 +108,7 @@ returned (default: 0).")
                 ((results
                   :type (:array :items :object)
                   :description "Matching pages, best first. Each gives file, store, \
-name, description, retired and lines, and its status fields when it has any.")
+name, description, retired, and lines, and its status fields when it has any.")
                  (count
                   :type :integer
                   :description "Number of pages in results.")
@@ -122,7 +122,7 @@ name, description, retired and lines, and its status fields when it has any.")
                   :type :object
                   :description "What was searched: the scope, the requested store \
 when one was given, each store and whether it exists, and the pages scanned, \
-skipped and capped."))
+skipped, and capped."))
                 :required ("results" "count" "total_matches" "limited" "coverage"))))
   (:metaclass mcp-tool-class)
   (:documentation "MCP tool: keyword search over Claude Code memory pages.
