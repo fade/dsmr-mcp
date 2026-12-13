@@ -28,15 +28,17 @@
 // as an agent type recall serves gets, appended to its prompt, the design
 // decisions on record for the area its brief names (recall.ts). Recall runs
 // after the routing decision, on the prompt as requested, so it cannot change
-// the decision; it is given RECALL_BUDGET_MS, and a search that fails, hangs
-// or cannot reach dsmr-mcp leaves the prompt as it was. Every spawn line
+// the decision; it is given RECALL_BUDGET_MS, and a search that fails, hangs,
+// or cannot reach dsmr-mcp appends no recall block, though a GSD executor or
+// planner still gets the standards section. Every spawn line
 // records what recall did. `/subagent-routing recall <file>` prints the block
 // for the brief in a file.
 //
 // Behind the same gate, the main loop's first bus-publish of a dispatch (a
 // message to one recipient with a `Locus:` line) whose locus has records is
 // refused once with those records; the same message to the same recipient
-// on the same bus, published again within HOLD_WINDOW_MS, goes out. Every
+// on the same bus, published again within HOLD_WINDOW_MS, goes out, and the
+// release clears the hold. Every
 // other publish, and any publish whose recall fails or runs out of time,
 // goes out on the first call. Each gated publish writes one `hold` line.
 

@@ -12,8 +12,8 @@ Agent call that spawns it (see Effort). In a session that opts in, it appends
 to a subagent's brief the design decisions on record for the area the brief
 names, and gives a GSD executor or planner the work-product standards its own
 definition lacks (see Recall). In the same session, it holds a dispatch to
-another session once, showing the records on its target, before the dispatch
-goes out (see Identification hold).
+another session, showing the records on its target, before the dispatch goes
+out (see Identification hold).
 
 In a project whose GSD configuration sets =planning.agents.specialized= to true,
 the mod refuses a =gsd-executor= spawn it cannot place. I made it refuse there
@@ -158,8 +158,8 @@ gets a recall block appended to its brief: =lisp-developer=,
 =shell-developer=, =gsd-executor=, =gsd-planner=, =gsd-phase-researcher=,
 =gsd-debugger=, =gsd-code-fixer=, =gsd-verifier=, =gsd-plan-checker=, and
 =general-purpose=. The type is the one the spawn runs as, after the routing
-rules. I made recall run after the routing decision, on the brief as
-requested, so it cannot change where a spawn goes.
+rules. Recall runs after the routing decision, on the brief as requested,
+so it cannot change where a spawn goes.
 
 The block names the repository and lists at most three entries, memory pages
 first: up to two pages and one record heading, with either kind filling the
@@ -167,8 +167,9 @@ places the other leaves empty. A page shows its name, its status, its
 description, and its path. A heading shows its text and =path:line=. The
 block never holds a page's body, and it says that the code and git outrank a
 page. It holds at most 2,000 bytes: descriptions are cut to fit, a path never
-is. No entry names a =-PLAN.md= file, so the block cannot change how a later
-spawn is routed.
+is. An entry whose path holds =-PLAN.md=, in any letter case, is left out,
+and that name loses its =.md= wherever it appears in a name, description, or
+heading, so the block cannot change how a later spawn is routed.
 
 #+begin_example
 <recall repository="/home/op/ws/alpha">
@@ -183,8 +184,8 @@ The locus is where the brief points:
 
 - the repository :: the repository of the first absolute path in the brief
   that lies in one, skipping paths under the Claude Code config directory and
-  =~/.cache=; else the repository of the spawn's working directory; else that
-  of the session root. A linked worktree maps to its main repository, so a
+  =~/.cache=, and giving up after eight paths that lie in none; else the
+  repository of the spawn's working directory; else that of the session root. A linked worktree maps to its main repository, so a
   worktree reads the same memory as its checkout.
 - the terms :: at most four, in this order: the comma-separated items of the
   brief's first =Locus:= line, then the base names of the source files it
@@ -197,18 +198,20 @@ A brief that wants a particular area recalled can say so on a =Locus:= line.
 Recall searches two sources. The first is the repository's memory store,
 through dsmr-mcp's =memory-search=: one search per term, retired pages
 hidden, five pages each. A page scores the sum over the terms of one over its
-rank, so a page more terms found ranks higher. Recall keeps only pages from the
-repository's own store. A dsmr-mcp whose =memory-search= predates the =store=
-argument searches every store, so against one recall finds fewer pages, never
-another repository's. The second is the headings of
-the repository's records that name a term as a whole word: each of
-=docs/ARCHITECTURE.org=, =docs/architecture.org=, =ARCHITECTURE.org=,
-=ARCHITECTURE.md=, =docs/CONSTELLATION.org=, and =ARCHITECTURE.md=,
-=DECISIONS.md= and any =*decision-record*.md= file in the planning directory
-that exists.
+rank, so a page more terms found ranks higher. Recall keeps only pages whose
+result names the repository's own store. The second is the headings of the
+repository's records that name a term as a whole word, in whichever of these
+exist: =docs/ARCHITECTURE.org=, =docs/architecture.org=, =ARCHITECTURE.org=,
+=ARCHITECTURE.md=, and =docs/CONSTELLATION.org=, and in the planning directory,
+=ARCHITECTURE.md=, =DECISIONS.md=, and any =*decision-record*.md= file.
+
+Recall needs a dsmr-mcp whose =memory-search= returns structured results,
+which arrived with its =store= argument. Against an older server, recall logs
+=error= and appends nothing, and the identification hold never holds a
+dispatch. Deploy the server before the mod.
 
 Recall has 4,000 ms. A search that fails, hangs, or cannot reach dsmr-mcp
-leaves the brief as it was, and a spawn the mod refuses does no recall work.
+leaves the brief without a recall block, and a spawn the mod refuses does no recall work.
 Recall never blocks a spawn and never changes its type or model.
 
 GSD rewrites its own agent definitions on every update, so a standards
@@ -235,7 +238,7 @@ log). Its =outcome= is one of these:
 | =not-a-subagent= | a fork, resume, workflow agent, or teammate                  |
 | =not-run=        | the mod refused the spawn, so no agent starts                |
 
-Only =injected= appends anything. Its =standards= is one of =injected=,
+Only =injected= appends a recall block. Its =standards= is one of =injected=,
 =present= (the definition carries the section), =absent= (the
 =lisp-developer= definition has none to copy), =not-applicable= (another
 agent type, or no agent starts), =off=, or =error=.
@@ -249,11 +252,11 @@ the spawn counts leave out.
 
 * Identification hold
 
-Behind the same gate, the mod holds a dispatch once so that the records on
+Behind the same gate, the mod holds a dispatch so that the records on
 its target are in view before it goes out. A coordinating session that has
 forgotten the settled architecture of a system can send a fleet after the
-wrong target with full confidence, and it does not know to look. I made the
-check a hook rather than a step the session has to remember.
+wrong target with full confidence, and it does not know to look. The check
+is a hook, not a step the session has to remember.
 
 A dispatch is a =bus-publish= from the main loop that names one recipient
 (=to= is set) and whose message has a line beginning =Locus:=. On the first
@@ -263,7 +266,9 @@ in another. When recall finds records, the publish is refused, and the refusal
 reads =Held once for an identification check=, names the terms and the
 repository, and carries the recall block. Publish the same message to the
 same recipient on the same bus again, unchanged, within 15 minutes, and it
-goes out. Change it, and it is a new dispatch.
+goes out. After 15 minutes the same message is checked anew, and so is a
+third copy after the release, which clears the hold. Change it, and it is a
+new dispatch.
 
 These go out on the first publish, unsearched:
 
@@ -274,7 +279,7 @@ These go out on the first publish, unsearched:
 
 A dispatch also goes out on the first publish when its locus has no terms or
 no hits, or when recall fails or runs past its 4,000 ms. The hold never
-refuses a message twice, and never refuses one because of its own failure.
+refuses a message because of its own failure.
 
 The test for a dispatch can be wrong in two ways:
 

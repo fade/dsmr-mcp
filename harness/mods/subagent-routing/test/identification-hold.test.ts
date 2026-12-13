@@ -1,7 +1,8 @@
 // The identification hold: with DSMR_RECALL=1, the first bus-publish of a
 // dispatch (a message to one recipient carrying a `Locus:` line) whose locus
-// has records on file is held once, with the records named; publishing it
-// again unchanged sends it. Every other publish goes out on the first call.
+// has records on file is held, with the records named; publishing it again
+// unchanged within 15 minutes sends it and clears the hold. Every other
+// publish goes out on the first call.
 //
 // Sources of the fixtures: the messages are planted, neutral text naming a
 // file in the planted alpha repository. The memory-search reply is the

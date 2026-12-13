@@ -51,7 +51,7 @@ export type RecallEntry = { kind: 'page'; page: RankedPage } | { kind: 'record';
  * - `timeout`: recall ran past its budget; nothing appended.
  * - `off`: DSMR_RECALL is not 1 in this session.
  * - `skipped-type`: the agent type is not one recall serves.
- * - `not-a-subagent`: a fork, resume, workflow agent or teammate.
+ * - `not-a-subagent`: a fork, resume, workflow agent, or teammate.
  * - `not-run`: the mod refused the spawn, so no agent starts.
  */
 export type RecallOutcome =
@@ -221,8 +221,9 @@ async function mainRepository(dir: string, marker: string, io: Pick<RecallIo, 'r
 /**
  * Where the brief `prompt` points: the repository of the first of its
  * absolute paths, outside the configuration directory and `~/.cache`, that
- * lies in one; else the repository of `spawnCwd`, or `spawnCwd` itself; else
- * the same for `sessionRoot`. The configuration directory is skipped because
+ * lies in one, giving up after MAX_PATHS paths that lie in none; else the
+ * repository of `spawnCwd`, or `spawnCwd` itself; else the same for
+ * `sessionRoot`. The configuration directory is skipped because
  * it is often a repository of its own. Terms come from termsOf.
  */
 export function locusOf(
@@ -351,8 +352,8 @@ export async function recallQueries(store: string, terms: readonly string[], io:
 /**
  * Pages over every term's results, best first. A page scores the sum over
  * terms of 1 / its 1-based rank in that term's results; ties go to the page
- * more terms found, then to the earlier path. A page whose path ends in
- * -PLAN.md is left out.
+ * more terms found, then to the earlier path. A page whose path holds
+ * -PLAN.md, in any letter case, is left out.
  */
 export function rankHits(termHits: readonly TermHits[]): RankedPage[] {
   const byFile = new Map<string, RankedPage>()
@@ -435,8 +436,9 @@ export function selectEntries(pages: readonly RankedPage[], headings: readonly R
  * The block appended to a brief, or null when no entry fits. It holds at
  * most 2,000 bytes: descriptions are cut to fit, a path never is, and an
  * entry whose path cannot fit is left out from the last. An entry whose path
- * ends in -PLAN.md is left out, and no text in the block names a -PLAN.md
- * file, so the block can never change how the mod routes the spawn.
+ * holds -PLAN.md, in any letter case, is left out, and clean drops the .md
+ * from that name in any text, so the block can never change how the mod
+ * routes the spawn.
  */
 export function recallBlock(repository: string, entries: readonly RecallEntry[]): string | null {
   return fitBlock(repository, entries)?.text ?? null
