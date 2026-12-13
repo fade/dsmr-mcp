@@ -11,7 +11,7 @@
 // folder's SOURCE), served here for every term so a dispatch has hits.
 // No recorded bus-publish call is used: the recorded ones hold real messages.
 
-import { expect, test, type Engine } from 'claude-code/testing'
+import { expect, mock, test, type Engine } from 'claude-code/testing'
 import type { McpToolResult, On } from 'claude-code'
 import { statusText } from '../hooks/register'
 import ledger from './fixtures/recall/search-ledger'
@@ -29,7 +29,7 @@ const ACK = 'ack, on it after the current build'
 const STATUS = 'Status: scripts/launch.sh builds clean on the branch; tests next.'
 
 /** How the stand-in dsmr-mcp answers memory-search. */
-type Mcp = 'captures' | 'empty' | 'reject'
+type Mcp = 'captures' | 'empty' | 'reject' | 'never'
 
 type Eng = {
   published: Record<string, unknown>[]
@@ -87,6 +87,7 @@ function engine(on: On, opts: { recall?: boolean; mcp?: Mcp; selector?: string }
   on('mcp.call', (_$, e) => {
     eng.mcpCalls.push(e.args)
     if (mcp === 'reject') throw new Error('dsmr-mcp is not connected')
+    if (mcp === 'never') return new Promise(() => undefined)
     const result = ledger.response.result
     return {
       value: {
@@ -196,6 +197,19 @@ test('recall-failure-passes: a search that fails lets the dispatch out and logs 
   expect((await publish($, { message: DISPATCH, to: 'beta' })).deny).toBe(undefined)
   expect(eng.published.length).toBe(1)
   expect(outcomes(eng)).toEqual(['error'])
+})
+
+test('recall-timeout-passes: a search that never answers lets the dispatch out at the budget, and no other search follows', async ($, on) => {
+  const clock = mock.clock(on)
+  const eng = engine(on, { recall: true, mcp: 'never' })
+  const published = publish($, { message: DISPATCH, to: 'beta' })
+  await clock.advance(4000)
+  expect((await published).deny).toBe(undefined)
+  expect(eng.published.length).toBe(1)
+  expect(outcomes(eng)).toEqual(['timeout'])
+  // The dispatch has two terms; the search for the second is never sent.
+  await clock.advance(30_000)
+  expect(eng.mcpCalls.map(c => c.query)).toEqual(['scripts/launch.sh'])
 })
 
 test('subagent-call-passes: a publish from a subagent loop goes out untouched', async ($, on) => {

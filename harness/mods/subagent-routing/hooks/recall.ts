@@ -342,20 +342,25 @@ export function parseSearch(reply: SearchReply, store?: string): MemoryHit[] {
 }
 
 /**
- * One memory-search per term, run together: scope all, confined to `store`,
- * retired pages hidden, five pages each, no context lines. Rejects when any
- * call fails.
+ * One memory-search per term, one after another: scope all, confined to
+ * `store`, retired pages hidden, five pages each, no context lines. No search
+ * is sent once `signal` has aborted, so recall abandoned at its budget leaves
+ * at most the search already sent running on the server. Rejects when any
+ * call fails or `signal` aborts before the last search is sent.
  */
-export async function recallQueries(store: string, terms: readonly string[], io: Pick<RecallIo, 'mcpCall'>): Promise<TermHits[]> {
-  return Promise.all(
-    terms.map(async term => ({
-      term,
-      hits: parseSearch(
-        await io.mcpCall({ query: term, scope: 'all', store, hide_retired: true, limit: SEARCH_LIMIT, context: 0 }),
-        store,
-      ),
-    })),
-  )
+export async function recallQueries(
+  store: string,
+  terms: readonly string[],
+  io: Pick<RecallIo, 'mcpCall'>,
+  signal?: AbortSignal,
+): Promise<TermHits[]> {
+  const out: TermHits[] = []
+  for (const term of terms) {
+    if (signal?.aborted === true) throw new Error('recall stopped before its searches finished')
+    const reply = await io.mcpCall({ query: term, scope: 'all', store, hide_retired: true, limit: SEARCH_LIMIT, context: 0 })
+    out.push({ term, hits: parseSearch(reply, store) })
+  }
+  return out
 }
 
 /**
@@ -547,13 +552,15 @@ export function hasStandards(definition: string): boolean {
  * Recall for one brief: its locus, the searches of its repository's memory
  * store, and the headings of its records, as the block to append. A brief
  * with no term searches nothing (`no-locus`); a failed search appends
- * nothing (`error`). The search and the record reads run together.
+ * nothing (`error`). The searches and the record reads run together, and no
+ * search is sent once `signal` has aborted (recallQueries).
  */
 export async function recall(
   prompt: string,
   spawnCwd: string | undefined,
   sessionRoot: string | undefined,
   io: RecallIo,
+  signal?: AbortSignal,
 ): Promise<RecallResult> {
   const started = await io.now()
   const locus = await locusOf(prompt, spawnCwd, sessionRoot, io)
@@ -573,7 +580,7 @@ export async function recall(
   let headings: RecordHeading[]
   try {
     ;[termHits, headings] = await Promise.all([
-      recallQueries(locus.store, locus.terms, io),
+      recallQueries(locus.store, locus.terms, io, signal),
       recordHeadings(locus.repository, locus.terms, io),
     ])
   } catch (err) {

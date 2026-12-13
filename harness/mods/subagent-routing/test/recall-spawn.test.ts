@@ -60,6 +60,8 @@ function engine(
     files?: Record<string, string>
     dirs?: string[]
     deny?: (e: AgentSpawnInput, n: number) => string | undefined
+    /** Awaited before each captured search answers. */
+    answerAfter?: () => Promise<void>
   } = {},
 ): Eng {
   let recallOn = opts.recall === true
@@ -125,13 +127,14 @@ function engine(
     if (mode === 'isError') return { value: { content: [{ type: 'text', text: 'search-error' }], isError: true } }
     const capture = CAPTURES.find(c => c.query === e.args.query)
     const result = capture?.response.result
-    return {
+    const answer = {
       value: {
         content: (result?.content ?? []) as McpToolResult['content'],
         isError: false,
         structuredContent: result?.structuredContent ?? { results: [] },
       },
     }
+    return opts.answerAfter === undefined ? answer : opts.answerAfter().then(() => answer)
   })
   on('agent.offer', () => ({ isOffered: true }))
   on('settings.read', () => ({ value: {} }))
@@ -215,6 +218,19 @@ test('timeout-passes-unchanged: a search that never answers costs the budget, no
   expect(eng.beneath.length).toBe(1)
   expect(eng.beneath[0]?.prompt).toBe(ABSOLUTE)
   expect(recallOf(eng, 'toolu_slow').outcome).toBe('timeout')
+})
+
+test('abandoned-recall-stops-searching: once the budget passes, recall sends no further search', async ($, on) => {
+  const clock = mock.clock(on)
+  // Each search answers after 5 s, past the budget; the brief's terms are ledger and settlement.
+  const eng = engine(on, { recall: true, answerAfter: () => clock.sleep(5000) })
+  const spawned = $.agent.spawn(spawn('toolu_abandoned', 'lisp-developer'))
+  await clock.advance(BUDGET_MS)
+  await spawned
+  expect(recallOf(eng, 'toolu_abandoned').outcome).toBe('timeout')
+  // The first search answers at 5 s; the second is never sent.
+  await clock.advance(30_000)
+  expect(eng.mcpCalls.map(c => c.args.query)).toEqual(['ledger'])
 })
 
 test('failure-passes-unchanged: a rejected or failed search leaves the prompt and the routing as they were', async ($, on) => {

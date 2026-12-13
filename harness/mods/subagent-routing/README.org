@@ -212,6 +212,9 @@ dispatch. Deploy the server before the mod.
 
 Recall has 4,000 ms. A search that fails, hangs, or cannot reach dsmr-mcp
 leaves the brief without a recall block, and a spawn the mod refuses does no recall work.
+The searches run one after another, and once the 4,000 ms have passed recall
+sends no further search, so a slow server is left with at most the one
+already sent.
 Recall never blocks a spawn and never changes its type or model.
 
 GSD rewrites its own agent definitions on every update, so a standards
