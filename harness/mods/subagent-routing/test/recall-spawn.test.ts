@@ -15,6 +15,7 @@ import { statusText } from '../hooks/register'
 import { ABSOLUTE } from './fixtures/recall/briefs'
 import { DEFINITION, DEFINITION_WITHOUT, STANDARDS } from './fixtures/recall/records'
 import recorded from './fixtures/recall/engine-replies'
+import ledgerCapture from './fixtures/recall/search-ledger'
 
 const SID = '11111111-2222-3333-4444-555555555555'
 const CONFIG = '/home/op/.claude'
@@ -46,8 +47,20 @@ function answerOf(r: Recorded): { value: McpToolResult } {
   return { value: r.reply as McpToolResult }
 }
 
+/**
+ * A copy of the recorded ledger reply whose text is the server's own prose
+ * text block for that search (search-ledger.ts): text with line breaks that is
+ * not JSON.
+ */
+function proseReply(): McpToolResult {
+  const reply = structuredClone((REPLIES.ledger as Recorded).reply) as McpToolResult
+  const prose = (ledgerCapture.response.result.content as { text: string }[])[0]?.text ?? ''
+  ;(reply.content[0] as { text: string }).text = prose
+  return reply
+}
+
 /** How the stand-in dsmr-mcp answers memory-search. */
-type Mcp = 'recorded' | 'never' | 'reject' | 'isError'
+type Mcp = 'recorded' | 'never' | 'reject' | 'isError' | 'prose'
 
 type Eng = {
   beneath: AgentSpawnInput[]
@@ -76,12 +89,15 @@ function engine(
     answerAfter?: () => Promise<void>
     /** The clock that answers $.clock; a fresh mock clock, never advanced, when not given. */
     clock?: MockClock
-    /** Refuse every clock.sleep, as another plugin's hook may. */
-    refuseSleep?: boolean
+    /** Refuse every clock.sleep, as another plugin's hook may; a string is the refusal's reason. */
+    refuseSleep?: boolean | string
   } = {},
 ): Eng {
   // A wait on a clock nobody advances is held, as a timer that has not fired yet.
-  if (opts.refuseSleep === true) on('clock.sleep', () => ({ deny: 'no timers in this session' }) as never)
+  if (opts.refuseSleep !== undefined && opts.refuseSleep !== false) {
+    const deny = opts.refuseSleep === true ? 'no timers in this session' : opts.refuseSleep
+    on('clock.sleep', () => ({ deny }) as never)
+  }
   else if (opts.clock === undefined) mock.clock(on)
   let recallOn = opts.recall === true
   let mcpMode: Mcp = opts.mcp ?? 'recorded'
@@ -145,6 +161,7 @@ function engine(
     // A { deny } answer is how a call on $ rejects; a hook that throws is skipped instead.
     if (mode === 'reject') return { deny: 'dsmr-mcp is not connected' }
     if (mode === 'isError') return answerOf(REPLIES.error as Recorded)
+    if (mode === 'prose') return { value: proseReply() }
     const answer = answerOf(recordedFor(e.args.query))
     return opts.answerAfter === undefined ? answer : opts.answerAfter().then(() => answer)
   })
@@ -269,6 +286,27 @@ test('refused-timer-fails-open: when the budget timer cannot start, recall fails
   expect(eng.beneath.length).toBe(1)
   expect(eng.beneath[0]?.prompt).toBe(ABSOLUTE)
   expect(recallOf(eng, 'toolu_no_timer').outcome).toBe('error')
+})
+
+test('refused-timer-reason-clipped: a long refusal of the budget timer gives a reason of at most 200 characters', async ($, on) => {
+  const eng = engine(on, { recall: true, mcp: 'never', refuseSleep: `no timers in this session: ${'x'.repeat(10_000)}` })
+  await $.agent.spawn(spawn('toolu_long_timer', 'lisp-developer'))
+  const r = recallOf(eng, 'toolu_long_timer')
+  expect(r.outcome).toBe('error')
+  expect(String(r.reason ?? '').startsWith('recall budget timer did not start: ')).toBe(true)
+  expect(String(r.reason ?? '').length).toBeLessThanOrEqual(200)
+})
+
+test("reason-one-line: a failure reason with line breaks stays on the recall subcommand's first line", async ($, on) => {
+  const brief = '/home/op/briefs/ledger.txt'
+  const eng = engine(on, { recall: true, mcp: 'prose', files: { [brief]: ABSOLUTE } })
+  const shown = await $.command.run({ command: 'subagent-routing', args: `recall ${brief}` } as CommandArgs)
+  const lines = String(shown.text ?? '').split('\n')
+  expect(lines.length).toBe(1)
+  expect(lines[0]).toContain(': error;')
+  expect(lines[0]).toContain('its text was not JSON: 2 of 2 matching pages for "ledger"')
+  await $.agent.spawn(spawn('toolu_prose', 'lisp-developer'))
+  expect(String(recallOf(eng, 'toolu_prose').reason ?? '')).not.toContain('\n')
 })
 
 test('failure-passes-unchanged: a rejected or failed search leaves the prompt and the routing as they were', async ($, on) => {

@@ -744,8 +744,10 @@ function compare(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0
 }
 
+/** A failure reason on one line: each run of whitespace as one space, at most REASON_LIMIT characters. */
 function clip(text: string): string {
-  return text.length > REASON_LIMIT ? text.slice(0, REASON_LIMIT) : text
+  const line = text.replace(/\s+/g, ' ').trim()
+  return line.length > REASON_LIMIT ? line.slice(0, REASON_LIMIT) : line
 }
 
 /** The text of the first text block, or '' when there is none. */

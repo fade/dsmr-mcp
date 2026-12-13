@@ -253,7 +253,7 @@ async function recallWithin(
   // sending searches nobody will read.
   const stop = new AbortController()
   const work = recall(prompt, spawnCwd, sessionRoot, io, stop.signal).catch(
-    (err): RecallResult => ({ ...noRecall('error', Date.now() - started), reason: messageOf(err) }),
+    (err): RecallResult => ({ ...noRecall('error', Date.now() - started), reason: reasonOf(messageOf(err)) }),
   )
   const timer = $.clock.sleep(RECALL_BUDGET_MS, { signal: stop.signal }).then(
     () => noRecall('timeout', Date.now() - started),
@@ -263,7 +263,10 @@ async function recallWithin(
       // so recall fails at once and the spawn or publish goes on without it.
       stop.signal.aborted
         ? new Promise<RecallResult>(() => undefined)
-        : { ...noRecall('error', Date.now() - started), reason: `recall budget timer did not start: ${messageOf(err)}` },
+        : {
+            ...noRecall('error', Date.now() - started),
+            reason: reasonOf(`recall budget timer did not start: ${messageOf(err)}`),
+          },
   )
   try {
     return await Promise.race([work, timer])
@@ -369,6 +372,11 @@ type Appended = { before: string | null; failure?: string }
 
 function messageOf(err: unknown): string {
   return clip(err instanceof Error ? err.message : String(err))
+}
+
+/** Why recall failed, for a log line or the recall subcommand: one line, each run of whitespace as one space, clipped. */
+function reasonOf(text: string): string {
+  return clip(text.replace(/\s+/g, ' ').trim())
 }
 
 /** The first numbered segment beside `path` that does not exist yet. */
@@ -703,7 +711,7 @@ async function holdVerdict($: EngineInterface, bus: unknown, to: unknown, messag
         'If the dispatch still stands, publish it again unchanged and it goes out.',
     }
   } catch (err) {
-    return { outcome: 'error', recalled: { ...noRecall('error'), reason: messageOf(err) } }
+    return { outcome: 'error', recalled: { ...noRecall('error'), reason: reasonOf(messageOf(err)) } }
   }
 }
 
