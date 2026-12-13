@@ -11,7 +11,7 @@
 // folder's SOURCE), served here for every term so a dispatch has hits.
 // No recorded bus-publish call is used: the recorded ones hold real messages.
 
-import { expect, mock, test, type Engine } from 'claude-code/testing'
+import { expect, mock, test, type Engine, type MockClock } from 'claude-code/testing'
 import type { McpToolResult, On } from 'claude-code'
 import { statusText } from '../hooks/register'
 import ledger from './fixtures/recall/search-ledger'
@@ -40,7 +40,9 @@ type Eng = {
 }
 
 /** Stand-in engine rooted at the alpha repository, with the bus-publish tool beneath the hooks. */
-function engine(on: On, opts: { recall?: boolean; mcp?: Mcp; selector?: string } = {}): Eng {
+function engine(on: On, opts: { recall?: boolean; mcp?: Mcp; selector?: string; clock?: MockClock } = {}): Eng {
+  // A wait on a clock nobody advances is held, as a timer that has not fired yet.
+  if (opts.clock === undefined) mock.clock(on)
   const mcp = opts.mcp ?? 'captures'
   let recallOn = opts.recall === true
   let log = ''
@@ -201,7 +203,7 @@ test('recall-failure-passes: a search that fails lets the dispatch out and logs 
 
 test('recall-timeout-passes: a search that never answers lets the dispatch out at the budget, and no other search follows', async ($, on) => {
   const clock = mock.clock(on)
-  const eng = engine(on, { recall: true, mcp: 'never' })
+  const eng = engine(on, { recall: true, mcp: 'never', clock })
   const published = publish($, { message: DISPATCH, to: 'beta' })
   await clock.advance(4000)
   expect((await published).deny).toBe(undefined)

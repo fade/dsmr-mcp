@@ -8,7 +8,7 @@
 // test/fixtures/recall/search-*.ts (see that folder's SOURCE). The project
 // config, plan and agent definitions are planted.
 
-import { expect, mock, test, type Engine } from 'claude-code/testing'
+import { expect, mock, test, type Engine, type MockClock } from 'claude-code/testing'
 import type { AgentSpawnInput, McpToolResult, On } from 'claude-code'
 import { statusText } from '../hooks/register'
 import { ABSOLUTE } from './fixtures/recall/briefs'
@@ -62,8 +62,15 @@ function engine(
     deny?: (e: AgentSpawnInput, n: number) => string | undefined
     /** Awaited before each captured search answers. */
     answerAfter?: () => Promise<void>
+    /** The clock that answers $.clock; a fresh mock clock, never advanced, when not given. */
+    clock?: MockClock
+    /** Refuse every clock.sleep, as another plugin's hook may. */
+    refuseSleep?: boolean
   } = {},
 ): Eng {
+  // A wait on a clock nobody advances is held, as a timer that has not fired yet.
+  if (opts.refuseSleep === true) on('clock.sleep', () => ({ deny: 'no timers in this session' }) as never)
+  else if (opts.clock === undefined) mock.clock(on)
   let recallOn = opts.recall === true
   let mcpMode: Mcp = opts.mcp ?? 'captures'
   const files: Record<string, string> = { [LISP_DEFINITION]: '---\nname: lisp-developer\n---\n# Lisp\n', ...opts.files }
@@ -206,7 +213,7 @@ test('gate-off-unchanged: without DSMR_RECALL the prompt is byte-identical and n
 
 test('timeout-passes-unchanged: a search that never answers costs the budget, not the spawn', async ($, on) => {
   const clock = mock.clock(on)
-  const eng = engine(on, { recall: true, mcp: 'never' })
+  const eng = engine(on, { recall: true, mcp: 'never', clock })
   const spawned = $.agent.spawn(spawn('toolu_slow', 'lisp-developer'))
   // Just short of the budget the spawn still waits on recall.
   await clock.advance(BUDGET_MS - 1)
@@ -223,7 +230,7 @@ test('timeout-passes-unchanged: a search that never answers costs the budget, no
 test('abandoned-recall-stops-searching: once the budget passes, recall sends no further search', async ($, on) => {
   const clock = mock.clock(on)
   // Each search answers after 5 s, past the budget; the brief's terms are ledger and settlement.
-  const eng = engine(on, { recall: true, answerAfter: () => clock.sleep(5000) })
+  const eng = engine(on, { recall: true, answerAfter: () => clock.sleep(5000), clock })
   const spawned = $.agent.spawn(spawn('toolu_abandoned', 'lisp-developer'))
   await clock.advance(BUDGET_MS)
   await spawned
@@ -231,6 +238,17 @@ test('abandoned-recall-stops-searching: once the budget passes, recall sends no 
   // The first search answers at 5 s; the second is never sent.
   await clock.advance(30_000)
   expect(eng.mcpCalls.map(c => c.args.query)).toEqual(['ledger'])
+})
+
+test('refused-timer-fails-open: when the budget timer cannot start, recall fails at once and the spawn goes on', async ($, on) => {
+  // Another plugin refuses every clock.sleep, and the search never answers.
+  const eng = engine(on, { recall: true, mcp: 'never', refuseSleep: true })
+  const started = Date.now()
+  await $.agent.spawn(spawn('toolu_no_timer', 'lisp-developer'))
+  expect(Date.now() - started).toBeLessThan(BUDGET_MS)
+  expect(eng.beneath.length).toBe(1)
+  expect(eng.beneath[0]?.prompt).toBe(ABSOLUTE)
+  expect(recallOf(eng, 'toolu_no_timer').outcome).toBe('error')
 })
 
 test('failure-passes-unchanged: a rejected or failed search leaves the prompt and the routing as they were', async ($, on) => {
@@ -373,7 +391,7 @@ test('standards-absent-source: with no section in lisp-developer nothing is copi
 
 test('standards-survive-recall-failure: a hung or failed search still carries the section', async ($, on) => {
   const clock = mock.clock(on)
-  const eng = engine(on, { recall: true, mcp: 'never', files: withStandards })
+  const eng = engine(on, { recall: true, mcp: 'never', files: withStandards, clock })
   const spawned = $.agent.spawn(spawn('toolu_hung', 'gsd-planner'))
   await clock.advance(BUDGET_MS)
   await spawned

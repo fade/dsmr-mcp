@@ -230,9 +230,10 @@ function recallIo($: EngineInterface, configDir: string, homeDir: string): Recal
 }
 
 /**
- * Recall for `prompt`, or `timeout` once RECALL_BUDGET_MS pass first. The
- * timer stops either way; once the budget has passed recall sends no further
- * search, and one already sent is left to settle unread. Never rejects.
+ * Recall for `prompt`, or `timeout` once RECALL_BUDGET_MS pass first, or
+ * `error` at once when the timer cannot start. The timer stops either way;
+ * once the race is settled recall sends no further search, and one already
+ * sent is left to settle unread. Never rejects.
  */
 async function recallWithin(
   $: EngineInterface,
@@ -250,8 +251,13 @@ async function recallWithin(
   )
   const timer = $.clock.sleep(RECALL_BUDGET_MS, { signal: stop.signal }).then(
     () => noRecall('timeout', Date.now() - started),
-    // Aborted once the work settled first; a timer that cannot start never wins.
-    () => new Promise<RecallResult>(() => undefined),
+    (err): RecallResult | Promise<RecallResult> =>
+      // Aborted because the work settled first: the work's result stands.
+      // Otherwise the timer could not start, and nothing would bound recall,
+      // so recall fails at once and the spawn or publish goes on without it.
+      stop.signal.aborted
+        ? new Promise<RecallResult>(() => undefined)
+        : { ...noRecall('error', Date.now() - started), reason: `recall budget timer did not start: ${messageOf(err)}` },
   )
   try {
     return await Promise.race([work, timer])
