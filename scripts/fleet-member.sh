@@ -408,6 +408,9 @@ cmd_add() {
     is_sister_dir "$REPO_DIR" || fail "$REPO_DIR is not a sister (it lacks .git or .planning); adopt it first"
 
     local name=$REPO_NAME bus=$FC_BUS entry assign launcher="" preflight line out rc=0 skip logdir
+    # A fleet whose config turns recall on starts her with the mod's gate set.
+    local recall_arg=""
+    [[ $FC_RECALL != on ]] || recall_arg=--recall
     entry=$(config_entry)
     # A scanned member that remove excluded: one write deletes the exclude line
     # and her disabled line, and the scan starts her again.
@@ -446,7 +449,7 @@ cmd_add() {
         printf 'would bus %s tag %s through %s\n' "$name" "$bus" "$assign"
         printf 'would hostcheck %s with %s\n' "$name" "$preflight"
         if ((M_LAUNCH)); then
-            printf 'would launch %s with %s\n' "$name" "$launcher"
+            printf 'would launch %s with %s%s\n' "$name" "$launcher" "${recall_arg:+ $recall_arg}"
         else
             printf 'would not launch %s (--no-launch)\n' "$name"
         fi
@@ -501,7 +504,7 @@ cmd_add() {
     fi
     logdir=${DSMR_BRINGUP_LOG_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/dsmr-mcp/bringup}/$name-$(date -u +%Y%m%dT%H%M%SZ)
     mkdir -p -- "$logdir"
-    (cd -- "$REPO_DIR" && "$launcher" --no-scan --extra "$REPO_DIR" --no-stagger --session-log "$logdir") ||
+    (cd -- "$REPO_DIR" && "$launcher" --no-scan --extra "$REPO_DIR" --no-stagger --session-log "$logdir" ${recall_arg:+"$recall_arg"}) ||
         fail "$name: the launcher failed; see $logdir"
     printf 'launch %s ok (log %s)\n' "$name" "$logdir"
     printf 'started, not announced: %s on bus %s; she is up when RESUMED %s arrives\n' "$name" "$bus" "$name"
