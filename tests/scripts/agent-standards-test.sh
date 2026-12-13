@@ -116,7 +116,7 @@ done
 # Planted strings are built at run time so this file carries neither a long
 # dash nor a planning index.
 dash=$(printf '\xe2\x80\x94')
-index=$(printf 'Ph%s 41' ase)
+index=$(printf 'Ph%s 7' ase)
 padding=$(printf '%*s' $((BUDGET + 100)) '' | tr ' ' x)
 
 sed 's/short kebab-case/short snake-case/' "$SHELL_DEF" >"$WORK/shell-changed.md"

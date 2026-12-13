@@ -40,7 +40,7 @@ exclude meta-bridge
 stagger 3-10
 bus valis
 # A map line names the fleet's map file when it has one.
-# The fleet's leader turns recall on for its sessions by uncommenting this line.
+# The fleet's leader turns recall on for its sessions by uncommenting the line below.
 # recall on
 
 Whistler

@@ -233,7 +233,7 @@ for ex in "${examples[@]}"; do
         repo_set | grep -q meta-bridge && fail "example $fleet" "meta-bridge reached the host check"
         has_line launcher --no-scan && fail "example $fleet" "valis passed --no-scan"
         [[ $(flag_values launcher --exclude) = meta-bridge ]] || fail "example $fleet" "no --exclude meta-bridge"
-        has_line launcher --recall && fail "example $fleet" "valis turned recall on; its leader opts in"
+        has_line launcher --recall && fail "example $fleet" "valis passed --recall; its example keeps the recall line commented"
     else
         has_line launcher --no-scan || fail "example $fleet" "no --no-scan"
         differs "$(repo_set)" "$(extra_set)" && fail "example $fleet" "--repo differs from --extra"
@@ -462,7 +462,7 @@ grep -qF -- '# member NAME' "$T/out" || fail "usage" "help does not name the '# 
 grep -qF -- 'only #NAME' "$T/out" && fail "usage" "help still names #NAME as the disabled form"
 pass "the usage text names the disabled-member form"
 
-# Case 29: recall on starts every session with DSMR_RECALL=1, a config without
+# Case 27c: recall on starts every session with DSMR_RECALL=1, a config without
 # the line or with recall off starts none with it, and any other value stops
 # the run. The real launcher runs here in its dry-run mode, behind a kitten
 # that answers nothing, so its launch lines are what a start would send kitty.
@@ -506,7 +506,7 @@ expect_stop "recall maybe" "orbweaver.conf:2:" "recall takes on or off" "maybe"
 printf '%s\n' 'lone' 'recall on' 'recall on' > "$conf"
 expect_stop "second recall" "orbweaver.conf:3:" "second recall"
 pass "recall maybe, or a second recall line, stops the run"
-# Case 28 runs the fleet as case 27 left it.
+# Case 28 runs the fleet as case 27 left it, so restore that config.
 printf '%s\n' "$T/ws3/hive/orbweaver" '#lone' '# Disabled: lone' > "$conf"
 
 # Case 28: install and check, every destination under the scratch directory.
