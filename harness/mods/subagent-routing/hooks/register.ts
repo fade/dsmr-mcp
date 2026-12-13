@@ -59,7 +59,7 @@ import {
 } from './recall'
 import { callEffort, decide, definitionEffort, ioDirs, permissionRuleAgainst, type Action, type Decision, type Effort, type RouteIo } from './route'
 
-const VERSION = '0.7.0'
+const VERSION = '0.7.1'
 /** The MCP server and verb recall searches memory with. */
 const MEMORY_SERVER = 'dsmr-mcp'
 const MEMORY_TOOL = 'memory-search'
@@ -137,6 +137,8 @@ export type RecallLog = {
   /** `path:line` of each record heading appended. */
   records: string[]
   ms: number
+  /** Why recall failed, on an `error` outcome; absent otherwise. */
+  reason?: string
   /** What the standards copy did. */
   standards: StandardsOutcome
 }
@@ -168,6 +170,7 @@ function recallLogOf(r: RecallResult, standards: StandardsOutcome): RecallLog {
     pages: r.pages,
     records: r.records,
     ms: r.ms,
+    ...(r.reason === undefined ? {} : { reason: r.reason }),
     standards,
   }
 }
@@ -175,9 +178,12 @@ function recallLogOf(r: RecallResult, standards: StandardsOutcome): RecallLog {
 // What recall did for each in-flight spawn, for the failure handler.
 const recalls = new Map<string, RecallLog>()
 
-/** The log's recall entry for spawn `toolUseId`: what recall did, or `error` when it had not finished. */
+/** The log's recall entry for spawn `toolUseId`: what recall did, or `error` when the hook failed before recording it. */
 function recallSoFar(toolUseId: string): RecallLog {
-  return recalls.get(toolUseId) ?? recallLogOf(noRecall('error'), 'error')
+  return (
+    recalls.get(toolUseId) ??
+    recallLogOf({ ...noRecall('error'), reason: 'the routing hook failed before it recorded what recall did' }, 'error')
+  )
 }
 
 /**
@@ -247,7 +253,7 @@ async function recallWithin(
   // sending searches nobody will read.
   const stop = new AbortController()
   const work = recall(prompt, spawnCwd, sessionRoot, io, stop.signal).catch(
-    (err): RecallResult => ({ ...noRecall('error', Date.now() - started), reason: messageOf(err) }),
+    (err): RecallResult => ({ ...noRecall('error', Date.now() - started), reason: reasonOf(messageOf(err)) }),
   )
   const timer = $.clock.sleep(RECALL_BUDGET_MS, { signal: stop.signal }).then(
     () => noRecall('timeout', Date.now() - started),
@@ -257,7 +263,10 @@ async function recallWithin(
       // so recall fails at once and the spawn or publish goes on without it.
       stop.signal.aborted
         ? new Promise<RecallResult>(() => undefined)
-        : { ...noRecall('error', Date.now() - started), reason: `recall budget timer did not start: ${messageOf(err)}` },
+        : {
+            ...noRecall('error', Date.now() - started),
+            reason: reasonOf(`recall budget timer did not start: ${messageOf(err)}`),
+          },
   )
   try {
     return await Promise.race([work, timer])
@@ -363,6 +372,11 @@ type Appended = { before: string | null; failure?: string }
 
 function messageOf(err: unknown): string {
   return clip(err instanceof Error ? err.message : String(err))
+}
+
+/** Why recall failed, for a log line or the recall subcommand: one line, each run of whitespace as one space, clipped. */
+function reasonOf(text: string): string {
+  return clip(text.replace(/\s+/g, ' ').trim())
 }
 
 /** The first numbered segment beside `path` that does not exist yet. */
@@ -618,6 +632,8 @@ export type HoldLogLine = {
   /** `path:line` of each record heading shown. */
   records: string[]
   ms: number
+  /** Why recall failed, on an `error` outcome; absent otherwise. */
+  reason?: string
   version: string
 }
 
@@ -695,7 +711,7 @@ async function holdVerdict($: EngineInterface, bus: unknown, to: unknown, messag
         'If the dispatch still stands, publish it again unchanged and it goes out.',
     }
   } catch (err) {
-    return { outcome: 'error', recalled: { ...noRecall('error'), reason: messageOf(err) } }
+    return { outcome: 'error', recalled: { ...noRecall('error'), reason: reasonOf(messageOf(err)) } }
   }
 }
 
@@ -719,6 +735,7 @@ async function recordHold($: EngineInterface, toolUseId: string, to: unknown, ve
       pages: r.pages,
       records: r.records,
       ms: r.ms,
+      ...(r.reason === undefined ? {} : { reason: r.reason }),
       version: VERSION,
     }
     const appended = await appendLine($, logPath(configDir, session), line)

@@ -7,14 +7,15 @@
 //
 // Sources of the fixtures: the messages are planted, neutral text naming a
 // file in the planted alpha repository. The memory-search reply is the
-// captured `ledger` reply in test/fixtures/recall/search-ledger.ts (see that
-// folder's SOURCE), served here for every term so a dispatch has hits.
+// `ledger` reply recorded through Claude Code in
+// test/fixtures/recall/engine-replies.ts (see that folder's SOURCE), served
+// verbatim for every term so a dispatch has hits.
 // No recorded bus-publish call is used: the recorded ones hold real messages.
 
 import { expect, mock, test, type Engine, type MockClock } from 'claude-code/testing'
 import type { McpToolResult, On } from 'claude-code'
 import { statusText } from '../hooks/register'
-import ledger from './fixtures/recall/search-ledger'
+import recorded from './fixtures/recall/engine-replies'
 
 const SID = '22222222-3333-4444-5555-666666666666'
 const CONFIG = '/home/op/.claude'
@@ -29,7 +30,7 @@ const ACK = 'ack, on it after the current build'
 const STATUS = 'Status: scripts/launch.sh builds clean on the branch; tests next.'
 
 /** How the stand-in dsmr-mcp answers memory-search. */
-type Mcp = 'captures' | 'empty' | 'reject' | 'never'
+type Mcp = 'recorded' | 'empty' | 'reject' | 'never'
 
 type Eng = {
   published: Record<string, unknown>[]
@@ -43,7 +44,7 @@ type Eng = {
 function engine(on: On, opts: { recall?: boolean; mcp?: Mcp; selector?: string; clock?: MockClock } = {}): Eng {
   // A wait on a clock nobody advances is held, as a timer that has not fired yet.
   if (opts.clock === undefined) mock.clock(on)
-  const mcp = opts.mcp ?? 'captures'
+  const mcp = opts.mcp ?? 'recorded'
   let recallOn = opts.recall === true
   let log = ''
   const eng: Eng = {
@@ -88,16 +89,12 @@ function engine(on: On, opts: { recall?: boolean; mcp?: Mcp; selector?: string; 
   })
   on('mcp.call', (_$, e) => {
     eng.mcpCalls.push(e.args)
-    if (mcp === 'reject') throw new Error('dsmr-mcp is not connected')
+    // A { deny } answer is how a call on $ rejects; a hook that throws is skipped instead.
+    if (mcp === 'reject') return { deny: 'dsmr-mcp is not connected' }
     if (mcp === 'never') return new Promise(() => undefined)
-    const result = ledger.response.result
-    return {
-      value: {
-        content: result.content as McpToolResult['content'],
-        isError: false,
-        structuredContent: mcp === 'empty' ? { results: [] } : result.structuredContent,
-      },
-    }
+    // `empty` answers the recorded reply of a search that matched no page.
+    const entry = mcp === 'empty' ? recorded.replies['no-match'] : recorded.replies.ledger
+    return { value: entry.reply as McpToolResult }
   })
   on('ui.toast', () => ({ value: undefined }))
   on('tool.call', { tool: TOOL }, (_$, e) => {
@@ -139,6 +136,8 @@ test('hold-then-release: a dispatch with records is held once, then goes out, th
   expect(held.repository).toBe(ALPHA)
   expect(held.to).toBe('beta')
   expect(held.pages).toEqual([`${PAGES}/ledger-rounding.md`, `${PAGES}/posting-order.md`])
+  // Only a failed recall records a reason.
+  expect('reason' in held).toBe(false)
 })
 
 test('different-recipient-is-new: the same dispatch to another sister is held on its own', async ($, on) => {
@@ -199,6 +198,14 @@ test('recall-failure-passes: a search that fails lets the dispatch out and logs 
   expect((await publish($, { message: DISPATCH, to: 'beta' })).deny).toBe(undefined)
   expect(eng.published.length).toBe(1)
   expect(outcomes(eng)).toEqual(['error'])
+})
+
+test("a failed search's reason reaches the hold line", async ($, on) => {
+  const eng = engine(on, { recall: true, mcp: 'reject' })
+  expect((await publish($, { message: DISPATCH, to: 'beta' })).deny).toBe(undefined)
+  const line = holdLines(eng)[0] ?? {}
+  expect(line.outcome).toBe('error')
+  expect(String(line.reason ?? '')).toContain('dsmr-mcp is not connected')
 })
 
 test('recall-timeout-passes: a search that never answers lets the dispatch out at the budget, and no other search follows', async ($, on) => {

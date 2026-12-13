@@ -4,8 +4,10 @@
 //
 // Sources of the fixtures (test/fixtures/recall/SOURCE says how each was made):
 // - briefs.ts and records.ts were written for these tests;
-// - search-*.ts are memory-search replies captured from the real verb over the
-//   planted store under planted-store/.
+// - engine-replies.ts holds memory-search replies recorded through Claude
+//   Code's $.mcp.call over the planted store under planted-store/;
+// - search-*.ts are the server's own replies to the same searches, captured
+//   from the verb before the engine handled them.
 
 import { expect, test } from 'claude-code/testing'
 import { absolutePlanPaths, planPaths } from '../hooks/route'
@@ -30,6 +32,7 @@ import {
 } from '../hooks/recall'
 import * as briefs from './fixtures/recall/briefs'
 import { ARCHITECTURE, DEFINITION, DEFINITION_WITHOUT, STANDARDS } from './fixtures/recall/records'
+import recorded from './fixtures/recall/engine-replies'
 import busBroker from './fixtures/recall/search-bus-broker'
 import fleetConfig from './fixtures/recall/search-fleet-config'
 import ledger from './fixtures/recall/search-ledger'
@@ -38,19 +41,45 @@ import settlement from './fixtures/recall/search-settlement'
 const ALPHA = '/home/op/ws/alpha'
 const CONFIG = '/home/op/.claude'
 
-type Capture = { query: string; response: { result: { content: unknown; structuredContent?: unknown } } }
+/** One recorded memory-search call: its arguments and what $.mcp.call resolved to or rejected with. */
+type Recorded = { args: Record<string, unknown>; outcome: string; reply?: unknown; error?: string }
+const REPLIES: Record<string, Recorded> = recorded.replies
 
-/** A capture's reply as $.mcp.call answers it. */
-function reply(capture: Capture): SearchReply {
-  return { content: capture.response.result.content, isError: false, structuredContent: capture.response.result.structuredContent }
+/** A copy of the reply recorded under `name`, exactly as $.mcp.call resolved it. */
+function replyOf(name: string): SearchReply {
+  const entry = REPLIES[name]
+  if (entry?.outcome !== 'resolved') throw new Error(`no resolved reply recorded as ${name}`)
+  return structuredClone(entry.reply) as SearchReply
 }
 
-const CAPTURES: Capture[] = [ledger, settlement, busBroker, fleetConfig]
+/**
+ * A recorded entry as RecallIo.mcpCall answers it: a copy of the reply, or,
+ * for a call that rejected, a rejection with the recorded message.
+ */
+async function answerOf(entry: Recorded): Promise<SearchReply> {
+  if (entry.outcome === 'rejected') throw new Error(entry.error)
+  return structuredClone(entry.reply) as SearchReply
+}
+
+/**
+ * A copy of the reply recorded under `name` whose results list `edit`
+ * rewrites, at the place the recorded reply carries it: the JSON in its first
+ * text block. The rest of the reply stays as recorded.
+ */
+function withResults(name: string, edit: (results: Record<string, unknown>[]) => Record<string, unknown>[]): SearchReply {
+  const copy = replyOf(name)
+  const block = (copy.content as { type: string; text: string }[])[0] as { type: string; text: string }
+  const parsed = JSON.parse(block.text) as { results: Record<string, unknown>[] }
+  parsed.results = edit(parsed.results)
+  block.text = JSON.stringify(parsed)
+  return copy
+}
 
 /**
  * Recall io over a planted file tree. `dirs` are directories (a `.git` among
  * them is a repository); `files` maps a path to its text. memory-search
- * answers from the captures by query, and every call is kept in `calls`.
+ * answers with the recorded reply for the query (the no-match reply for a
+ * query nothing was recorded for), and every call is kept in `calls`.
  */
 function plantedIo(files: Record<string, string> = {}, dirs: string[] = [`${ALPHA}/.git`]): RecallIo & {
   calls: Record<string, unknown>[]
@@ -70,9 +99,8 @@ function plantedIo(files: Record<string, string> = {}, dirs: string[] = [`${ALPH
     },
     mcpCall: async args => {
       calls.push(args)
-      const capture = CAPTURES.find(c => c.query === args.query)
-      if (capture === undefined) return { content: [], isError: false, structuredContent: { results: [] } }
-      return reply(capture)
+      const entry = Object.values(REPLIES).find(r => r.args.query === args.query) ?? (REPLIES['no-match'] as Recorded)
+      return answerOf(entry)
     },
     now: async () => 0,
   }
@@ -134,9 +162,9 @@ test('stopwords-and-repo-name-dropped: stopwords and the repository name yield n
 })
 
 test('ranking-sums-reciprocal-ranks: a page ranked 2nd for both terms outranks one ranked 1st for one', () => {
-  const ledgerHits = parseSearch(reply(ledger))
-  const settlementHits = parseSearch(reply(settlement))
-  // The captures hold the shape the test depends on.
+  const ledgerHits = parseSearch(replyOf('ledger'))
+  const settlementHits = parseSearch(replyOf('settlement'))
+  // The recorded replies hold the shape the test depends on.
   expect(ledgerHits.map(h => h.name)).toEqual(['ledger-rounding', 'posting-order'])
   expect(settlementHits.map(h => h.name)).toEqual(['settlement-batches', 'posting-order'])
   const ranked = rankHits([
@@ -152,11 +180,11 @@ test('ranking-sums-reciprocal-ranks: a page ranked 2nd for both terms outranks o
 
 test('block-under-budget-and-plan-free: three entries at most, 2,000 bytes at most, whole paths, no plan', async () => {
   const pages = rankHits([
-    { term: 'bus broker', hits: parseSearch(reply(busBroker)) },
-    { term: 'fleet-config', hits: parseSearch(reply(fleetConfig)) },
+    { term: 'bus broker', hits: parseSearch(replyOf('bus-broker')) },
+    { term: 'fleet-config', hits: parseSearch(replyOf('fleet-config')) },
   ])
-  // The planted plan page is among the captured hits and never ranked.
-  expect(parseSearch(reply(busBroker)).some(h => h.file.endsWith('-PLAN.md'))).toBe(true)
+  // The planted plan page is among the recorded hits and never ranked.
+  expect(parseSearch(replyOf('bus-broker')).some(h => h.file.endsWith('-PLAN.md'))).toBe(true)
   expect(pages.some(p => p.file.endsWith('-PLAN.md'))).toBe(false)
   const io = plantedIo({ [`${ALPHA}/docs/ARCHITECTURE.org`]: ARCHITECTURE })
   const headings = await recordHeadings(ALPHA, ['bus broker', 'fleet-config'], io)
@@ -254,20 +282,22 @@ test('standards-section-extraction: the section runs from its heading to before 
 
 test('other-stores-dropped: a page from another repository\'s store never reaches the block', async () => {
   // The client checks each result's store itself rather than trusting the server to confine the search.
-  const own = reply(ledger)
-  const results = (own.structuredContent as { results: Record<string, unknown>[] }).results
-  const foreign = { ...results[0], store: '-home-op-ws-beta', file: '/home/op/.claude/projects/-home-op-ws-beta/memory/ledger-close.md', name: 'ledger-close' }
-  const io = { mcpCall: async () => ({ ...own, structuredContent: { results: [foreign, ...results] } }) }
+  const spliced = withResults('ledger', results => [
+    { ...results[0], store: '-home-op-ws-beta', file: '/home/op/.claude/projects/-home-op-ws-beta/memory/ledger-close.md', name: 'ledger-close' },
+    ...results,
+  ])
+  const io = { mcpCall: async () => spliced }
   const [hits] = await recallQueries('-home-op-ws-alpha', ['ledger'], io)
   expect(hits?.hits.map(h => h.name)).toEqual(['ledger-rounding', 'posting-order'])
 })
 
 test('storeless-results-dropped: a result that names no store never reaches the block when recall asked for one', async () => {
-  const own = reply(ledger)
-  const results = (own.structuredContent as { results: Record<string, unknown>[] }).results
-  const unnamed: Record<string, unknown> = { ...results[0], file: '/home/op/.claude/projects/-home-op-ws-beta/memory/ledger-close.md', name: 'ledger-close' }
-  delete unnamed.store
-  const io = { mcpCall: async () => ({ ...own, structuredContent: { results: [unnamed, ...results] } }) }
+  const spliced = withResults('ledger', results => {
+    const unnamed: Record<string, unknown> = { ...results[0], file: '/home/op/.claude/projects/-home-op-ws-beta/memory/ledger-close.md', name: 'ledger-close' }
+    delete unnamed.store
+    return [unnamed, ...results]
+  })
+  const io = { mcpCall: async () => spliced }
   const [hits] = await recallQueries('-home-op-ws-alpha', ['ledger'], io)
   expect(hits?.hits.map(h => h.name)).toEqual(['ledger-rounding', 'posting-order'])
 })
@@ -289,4 +319,169 @@ test('indented-locus-agrees: a dispatch and its terms read the same Locus line, 
     expect(isDispatch('beta', message)).toBe(false)
     expect(termsOf(message, 'alpha', io)).toEqual([])
   }
+})
+
+// Recall against the replies recorded through Claude Code. A reply a test
+// changes is a copy of a recorded one. The one reply built here is in
+// engine-reply-structured-content-path: the server's own captured result in
+// the shape the engine's typings declare.
+
+/** The server's own reply to one search, as captured from the verb. */
+type ServerCapture = { query: string; response: { result: { content: unknown; structuredContent: { results: Record<string, unknown>[] } } } }
+const SERVER_CAPTURES: Record<string, ServerCapture> = {
+  ledger,
+  settlement,
+  'bus-broker': busBroker,
+  'fleet-config': fleetConfig,
+}
+
+/** The results at structuredContent.results, which no recorded engine reply carries. */
+const oldLocation = (reply: SearchReply): unknown =>
+  typeof reply.structuredContent === 'object' && reply.structuredContent !== null
+    ? (reply.structuredContent as Record<string, unknown>).results
+    : undefined
+
+test('engine-reply-old-reader-control: no recorded reply has results where the old reader looked, yet ledger has pages', () => {
+  const resolved = Object.entries(REPLIES).filter(([, r]) => r.outcome === 'resolved' && (r.reply as SearchReply).isError !== true)
+  expect(resolved.length).toBe(5)
+  for (const [name] of resolved) expect([name, Array.isArray(oldLocation(replyOf(name)))]).toEqual([name, false])
+  expect(parseSearch(replyOf('ledger')).map(h => h.name)).toEqual(['ledger-rounding', 'posting-order'])
+})
+
+test('engine-reply-text-path: a recorded reply is read from the JSON in its first text block', () => {
+  const reply = replyOf('ledger')
+  expect('structuredContent' in reply).toBe(false)
+  const text = (reply.content as { type: string; text: string }[])[0]?.text ?? ''
+  const files = (JSON.parse(text) as { results: { file: string }[] }).results.map(r => r.file)
+  expect(parseSearch(reply).map(h => h.file)).toEqual(files)
+  // The same reply with its text made unreadable fails, naming the shape it got.
+  const broken = replyOf('ledger')
+  const block = (broken.content as { type: string; text: string }[])[0] as { type: string; text: string }
+  block.text = block.text.slice(1)
+  expect(() => parseSearch(broken)).toThrow('memory-search reply had no structuredContent results and its text was not JSON')
+})
+
+test('engine-reply-structured-content-path: a reply that carries structuredContent results is read there', () => {
+  // The server's own result for ledger: structuredContent as the engine's typings declare it, and a
+  // prose text block, so reading the text instead would throw.
+  const result = SERVER_CAPTURES.ledger?.response.result as ServerCapture['response']['result']
+  const text = (result.content as { text: string }[])[0]?.text ?? ''
+  expect(() => JSON.parse(text)).toThrow()
+  const reply: SearchReply = structuredClone({ content: result.content, isError: false, structuredContent: result.structuredContent })
+  expect(parseSearch(reply).map(h => h.name)).toEqual(['ledger-rounding', 'posting-order'])
+})
+
+test('engine-reply-no-match: a recorded reply with no pages leaves recall at no-hits and appends nothing', async () => {
+  const io = { ...plantedIo(), mcpCall: async () => replyOf('no-match') }
+  const r = await recall(briefs.ABSOLUTE, undefined, ALPHA, io)
+  expect(r.outcome).toBe('no-hits')
+  expect(r.reason).toBe(undefined)
+  expect(r.block).toBe(null)
+  expect(r.pages).toEqual([])
+})
+
+test('engine-reply-matches-server: the pages read from each recorded reply are the server\'s own results, in order', () => {
+  for (const [name, capture] of Object.entries(SERVER_CAPTURES)) {
+    const expected = capture.response.result.structuredContent.results.filter(r => r.retired !== true).map(r => r.file)
+    expect([name, parseSearch(replyOf(name), '-home-op-ws-alpha').map(h => h.file)]).toEqual([name, expected])
+    expect(expected.length).toBeGreaterThan(0)
+  }
+})
+
+test('engine-reply-retired-dropped: a retired result spliced into a recorded reply yields no page', () => {
+  const spliced = withResults('ledger', results => [
+    { ...results[0], file: '/home/op/.claude/projects/-home-op-ws-alpha/memory/ledger-legacy.md', name: 'ledger-legacy', retired: true },
+    ...results,
+  ])
+  expect(parseSearch(spliced, '-home-op-ws-alpha').map(h => h.name)).toEqual(['ledger-rounding', 'posting-order'])
+})
+
+test('engine-reply-error: the recorded error makes the searches reject and recall fail with its text', async () => {
+  const entry = REPLIES.error as Recorded
+  const text =
+    entry.outcome === 'rejected'
+      ? (entry.error ?? '')
+      : ((entry.reply as { content: { text: string }[] }).content[0]?.text ?? '')
+  expect(text).not.toBe('')
+  // A rejected call's message is the reason unchanged; an error reply's text follows "memory-search failed: ".
+  const message = entry.outcome === 'rejected' ? text : `memory-search failed: ${text}`
+  const io = { ...plantedIo(), mcpCall: () => answerOf(entry) }
+  let rejected = ''
+  await recallQueries('-home-op-ws-alpha', ['ledger'], io).catch((err: Error) => {
+    rejected = err.message
+  })
+  expect(rejected).toContain(message)
+  const r = await recall(briefs.ABSOLUTE, undefined, ALPHA, io)
+  expect(r.outcome).toBe('error')
+  expect(r.reason ?? '').toContain(message)
+})
+
+test('engine-reply-error-guard: an error reply whose text reads as a results list still fails', () => {
+  // A copy of the recorded ledger reply marked as an error: its text parses as a results list.
+  const disguised = replyOf('ledger')
+  disguised.isError = true
+  expect(() => parseSearch(disguised)).toThrow('memory-search failed:')
+})
+
+// Each place recall builds a failure reason clips it to REASON_LIMIT characters.
+
+const REASON_LIMIT = 200
+const PADDING = 'x'.repeat(10_000)
+
+/** The message parseSearch throws for `reply`, or '' when it returns. */
+function thrownBy(reply: SearchReply): string {
+  try {
+    parseSearch(reply)
+    return ''
+  } catch (err) {
+    return (err as Error).message
+  }
+}
+
+/** The first text block of a reply, to edit in place. */
+const textBlock = (reply: SearchReply): { type: string; text: string } =>
+  (reply.content as { type: string; text: string }[])[0] as { type: string; text: string }
+
+test('reason-clipped-error-text: the text of a long error reply is clipped', () => {
+  const reply = replyOf('error')
+  textBlock(reply).text += PADDING
+  const prefix = 'memory-search failed: '
+  const message = thrownBy(reply)
+  expect(message.startsWith(`${prefix}memory-search: query must contain at least one term.`)).toBe(true)
+  expect(message.length).toBeLessThanOrEqual(prefix.length + REASON_LIMIT)
+})
+
+test('reason-clipped-unparseable-text: long text that is not JSON is clipped', () => {
+  const reply = replyOf('ledger')
+  textBlock(reply).text = textBlock(reply).text.slice(1) + PADDING
+  const prefix = 'memory-search reply had no structuredContent results and its text was not JSON: '
+  const message = thrownBy(reply)
+  expect(message.startsWith(prefix)).toBe(true)
+  expect(message.length).toBeLessThanOrEqual(prefix.length + REASON_LIMIT)
+})
+
+test('reason-clipped-json-without-results: long JSON text with no results list is clipped', () => {
+  const reply = replyOf('ledger')
+  const parsed = JSON.parse(textBlock(reply).text) as Record<string, unknown>
+  parsed.hits = parsed.results
+  delete parsed.results
+  parsed.padding = PADDING
+  textBlock(reply).text = JSON.stringify(parsed)
+  const prefix = 'memory-search reply text was JSON with no results list: '
+  const message = thrownBy(reply)
+  expect(message.startsWith(prefix)).toBe(true)
+  expect(message.length).toBeLessThanOrEqual(prefix.length + REASON_LIMIT)
+})
+
+test('reason-clipped-in-recall: a long rejection becomes a reason of at most the limit', async () => {
+  const io = {
+    ...plantedIo(),
+    mcpCall: async (): Promise<SearchReply> => {
+      throw new Error(`dsmr-mcp is not connected: ${PADDING}`)
+    },
+  }
+  const r = await recall(briefs.ABSOLUTE, undefined, ALPHA, io)
+  expect(r.outcome).toBe('error')
+  expect((r.reason ?? '').startsWith('dsmr-mcp is not connected: ')).toBe(true)
+  expect((r.reason ?? '').length).toBeLessThanOrEqual(REASON_LIMIT)
 })

@@ -236,7 +236,7 @@ log). Its =outcome= is one of these:
 | =injected=       | a block was appended                                         |
 | =no-locus=       | the brief names no term, so nothing was searched             |
 | =no-hits=        | the search and the records found nothing to append           |
-| =error=          | the search failed, or the mod failed before recall finished  |
+| =error=          | the search failed, or the mod failed before recording recall |
 | =timeout=        | recall ran past its budget                                   |
 | =off=            | =DSMR_RECALL= is not =1= in the session                      |
 | =skipped-type=   | the spawn runs as an agent type recall does not serve        |
@@ -304,8 +304,9 @@ The test for a dispatch can be wrong in two ways:
 
 Each gated publish writes one line to the session's log, with =ts=,
 =session=, =toolUseId=, =event= (=hold=), =outcome=, =to= (empty for a
-broadcast), =repository=, =terms=, =pages=, =records=, =ms=, and =version=.
-The line never carries the message. Its =outcome= is one of these:
+broadcast), =repository=, =terms=, =pages=, =records=, =ms=, =reason= (why
+recall failed, on an =error= outcome only), and =version=. The line never
+carries the message. Its =outcome= is one of these:
 
 | Outcome        | Meaning                                                     |
 |----------------+-------------------------------------------------------------|
@@ -346,7 +347,8 @@ fields:
   model pass on as requested
 - =recall= :: what recall did: its =outcome=, the =repository= and memory
   =store= searched or null, the =terms=, the =pages= and =records= appended,
-  =ms= taken, and what the =standards= copy did (see Recall)
+  =ms= taken, =reason= (why recall failed, on an =error= outcome only), and
+  what the =standards= copy did (see Recall)
 - =version= :: the mod's version
 - =error= :: the error's =name= and =message=, on an =error= line, or on a
   =refused= line when the mod failed after refusing
@@ -374,7 +376,7 @@ loaded, the path of the session's log, and this session's spawns counted by
 action. Hold lines are not counted as spawns.
 
 #+begin_example
-subagent-routing 0.7.0 loaded <time>; log <path>; this session: <n> spawns, <n> rewrote, <n> cleared-model, <n> unchanged, <n> cannot-decide, <n> fallback, <n> refused, <n> error
+subagent-routing 0.7.1 loaded <time>; log <path>; this session: <n> spawns, <n> rewrote, <n> cleared-model, <n> unchanged, <n> cannot-decide, <n> fallback, <n> refused, <n> error
 #+end_example
 
 A reply of =Unknown command: /subagent-routing= means the mod is not loaded in

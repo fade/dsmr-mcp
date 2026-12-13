@@ -6,7 +6,11 @@
 // Every function here reads its arguments and the injected io, nothing else,
 // so a recorded brief and recorded search replies give the same block.
 
-/** A memory-search reply as the engine's MCP call answers it. */
+/**
+ * A memory-search reply as the engine's MCP call answers it. The structured
+ * result is in `structuredContent` or, as JSON, in the first text block:
+ * see searchResults.
+ */
 export type SearchReply = { content?: unknown; isError?: boolean; structuredContent?: unknown }
 
 /** File access, the memory search, the clock, and fixed directories recall runs against. */
@@ -16,7 +20,7 @@ export type RecallIo = {
   exists: (path: string) => Promise<boolean>
   /** Names of a directory's entries, or null when it cannot be listed. */
   list: (path: string) => Promise<string[] | null>
-  /** One memory-search call with these arguments; rejects when the call fails. */
+  /** One memory-search call with these arguments, answered as $.mcp.call resolves; rejects when the call fails. */
   mcpCall: (args: Record<string, unknown>) => Promise<SearchReply>
   /** Milliseconds since the epoch. */
   now: () => Promise<number>
@@ -318,14 +322,12 @@ export function termsOf(prompt: string, repositoryName: string, io: Pick<RecallI
  * The pages of one memory-search reply, retired pages left out. With `store`
  * given, a page is kept only when its result names that store, so a page from
  * another store, or one whose store is unknown, never reaches the block.
- * Throws when the reply is an error or carries no structured results.
+ * Throws when the reply is an error or carries no results list.
  */
 export function parseSearch(reply: SearchReply, store?: string): MemoryHit[] {
   if (reply.isError === true) throw new Error(`memory-search failed: ${clip(firstText(reply.content))}`)
-  const results = field(reply.structuredContent, 'results')
-  if (!Array.isArray(results)) throw new Error('memory-search returned no structured results')
   const hits: MemoryHit[] = []
-  for (const r of results) {
+  for (const r of searchResults(reply)) {
     const file = field(r, 'file')
     if (typeof file !== 'string' || field(r, 'retired') === true) continue
     const from = field(r, 'store')
@@ -345,6 +347,33 @@ export function parseSearch(reply: SearchReply, store?: string): MemoryHit[] {
     })
   }
   return hits
+}
+
+/**
+ * The results list of a memory-search reply that is not an error.
+ *
+ * Claude Code 2.1.341's typings declare the tool's structured result as
+ * `structuredContent`, so a results array there is read first. The replies
+ * that version returns carry no `structuredContent`: the structured result
+ * arrives as JSON in the first text block, as the replies recorded in
+ * test/fixtures/recall/engine-replies.ts show.
+ *
+ * Throws, naming the shape it got, when the reply has neither.
+ */
+function searchResults(reply: SearchReply): unknown[] {
+  const structured = field(reply.structuredContent, 'results')
+  if (Array.isArray(structured)) return structured
+  const text = firstText(reply.content)
+  if (text === '') throw new Error('memory-search reply had no structuredContent results and no text')
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    throw new Error(`memory-search reply had no structuredContent results and its text was not JSON: ${clip(text)}`)
+  }
+  const results = field(parsed, 'results')
+  if (!Array.isArray(results)) throw new Error(`memory-search reply text was JSON with no results list: ${clip(text)}`)
+  return results
 }
 
 /**
@@ -715,13 +744,19 @@ function compare(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0
 }
 
+/** A failure reason on one line: each run of whitespace as one space, at most REASON_LIMIT characters. */
 function clip(text: string): string {
-  return text.length > REASON_LIMIT ? text.slice(0, REASON_LIMIT) : text
+  const line = text.replace(/\s+/g, ' ').trim()
+  return line.length > REASON_LIMIT ? line.slice(0, REASON_LIMIT) : line
 }
 
+/** The text of the first text block, or '' when there is none. */
 function firstText(content: unknown): string {
   if (!Array.isArray(content)) return ''
-  const text = field(content[0], 'text')
+  const text = field(
+    content.find(block => field(block, 'type') === 'text'),
+    'text',
+  )
   return typeof text === 'string' ? text : ''
 }
 
