@@ -265,11 +265,17 @@ publish of a dispatch, the mod runs recall on the message, as for a brief, in
 the repository of the session root unless the message names an absolute path
 in another. When recall finds records, the publish is refused, and the refusal
 reads =Held once for an identification check=, names the terms and the
-repository, and carries the recall block. Publish the same message to the
-same recipient on the same bus again, unchanged, within 15 minutes, and it
-goes out. After 15 minutes the same message is checked anew, and so is a
-third copy after the release, which clears the hold. Change it, and it is a
-new dispatch.
+repository, and carries the recall block. Publish it again within 15
+minutes to the same recipient on the same bus with the same =Locus:= line,
+unchanged or revised in light of the records, and it goes out. After 15
+minutes the dispatch is checked anew, and so is a third copy after the
+release, which clears the hold. Change the recipient, the bus, or the
+=Locus:= line, and it is a new dispatch.
+
+One hold covers every spelling of the recipient (a bare name,
+=NAME@NAMESPACE=, or =NAMESPACE/NAME=) and of the session's own bus (left out
+or named). The =Locus:= line is compared item by item, ignoring case, spacing,
+and quoting.
 
 These go out on the first publish, unsearched:
 

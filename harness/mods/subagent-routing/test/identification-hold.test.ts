@@ -1,7 +1,8 @@
 // The identification hold: with DSMR_RECALL=1, the first bus-publish of a
 // dispatch (a message to one recipient carrying a `Locus:` line) whose locus
 // has records on file is held, with the records named; publishing it again
-// unchanged within 15 minutes sends it and clears the hold. Every other
+// within 15 minutes to the same recipient on the same bus with the same
+// Locus line, revised or not, sends it and clears the hold. Every other
 // publish goes out on the first call.
 //
 // Sources of the fixtures: the messages are planted, neutral text naming a
@@ -39,7 +40,7 @@ type Eng = {
 }
 
 /** Stand-in engine rooted at the alpha repository, with the bus-publish tool beneath the hooks. */
-function engine(on: On, opts: { recall?: boolean; mcp?: Mcp } = {}): Eng {
+function engine(on: On, opts: { recall?: boolean; mcp?: Mcp; selector?: string } = {}): Eng {
   const mcp = opts.mcp ?? 'captures'
   let recallOn = opts.recall === true
   let log = ''
@@ -64,7 +65,9 @@ function engine(on: On, opts: { recall?: boolean; mcp?: Mcp } = {}): Eng {
           ? '/home/op'
           : e.name === 'DSMR_RECALL' && recallOn
             ? '1'
-            : undefined,
+            : e.name === 'DSMR_BUS_SELECTOR'
+              ? opts.selector
+              : undefined,
   }))
   on('session.cwd', () => ({ value: ALPHA }))
   on('session.root', () => ({ value: ALPHA }))
@@ -225,4 +228,38 @@ test('log-lines: each gated publish writes one hold line, none carries the messa
   expect(eng.log()).not.toContain('stagger')
   expect(eng.log()).not.toContain('current build')
   expect(statusText(LOG, eng.log())).toContain('this session: 0 spawns')
+})
+
+test('revised-republish-released: a dispatch revised after its hold, with the same Locus, goes out', async ($, on) => {
+  const eng = engine(on, { recall: true })
+  expect((await publish($, { message: DISPATCH, to: 'beta' })).deny).toBeDefined()
+  // The body is revised and the Locus line respaced and quoted; the locus is the same.
+  const revised = `Locus:  \`scripts/launch.sh\`
+Take the stagger out of the launch loop, keep the dry-run flag, and report the lines before and after.`
+  expect((await publish($, { message: revised, to: 'beta' })).deny).toBe(undefined)
+  expect(eng.published.map(p => p.message)).toEqual([revised])
+  expect(outcomes(eng)).toEqual(['held', 'released'])
+  // Control: a dispatch on another locus to the same recipient is held on its own.
+  const other = 'Locus: scripts/build.sh\nDrop the cache step.'
+  expect((await publish($, { message: other, to: 'beta' })).deny).toBeDefined()
+})
+
+test('recipient-spellings-match: a bare name, NAME@NAMESPACE and NAMESPACE/NAME are one recipient', async ($, on) => {
+  const eng = engine(on, { recall: true })
+  expect((await publish($, { message: DISPATCH, to: 'beta' })).deny).toBeDefined()
+  expect((await publish($, { message: DISPATCH, to: 'beta@/home/op/ws/beta' })).deny).toBe(undefined)
+  expect((await publish($, { message: DISPATCH, to: '/home/op/ws/beta/beta' })).deny).toBeDefined()
+  expect((await publish($, { message: DISPATCH, to: 'beta' })).deny).toBe(undefined)
+  expect(outcomes(eng)).toEqual(['held', 'released', 'held', 'released'])
+})
+
+test('bus-normalized-and-separate: the own bus named or left out is one bus; another bus is held on its own', async ($, on) => {
+  const eng = engine(on, { recall: true, selector: 'fleet-a' })
+  expect((await publish($, { message: DISPATCH, to: 'beta' })).deny).toBeDefined()
+  // Held while the hold on the own bus is still open: another bus is another dispatch.
+  expect((await publish($, { message: DISPATCH, to: 'beta', bus: 'fleet-b' })).deny).toBeDefined()
+  expect((await publish($, { message: DISPATCH, to: 'beta', bus: 'fleet-a' })).deny).toBe(undefined)
+  expect((await publish($, { message: DISPATCH, to: 'beta', bus: 'fleet-b' })).deny).toBe(undefined)
+  expect(eng.published.map(p => p.bus)).toEqual(['fleet-a', 'fleet-b'])
+  expect(outcomes(eng)).toEqual(['held', 'held', 'released', 'released'])
 })

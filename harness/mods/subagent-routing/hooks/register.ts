@@ -36,9 +36,9 @@
 //
 // Behind the same gate, the main loop's first bus-publish of a dispatch (a
 // message to one recipient with a `Locus:` line) whose locus has records is
-// refused once with those records; the same message to the same recipient
-// on the same bus, published again within HOLD_WINDOW_MS, goes out, and the
-// release clears the hold. Every
+// refused once with those records; a publish to the same recipient on the
+// same bus with the same Locus line, revised or not, within HOLD_WINDOW_MS,
+// goes out, and the release clears the hold. Every
 // other publish, and any publish whose recall fails or runs out of time,
 // goes out on the first call. Each gated publish writes one `hold` line.
 
@@ -50,6 +50,7 @@ import {
   STANDARDS_TYPES,
   hasStandards,
   isDispatch,
+  locusLine,
   recall,
   standardsSection,
   type RecallIo,
@@ -612,12 +613,41 @@ export type HoldLogLine = {
   version: string
 }
 
-// Each dispatch held and not yet re-published, keyed by bus, recipient and
-// message, with the time it was held.
+// Each dispatch held and not yet re-published, keyed by holdKey, with the
+// time it was held.
 const holds = new Map<string, number>()
 
-function holdKey(bus: unknown, to: unknown, message: string): string {
-  return `${typeof bus === 'string' ? bus : ''}\u0000${typeof to === 'string' ? to : ''}\u0000${message}`
+/**
+ * The key one hold covers: the bus, the recipient, and the Locus line, so a
+ * dispatch revised after its hold, with the same Locus line, is released.
+ *
+ * - bus: `bus` when named, else `ownBus` (DSMR_BUS_SELECTOR), else empty for
+ *   the host's unnamed bus; naming the session's own bus is leaving it out.
+ * - recipient: the bare name of a bare name, `NAME@NAMESPACE`, or
+ *   `NAMESPACE/NAME`, spaces trimmed.
+ * - Locus line: its comma-separated items without surrounding quotes,
+ *   backticks, asterisks or a trailing full stop, runs of whitespace as one
+ *   space, in lower case.
+ */
+function holdKey(bus: unknown, ownBus: string | undefined, to: string, message: string): string {
+  const named = typeof bus === 'string' && bus.trim() !== '' ? bus.trim() : (ownBus ?? '').trim()
+  const address = to.trim()
+  const recipient = address.includes('/')
+    ? (address.split('/').at(-1) ?? '')
+    : address.includes('@')
+      ? address.slice(0, address.indexOf('@'))
+      : address
+  const locus = (locusLine(message) ?? '')
+    .split(',')
+    .map(item =>
+      item
+        .replace(/^[\s`'"*]+|[\s`'"*.]+$/g, '')
+        .replace(/\s+/g, ' ')
+        .toLowerCase(),
+    )
+    .filter(item => item !== '')
+    .join(',')
+  return `${named}\u0000${recipient.trim()}\u0000${locus}`
 }
 
 /** What the hold does with one gated publish, and the deny text when it holds it. */
@@ -629,11 +659,14 @@ type HoldVerdict = { outcome: HoldOutcome; recalled: RecallResult; deny?: string
  * HOLD_WINDOW_MS; never rejects, and any failure lets the publish out.
  */
 async function holdVerdict($: EngineInterface, bus: unknown, to: unknown, message: unknown): Promise<HoldVerdict> {
-  if (!isDispatch(to, message) || typeof message !== 'string') return { outcome: 'not-dispatch', recalled: noRecall('off') }
+  if (!isDispatch(to, message) || typeof to !== 'string' || typeof message !== 'string') {
+    return { outcome: 'not-dispatch', recalled: noRecall('off') }
+  }
   try {
     const now = await $.clock.now().catch(() => Date.now())
     for (const [k, at] of holds) if (now - at > HOLD_WINDOW_MS) holds.delete(k)
-    const key = holdKey(bus, to, message)
+    const ownBus = await $.env.get('DSMR_BUS_SELECTOR').catch(() => undefined)
+    const key = holdKey(bus, ownBus, to, message)
     if (holds.has(key)) {
       holds.delete(key)
       return { outcome: 'released', recalled: noRecall('off') }
