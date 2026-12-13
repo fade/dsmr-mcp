@@ -178,11 +178,11 @@ function recallLogOf(r: RecallResult, standards: StandardsOutcome): RecallLog {
 // What recall did for each in-flight spawn, for the failure handler.
 const recalls = new Map<string, RecallLog>()
 
-/** The log's recall entry for spawn `toolUseId`: what recall did, or `error` when it had not finished. */
+/** The log's recall entry for spawn `toolUseId`: what recall did, or `error` when the hook failed before recording it. */
 function recallSoFar(toolUseId: string): RecallLog {
   return (
     recalls.get(toolUseId) ??
-    recallLogOf({ ...noRecall('error'), reason: 'the routing hook failed before recall finished' }, 'error')
+    recallLogOf({ ...noRecall('error'), reason: 'the routing hook failed before it recorded what recall did' }, 'error')
   )
 }
 

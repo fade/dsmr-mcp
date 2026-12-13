@@ -236,7 +236,7 @@ log). Its =outcome= is one of these:
 | =injected=       | a block was appended                                         |
 | =no-locus=       | the brief names no term, so nothing was searched             |
 | =no-hits=        | the search and the records found nothing to append           |
-| =error=          | the search failed, or the mod failed before recall finished  |
+| =error=          | the search failed, or the mod failed before recording recall |
 | =timeout=        | recall ran past its budget                                   |
 | =off=            | =DSMR_RECALL= is not =1= in the session                      |
 | =skipped-type=   | the spawn runs as an agent type recall does not serve        |
