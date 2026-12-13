@@ -299,10 +299,10 @@ export function termsOf(prompt: string, repositoryName: string, io: Pick<RecallI
 }
 
 /**
- * The pages of one memory-search reply, retired pages left out, and with
- * `store` given, every page another store names left out too: a server that
- * predates the store argument searches every store. Throws when the reply is
- * an error or carries no structured results.
+ * The pages of one memory-search reply, retired pages left out. With `store`
+ * given, a page is kept only when its result names that store, so a page from
+ * another store, or one whose store is unknown, never reaches the block.
+ * Throws when the reply is an error or carries no structured results.
  */
 export function parseSearch(reply: SearchReply, store?: string): MemoryHit[] {
   if (reply.isError === true) throw new Error(`memory-search failed: ${clip(firstText(reply.content))}`)
@@ -313,7 +313,7 @@ export function parseSearch(reply: SearchReply, store?: string): MemoryHit[] {
     const file = field(r, 'file')
     if (typeof file !== 'string' || field(r, 'retired') === true) continue
     const from = field(r, 'store')
-    if (store !== undefined && typeof from === 'string' && from !== store) continue
+    if (store !== undefined && from !== store) continue
     const name = field(r, 'name')
     const description = field(r, 'description')
     const status = field(r, 'status')

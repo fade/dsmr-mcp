@@ -192,11 +192,21 @@ test('standards-section-extraction: the section runs from its heading to before 
 })
 
 test('other-stores-dropped: a page from another repository\'s store never reaches the block', async () => {
-  // A server that predates the store argument searches every store and names each result's.
+  // The client checks each result's store itself rather than trusting the server to confine the search.
   const own = reply(ledger)
   const results = (own.structuredContent as { results: Record<string, unknown>[] }).results
   const foreign = { ...results[0], store: '-home-op-ws-beta', file: '/home/op/.claude/projects/-home-op-ws-beta/memory/ledger-close.md', name: 'ledger-close' }
   const io = { mcpCall: async () => ({ ...own, structuredContent: { results: [foreign, ...results] } }) }
+  const [hits] = await recallQueries('-home-op-ws-alpha', ['ledger'], io)
+  expect(hits?.hits.map(h => h.name)).toEqual(['ledger-rounding', 'posting-order'])
+})
+
+test('storeless-results-dropped: a result that names no store never reaches the block when recall asked for one', async () => {
+  const own = reply(ledger)
+  const results = (own.structuredContent as { results: Record<string, unknown>[] }).results
+  const unnamed: Record<string, unknown> = { ...results[0], file: '/home/op/.claude/projects/-home-op-ws-beta/memory/ledger-close.md', name: 'ledger-close' }
+  delete unnamed.store
+  const io = { mcpCall: async () => ({ ...own, structuredContent: { results: [unnamed, ...results] } }) }
   const [hits] = await recallQueries('-home-op-ws-alpha', ['ledger'], io)
   expect(hits?.hits.map(h => h.name)).toEqual(['ledger-rounding', 'posting-order'])
 })
