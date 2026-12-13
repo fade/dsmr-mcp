@@ -16,7 +16,7 @@
 # safety hatch, so it should never depend on spelling a particular flag
 # correctly.
 #
-# Each fleet's members and settings (directory, scanning, exclusions, stagger)
+# Each fleet's members and settings (directory, scanning, exclusions, stagger, recall)
 # come from its config file, LEADER.conf. scripts/fleet-config.sh holds the
 # grammar, shared with the fleet membership scripts.
 #
@@ -76,6 +76,7 @@ two fields is a setting:
   stagger MIN-MAX   seconds between session starts
   bus TAG           the fleet's bus, for the membership scripts
   map PATH          the fleet's map file, for the membership scripts
+  recall on|off     start each session with DSMR_RECALL=1 (default off)
 
 A # starts a comment. A line "# member NAME" is a disabled member: it is left
 out of the start, and stays a member of record. An older line holding only
@@ -160,6 +161,7 @@ if ((${#FC_EXCLUDES[@]} > 0)); then
     args+=(--exclude "$(IFS=,; printf '%s' "${FC_EXCLUDES[*]}")")
 fi
 [[ -z $FC_STAGGER ]] || args+=(--stagger "$FC_STAGGER")
+[[ $FC_RECALL != on ]] || args+=(--recall)
 
 # A scanning fleet's members are whatever sits in its directory, less the
 # excluded names. They join the host-check list as absolute directories, so a

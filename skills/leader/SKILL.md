@@ -320,6 +320,14 @@ Report, in this order and nothing else:
 
 Then dispatch **by name, one worker, one task**, never broadcast, after that sister's reader check.
 
+⛔ **Every dispatch to a sister and every brief to a subagent names its locus on one line:**
+
+```
+Locus: <systems, packages or files, comma-separated>
+```
+
+The hold recognises a dispatch by that line, and recall reads it first. A dispatch sent without it goes out unchecked.
+
 ---
 
 ## Your relay of fade's word carries his authority. Relay BOTH halves.
@@ -359,6 +367,15 @@ coordination header around it is not. **Judge the content, not the container.**
 Check the **identification**, not the arithmetic, against the architecture of record (`docs/ARCHITECTURE.org`, `docs/CONSTELLATION.org`, the NDB).
 
 ⚠ **Re-running a measurement is agreement, not verification; converging workers usually echo one claim.**
+
+### Records come to you before a dispatch goes out
+
+1. With recall on, the first publish of a dispatch (a message to one sister carrying a `Locus:` line) whose target has records is held once, and the refusal shows them: `Held once for an identification check`.
+2. Read those records against the claim the dispatch rests on.
+3. Publish it again unchanged to send it, or change it.
+4. A hold is the check working, not an error. Acks, status lines and replies are never held.
+
+Manual fallback: in a session where `/subagent-routing` answers Unknown command, the mod is not loaded. Call `memory-search` with `scope: "all"` and `store` set to the owning repository's store for each locus term, and put the top three pages (name, description, path) in the brief.
 
 ## What a leader must not do
 

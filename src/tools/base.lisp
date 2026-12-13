@@ -24,6 +24,7 @@
            #:tool-name
            #:tool-description
            #:tool-input-schema
+           #:tool-output-schema
            #:tool-session))
 
 (in-package #:dsmr-mcp/src/tools/base)
@@ -103,6 +104,12 @@ The schema is a class-allocated s-expr converted to a JSON Schema hash-table
 at tools/list time by dsmr-mcp/src/tools/helpers:schema->json. Backed by a
 :allocation :class slot so all instances share one literal."))
 
+(defgeneric tool-output-schema (tool)
+  (:documentation "Return the s-expression output-schema literal for TOOL, or NIL
+when the tool declares none. A tool that declares one must return
+structuredContent that matches it, and tools/list advertises it as outputSchema.
+Backed by a :allocation :class slot whose default is NIL."))
+
 (defgeneric tool-session (tool)
   (:documentation "Return the per-instance session object this TOOL
 instance was created for. Set at make-instance time via :session initarg.
@@ -139,7 +146,16 @@ Class-allocated; shared across all instances of the subclass.")
     :documentation "Lisp s-expression schema literal (e.g.
 (:object :properties ((code :type :string)) :required (\"code\"))).
 Class-allocated; converted to a JSON Schema hash-table once per
-tools/list call by schema->json."))
+tools/list call by schema->json.")
+   (output-schema
+    :initarg :output-schema
+    :reader tool-output-schema
+    :allocation :class
+    :initform nil
+    :documentation "Lisp s-expression schema literal for the tool's
+structuredContent, in the same form as input-schema, or NIL when the tool
+declares none. A subclass declares one with its own class-allocated slot;
+every other tool shares this NIL, so tools/list adds no outputSchema for it."))
   (:metaclass mcp-tool-class)
   (:documentation "Abstract base class for all MCP tools in dsmr-mcp.
 Subclass this and add :metaclass mcp-tool-class to get auto-registration

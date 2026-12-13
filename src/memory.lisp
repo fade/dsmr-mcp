@@ -604,6 +604,18 @@ memory, which a caller with no project of its own is not given."
       (let ((dir (project-store-directory session-root)))
         (list (cons (car (last (butlast (pathname-directory dir)))) dir)))))
 
+(defun %store-name-p (name)
+  "True when NAME can name a store directory: one or more ASCII letters,
+digits, and hyphens. Such a name holds no slash and no dot, so it never
+reaches outside the projects directory or a hidden directory."
+  (and (stringp name)
+       (plusp (length name))
+       (char/= (char name 0) #\.)
+       (every (lambda (c)
+                (or (char<= #\a c #\z) (char<= #\A c #\Z) (char<= #\0 c #\9)
+                    (char= c #\-)))
+              name)))
+
 (defun %metadata-texts (page)
   "The metadata texts of PAGE, in this order:
   - the filename
@@ -749,16 +761,20 @@ terms, simplify the pattern or search one project" seconds)))
                :reason (format nil "it ran out of stack or memory, which a ~
 regular expression that backtracks deeply can cause; simplify the pattern"))))))
 
-(defun search-memory (query &key (scope "project") session-root regex hide-retired
+(defun search-memory (query &key (scope "project") session-root store regex hide-retired
                               (limit 20) (offset 0) (context 1) (lines-per-page 3)
                               (time-limit *search-time-limit*))
   "Search memory pages for QUERY and return a MEMORY-SEARCH-OUTCOME.
 QUERY is split on whitespace and a page matches when every term matches its
-filename, name, description or body, ignoring case. Terms are literal unless
+filename, name, description, or body, ignoring case. Terms are literal unless
 REGEX is true, and a malformed regular expression signals the regex
 library's syntax error. SCOPE project searches the store derived from
 SESSION-ROOT and scope all searches every store; both signal an error when
 SESSION-ROOT is not given.
+STORE, when given, keeps only the store of exactly that name from the ones
+SCOPE covers. A name that is not letters, digits, and hyphens matches nothing,
+so a search never reads a store SCOPE would not read. The coverage then
+records the name as :STORE, with :FOUND true only when that store exists.
 Hits are ranked by metadata tier, then body hits, then store and filename,
 and then sliced by OFFSET and LIMIT; TOTAL counts every match before the
 slice, and LIMITED is true only when matches lie beyond the slice. Retired
@@ -773,7 +789,11 @@ exhausts the stack or heap, signals MEMORY-SEARCH-ABORTED."
          (context (max 0 (min 5 context)))
          (lines-per-page (max 1 lines-per-page))
          (scanners (%term-scanners (%query-terms query) regex))
-         (stores (%resolve-stores scope session-root))
+         (stores (let ((resolved (%resolve-stores scope session-root)))
+                   (if store
+                       (and (%store-name-p store)
+                            (remove store resolved :key #'car :test-not #'string=))
+                       resolved)))
          (projects-dir (projects-directory))
          (store-records '())
          (skipped '())
@@ -816,7 +836,10 @@ exhausts the stack or heap, signals MEMORY-SEARCH-ABORTED."
              (ranked (stable-sort (copy-list shown) #'%hit<))
              (total (length ranked))
              (start (min offset total))
-             (slice (subseq ranked start (min total (+ offset limit)))))
+             (slice (subseq ranked start (min total (+ offset limit))))
+             (store-found (and (find-if (lambda (record) (getf record :exists))
+                                        store-records)
+                               t)))
         (log-event :debug "memory.search"
                    "scope" (string-downcase scope)
                    "stores" (length stores)
@@ -827,6 +850,7 @@ exhausts the stack or heap, signals MEMORY-SEARCH-ABORTED."
          :total total
          :limited (< (+ start (length slice)) total)
          :coverage (list :scope (string-downcase scope)
+                         :store (and store (list :name store :found store-found))
                          :config-dir (namestring (claude-config-dir))
                          :projects-dir (and projects-dir (namestring projects-dir))
                          :stores (nreverse store-records)

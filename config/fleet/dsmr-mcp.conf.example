@@ -15,6 +15,7 @@
 #   stagger MIN-MAX  seconds between session starts (default: the launcher's)
 #   bus TAG          the fleet's bus (default: the leader's name)
 #   map PATH         the fleet's map file, an absolute or ~/ path
+#   recall on|off    start each session with DSMR_RECALL=1 (default off)
 #
 # Each setting except exclude appears at most once.
 #
@@ -39,6 +40,9 @@ scan no
 stagger 3-10
 bus dsmr-mcp
 map ~/SourceCode/lisp/dsmr-mcp/docs/CONSTELLATION.org
+# Each session starts with DSMR_RECALL=1: subagents get the records on their
+# area, and a dispatch is held once to show the records on its target.
+recall on
 
 dsmr-mcp
 rhizome

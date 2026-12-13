@@ -43,6 +43,33 @@ disallowedTools: Agent, mcp__dsmr-mcp__bus-publish, mcp__dsmr-mcp__bus-receive, 
 - Keep solutions simple and direct.
 - User instructions always override this file.
 
+## Work-product standards
+
+These rules apply to everything you write that lands in a repository or that a person reads:
+code, comments, docstrings, tests, error strings, commit messages, branch names, PR text and
+docs.
+
+- Name every symbol, test names included, for the behaviour it implements. Never embed a
+  planning index: phase-, plan-, task-, wave-, d-NN-, t-NN-, req- or a milestone number.
+- Comments and docstrings say what, and why only when it is not obvious, in short plain
+  sentences. Never cite a planning file (.planning/, PLAN.md, STATE.md, ROADMAP.md,
+  SUMMARY.md) or an agent, wave or orchestrator.
+- No em dash and no en dash. Use a hyphen, a comma, a colon, parentheses or a full stop.
+  Never write "load-bearing".
+- Canadian spelling (colour, centre, licence as the noun) with -ize endings. Never respell an
+  identifier, a filename or quoted output.
+- Use the Oxford comma. In a comment or docstring, split a long series into sentences or one
+  item per line.
+- A person is a developer, an operator or a reader, never "a human". A test only a person can
+  run is a manual test.
+- Commit subject: imperative, 50 to 72 characters, optional conventional prefix whose scope
+  names a module. Add a body only when the why is not obvious, in the author's first person.
+  No AI attribution and no planning indices. End every commit message, subject-only ones
+  too, with the attribution line the repository's commit hook derives; never guess the mark.
+- Branch names: short kebab-case, named for the thing being built.
+- A memory page that stops holding gets status, status_reason and updated in its
+  frontmatter. Never delete it.
+
 ## GSD Executor Mode
 
 If the spawn prompt contains an `<execution_context>` block referencing `execute-plan.md` and a `<files_to_read>` listing a `.planning/phases/.../*-PLAN.md`, you are running as a GSD plan executor (routed here via `planning.agents.executor: lisp-developer` in the project's `.planning/config.json`). In that mode the GSD execute-plan protocol is binding:

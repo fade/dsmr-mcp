@@ -845,11 +845,38 @@ ws create -n --bus testbus "$G/repo" feature/thing
 try "a create dry run exits 0" "rc=$RC out=$OUT" same "$RC" 0
 try "a create dry run says it would add the line" "$OUT" has "$OUT" "would add: $G/scratch/repo-thing as a member line"
 try "a create dry run leaves the config alone" "" same "$(conf_sum "$G/fleet/testbus.conf")" "$before"
+try "a create dry run without a recall line passes no --recall" "$OUT" not_has "$OUT" "--recall"
 ws create --no-launch --bus 'bad bus' --fleet testbus "$G/repo" feature/thing
 try "a bad bus is still refused" "rc=$RC out=$OUT" same "$RC" 1
 ws create --no-launch --bus testbus --fleet 'a/b' "$G/repo" feature/thing
 try "a fleet name with a slash is refused" "rc=$RC out=$OUT" same "$RC" 1
 try "the refused fleet name leaves the config alone" "" same "$(conf_sum "$G/fleet/testbus.conf")" "$before"
+
+# A fleet with recall on starts her session with DSMR_RECALL=1; recall off or
+# no recall line starts it without.
+fixture recallon
+mkdir -p "$G/fleet"
+printf '%s\n' "$CONF_TEXT" 'recall on' >"$G/fleet/testbus.conf"
+ws create --bus testbus "$G/repo" feature/thing
+lo=$(cat "$G/logs/launch.out" 2>/dev/null)
+try "with recall on, create exits 0" "rc=$RC out=$OUT" same "$RC" 0
+try "with recall on, the launch line sets DSMR_RECALL=1" "$lo" has "$lo" " --env DSMR_RECALL=1 "
+ws create -n --bus testbus --name dryrecall "$G/repo" feature/dry
+try "with recall on, a create dry run shows --recall" "$OUT" has "$OUT" "--recall"
+fixture recalloff
+mkdir -p "$G/fleet"
+printf '%s\n' "$CONF_TEXT" 'recall off' >"$G/fleet/testbus.conf"
+ws create --bus testbus "$G/repo" feature/thing
+lo=$(cat "$G/logs/launch.out" 2>/dev/null)
+try "with recall off, create exits 0" "rc=$RC out=$OUT" same "$RC" 0
+try "with recall off, the launch line does not set DSMR_RECALL" "$lo" not_has "$lo" "DSMR_RECALL"
+fixture recallbad
+mkdir -p "$G/fleet"
+printf '%s\n' "$CONF_TEXT" 'recall maybe' >"$G/fleet/testbus.conf"
+before=$(snapshot)
+ws create --bus testbus "$G/repo" feature/thing
+try "a fleet config that does not parse refuses the create" "rc=$RC out=$OUT" same "$RC" 1
+try "the refused create changes nothing" "$(snapshot)" same "$(snapshot)" "$before"
 
 # ---------------------------------------------------------------------------
 note "planning bucket library and install"

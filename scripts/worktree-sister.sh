@@ -332,7 +332,14 @@ cmd_create() {
     fi
 
     local conf=$FLEET_CONFIG_DIR/$fleet.conf
-    local launcher="" logdir=""
+    local launcher="" logdir="" recall_arg=""
+    # A fleet whose config turns recall on starts her with the mod's gate set.
+    # The config is read before anything is created, so one that does not
+    # parse refuses the create.
+    if [[ -f $conf ]]; then
+        fc_read "$conf" "$WORKSPACE" || refuse "$conf does not parse; nothing was created"
+        [[ $FC_RECALL != on ]] || recall_arg=--recall
+    fi
     if ((launch)); then
         launcher=$(find_launcher) || unsupported "start-sisters.sh not found; set DSMR_START_SISTERS"
         logdir=${DSMR_BRINGUP_LOG_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/dsmr-mcp/bringup}/$name-$(date -u +%Y%m%dT%H%M%SZ)
@@ -356,8 +363,8 @@ cmd_create() {
             printf 'would add no member line: %s does not exist\n' "$conf"
         fi
         if ((launch)); then
-            printf 'would run: %s --no-scan --extra %s --no-stagger --permission-mode auto --session-log %s\n' \
-                "$launcher" "$dest" "$logdir"
+            printf 'would run: %s --no-scan --extra %s --no-stagger --permission-mode auto --session-log %s%s\n' \
+                "$launcher" "$dest" "$logdir" "${recall_arg:+ $recall_arg}"
         fi
         return 0
     fi
@@ -436,7 +443,7 @@ cmd_create() {
     if ((launch)); then
         mkdir -p -- "$logdir" || failed "creating $logdir"
         (cd -- "$dest" && "$launcher" --no-scan --extra "$dest" --no-stagger \
-            --permission-mode auto --session-log "$logdir") || failed "the launcher"
+            --permission-mode auto --session-log "$logdir" ${recall_arg:+"$recall_arg"}) || failed "the launcher"
     fi
 
     printf '\nworktree  %s\nbranch    %s\nbus       %s\nname      %s\n' "$dest" "$branch" "$bus" "$name"

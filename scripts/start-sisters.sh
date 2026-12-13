@@ -32,6 +32,8 @@ EXTRA_ROOT=${LISP_WORKSPACE:-}
 CLAUDE_BIN=claude
 DIRENV_BIN=direnv
 USE_DIRENV=1
+# 1 starts every session with DSMR_RECALL=1.
+RECALL=0
 PERMISSION_MODE=auto
 # Seconds to wait between one session starting and the next, drawn fresh for
 # each gap. Both zero starts them as fast as kitty accepts them.
@@ -120,6 +122,8 @@ Launching:
                         The environment a repository's .envrc exports is how its
                         session finds its own bus identity and its own image, so
                         only pass this for a fleet that keeps that elsewhere.
+      --recall          Start each session with DSMR_RECALL=1, which turns on the
+                        subagent-routing mod's recall and identification hold
       --stagger MIN-MAX Seconds to wait between one session starting and the
                         next, drawn fresh for each gap (default: $STAGGER_MIN-$STAGGER_MAX).
                         Sessions always start in the declared order, leader
@@ -211,7 +215,7 @@ VALUED_OPTS=(--dir --extra --extra-root --only --exclude --leader --leader-file
              --leader-cmd --worker-cmd --fleet-tag --permission-mode --command --to
              --stagger --session-log)
 FLAG_OPTS=(--no-role --no-direnv --no-scan --no-stagger --window --force --list
-           --dry-run --help)
+           --dry-run --help --recall)
 
 while [[ $# -gt 0 ]]; do
     if [[ $1 == --*=* ]]; then
@@ -236,6 +240,7 @@ while [[ $# -gt 0 ]]; do
         -p|--permission-mode)  [[ $# -ge 2 ]] || die "$1 needs a value"; PERMISSION_MODE=$2; shift 2 ;;
         -c|--command)          [[ $# -ge 2 ]] || die "$1 needs a value"; CLAUDE_BIN=$2; shift 2 ;;
         --no-direnv)           USE_DIRENV=0; shift ;;
+        --recall)              RECALL=1; shift ;;
         --session-log)         [[ $# -ge 2 ]] || die "$1 needs a value"; SESSION_LOG_DIR=$2; shift 2 ;;
         --no-stagger)          STAGGER_MIN=0; STAGGER_MAX=0; shift ;;
         --stagger)
@@ -613,6 +618,8 @@ for i in "${!names[@]}"; do
     # Every session is given the PATH computed above. Without it a session
     # inherits whatever the kitty server happened to start with.
     launch_args+=(--env "PATH=$session_path")
+    # A fleet that opts in to recall sets the mod's gate in every session.
+    ((RECALL)) && launch_args+=(--env DSMR_RECALL=1)
     # The role prompt. kitty execs argv directly with no shell between, so a
     # leading slash reaches claude literally and resolves as a slash command.
     role_prompt=""

@@ -264,6 +264,10 @@ Speak only when **dispatched by name**, **blocked**, or **a claim is complete**:
 ⛔ **A refused bare name lists candidates: READ IT; never broadcast instead.**
 The 2026-08-15 frenzy: reference/messaging.md
 
+### A brief to a subagent names its locus
+
+Every brief you give a subagent names its locus on one line, `Locus: <systems, packages or files, comma-separated>`, because recall reads it first. Your messages to your leader carry no `Locus:` line and are never held.
+
 Then confirm the watch you armed in Step 0 is still on the right bus, as below, and
 **go silent** until dispatched.
 

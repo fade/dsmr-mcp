@@ -1,0 +1,66 @@
+Where each recall fixture comes from.
+
+briefs.ts
+  Written for these tests, shaped like real dispatch briefs: a task in prose
+  and the files it touches. None is a recorded prompt. Paths sit under the
+  neutral home /home/op.
+
+records.ts
+  Written for these tests: an architecture document in org form and two agent
+  definitions, one with a work-product standards section and one without.
+
+planted-store/-home-op-ws-alpha/memory/*.md
+  Memory pages written for these tests, the store the captures below search.
+  The store name is the one the harness derives for the repository
+  /home/op/ws/alpha. broker-rollout-PLAN.md is there so that a plan page
+  reaches the captured results; old-bus-layout.md is superseded, so the
+  captures hide it.
+
+search-ledger.ts, search-settlement.ts, search-bus-broker.ts,
+search-fleet-config.ts
+  memory-search replies captured from the real verb, never typed by hand.
+  Each holds the query, the store, the capture time (UTC), the JSON-RPC
+  request, and the reply line exactly as the server wrote it, parsed by jq
+  and wrapped in `export default` so a test can import it.
+
+  Captured 2026-12-12 between 20:48:10Z and 20:48:48Z:
+
+    ledger         2026-12-12T20:48:10Z
+    settlement     2026-12-12T20:48:23Z
+    bus broker     2026-12-12T20:48:36Z
+    fleet-config   2026-12-12T20:48:48Z
+
+  Setup: a scratch configuration directory held planted-store/ as
+  projects/, and a private mount namespace (unshare -rm) mounted it at
+  /home/op/.claude, so the file paths in the replies are neutral. Each
+  capture ran a fresh SBCL that loaded the memory-search verb from this
+  repository's checkout (asdf:system-source-directory "dsmr-mcp" printed the
+  checkout) with CLAUDE_CONFIG_DIR=/home/op/.claude, built a session rooted at
+  /home/op/ws/alpha, marked it initialized, and passed one tools/call line to
+  dsmr-mcp/src/protocol:process-json-line:
+
+    {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"memory-search",
+     "arguments":{"query":"<term>","scope":"all","store":"-home-op-ws-alpha",
+     "hide_retired":true,"limit":5,"context":0}}}
+
+  The command, with <checkout> the repository and <cfg> the scratch
+  configuration directory:
+
+    CLAUDE_CONFIG_DIR=/home/op/.claude CAPTURE_REQ="$REQ" \
+      unshare -rm bash -c 'mount --bind /home <hold> && mount -t tmpfs none /home &&
+        mkdir -p /home/<you> /home/op/.claude && mount --rbind <hold>/<you> /home/<you> &&
+        mount --bind <cfg> /home/op/.claude && exec "$@"' capture \
+      sbcl --noinform --disable-debugger --non-interactive \
+        --eval '(require :asdf)' \
+        --eval '(asdf:load-system "dsmr-mcp/src/tools/memory-search")' \
+        --eval '(asdf:load-system "dsmr-mcp/src/protocol")' \
+        --eval '(let* ((id "recall-capture")
+                       (session (dsmr-mcp/src/state:make-session
+                                 :id id :project-root #p"/home/op/ws/alpha/"))
+                       (dsmr-mcp/src/state:*current-session-id* id))
+                  (setf (dsmr-mcp/src/state:initialized-p session) t)
+                  (write-string (dsmr-mcp/src/protocol:process-json-line
+                                 (uiop:getenv "CAPTURE_REQ") session)))'
+
+  The reply is the line of standard output that begins {"jsonrpc"; start-up
+  messages from the Lisp init file precede it.

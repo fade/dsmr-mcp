@@ -122,8 +122,11 @@ function standIns(
   answer: (e: AgentSpawnInput, n: number) => { model: string; agentId: string } | { deny: string },
   offers: Offers = {},
 ): void {
+  // Recordings predate recall and the capture switch: both read as unset.
   on('env.get', (_$, e) =>
-    e.name === 'SUBAGENT_ROUTING_CAPTURE' ? { value: undefined } : { value: tape.text('env.get', e.name) },
+    e.name === 'SUBAGENT_ROUTING_CAPTURE' || e.name === 'DSMR_RECALL'
+      ? { value: undefined }
+      : { value: tape.text('env.get', e.name) },
   )
   on('session.cwd', () => ({ value: tape.text('session.cwd', '') ?? '' }))
   on('session.root', () => ({ value: rootOf(tape) }))

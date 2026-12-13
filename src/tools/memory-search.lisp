@@ -54,7 +54,9 @@ term must match a page's filename, name, description or body, ignoring case; set
 to true to treat the terms as regular expressions. By default you search the memory \
 store of the current project; set scope to all to search every project's store, and \
 each result then names its store. Both scopes need a project root, so call \
-fs-set-project-root first. Each result gives the page file, name, description, \
+fs-set-project-root first. With scope all, set store to search one store only, named \
+as results name it; results also come back as structured content. Each result gives \
+the page file, name, description, \
 its status fields when the page has any, and numbered matching lines with context, \
 best matches first. A retired page (superseded, refuted or obsolete) is returned and \
 marked with its status rather than hidden, unless you set hide_retired. The index \
@@ -76,6 +78,10 @@ matches when every term matches.")
                   :enum ("project" "all")
                   :description "project searches the current project's store; all \
 searches every store. Both need a project root (default: project).")
+                 (store
+                  :type :string
+                  :description "Restrict scope all to one store, named as results \
+name it, for example -home-user-src-project. Reads nothing scope all would not read.")
                  (regex
                   :type :boolean
                   :description "Treat each term as a regular expression (default: false).")
@@ -94,10 +100,34 @@ returned (default: 0).")
                   :type :integer
                   :description "Lines of context around each matching line, 0 to 5 \
 (default: 1)."))
-                :required ("query"))))
+                :required ("query")))
+   (dsmr-mcp/src/tools/base::output-schema
+    :allocation :class
+    :initform '(:object
+                :properties
+                ((results
+                  :type (:array :items :object)
+                  :description "Matching pages, best first. Each gives file, store, \
+name, description, retired, and lines, and its status fields when it has any.")
+                 (count
+                  :type :integer
+                  :description "Number of pages in results.")
+                 (total_matches
+                  :type :integer
+                  :description "Number of matching pages before limit and offset.")
+                 (limited
+                  :type :boolean
+                  :description "True when more matching pages lie past this slice.")
+                 (coverage
+                  :type :object
+                  :description "What was searched: the scope, the requested store \
+when one was given, each store and whether it exists, and the pages scanned, \
+skipped, and capped."))
+                :required ("results" "count" "total_matches" "limited" "coverage"))))
   (:metaclass mcp-tool-class)
   (:documentation "MCP tool: keyword search over Claude Code memory pages.
-Read-only and path-free: stores are derived, never supplied by the caller."))
+Read-only and path-free: stores are derived, never supplied by the caller.
+A store name from the caller only narrows the stores scope all derives."))
 
 (c2mop:ensure-finalized (find-class 'memory-search-tool))
 
@@ -147,26 +177,33 @@ the page has a status, so a page without one is never shown a default."
     ht))
 
 (defun %coverage->ht (coverage)
-  "The coverage plist from the search as a wire object."
-  (let ((skipped (make-hash-table :test 'equal)))
+  "The coverage plist from the search as a wire object. The store key is
+present only when the caller named a store."
+  (let ((skipped (make-hash-table :test 'equal))
+        (store (getf coverage :store)))
     (loop for (reason . count) in (getf coverage :pages-skipped)
           do (setf (gethash (%wire-key reason) skipped) count))
-    (make-ht "scope" (getf coverage :scope)
-             "config_dir" (getf coverage :config-dir)
-             "projects_dir" (getf coverage :projects-dir)
-             "stores" (map 'simple-vector
-                           (lambda (store)
-                             (make-ht "name" (getf store :name)
-                                      "path" (getf store :path)
-                                      "exists" (and (getf store :exists) t)))
-                           (getf coverage :stores))
-             "pages_scanned" (getf coverage :pages-scanned)
-             "pages_skipped" skipped
-             "pages_capped" (getf coverage :pages-capped)
-             "subdirectories_not_searched" (getf coverage :subdirectories-not-searched)
-             "hidden_retired" (getf coverage :hidden-retired)
-             "limit" (getf coverage :limit)
-             "offset" (getf coverage :offset))))
+    (let ((ht (make-ht "scope" (getf coverage :scope)
+                       "config_dir" (getf coverage :config-dir)
+                       "projects_dir" (getf coverage :projects-dir)
+                       "stores" (map 'simple-vector
+                                     (lambda (store)
+                                       (make-ht "name" (getf store :name)
+                                                "path" (getf store :path)
+                                                "exists" (and (getf store :exists) t)))
+                                     (getf coverage :stores))
+                       "pages_scanned" (getf coverage :pages-scanned)
+                       "pages_skipped" skipped
+                       "pages_capped" (getf coverage :pages-capped)
+                       "subdirectories_not_searched" (getf coverage :subdirectories-not-searched)
+                       "hidden_retired" (getf coverage :hidden-retired)
+                       "limit" (getf coverage :limit)
+                       "offset" (getf coverage :offset))))
+      (when store
+        (setf (gethash "store" ht)
+              (make-ht "name" (getf store :name)
+                       "found" (and (getf store :found) t))))
+      ht)))
 
 (defun %render-text (query outcome)
   "The text content for OUTCOME. Clients that display only this text still see
@@ -175,6 +212,7 @@ empty answer is never read as a completed search."
   (let* ((coverage (outcome-coverage outcome))
          (hits (outcome-hits outcome))
          (scope (getf coverage :scope))
+         (requested (getf coverage :store))
          (stores (getf coverage :stores))
          (skipped (getf coverage :pages-skipped))
          (offset (getf coverage :offset))
@@ -189,9 +227,12 @@ empty answer is never read as a completed search."
         (format s "Skipped: ~{~A~^, ~}.~%"
                 (loop for (reason . count) in skipped
                       collect (format nil "~D ~A" count (%wire-key reason)))))
-      (when (null stores)
-        (format s "No memory stores found under ~A; nothing was searched.~%"
-                (getf coverage :config-dir)))
+      (cond ((and requested (not (getf requested :found)))
+             (format s "Store ~A was not found; nothing was searched.~%"
+                     (getf requested :name)))
+            ((null stores)
+             (format s "No memory stores found under ~A; nothing was searched.~%"
+                     (getf coverage :config-dir))))
       (dolist (store stores)
         (unless (getf store :exists)
           (format s "Store ~A does not exist; nothing was searched there.~%"
@@ -230,12 +271,23 @@ empty answer is never read as a completed search."
 (defmethod tool-handle ((tool memory-search-tool) id args)
   (let ((query (%arg args "query" nil))
         (scope (%arg args "scope" "project"))
+        (store (%arg args "store" nil))
         (root (session-project-root (tool-session tool))))
     ;; The schema enum already refuses other values on the wire; this guards
     ;; a direct call and matches the enum exactly, letter case included.
     (unless (member scope '("project" "all") :test #'equal)
       (return-from tool-handle
         (%error-result id "invalid-argument" "scope must be project or all.")))
+    ;; Scope project already names one store, so a store argument there is a
+    ;; caller mistake rather than a filter.
+    (when store
+      (unless (stringp store)
+        (return-from tool-handle
+          (%error-result id "invalid-argument" "store must be a string.")))
+      (unless (equal scope "all")
+        (return-from tool-handle
+          (%error-result id "invalid-argument"
+                         "store needs scope all; scope project already names one store."))))
     ;; Both scopes need a root. Scope all reads every project's memory, so a
     ;; caller with no project, such as a rootless loopback HTTP session, must
     ;; not reach other projects' stores through it.
@@ -255,6 +307,7 @@ empty answer is never read as a completed search."
       (log-event :info "memory.search"
                  "query" query
                  "scope" scope
+                 "store" store
                  "regex" (and regex t)
                  "hide_retired" (and hide-retired t))
       ;; A malformed pattern is the caller's mistake, so it is matched before
@@ -264,19 +317,32 @@ empty answer is never read as a completed search."
           (let* ((outcome (search-memory query
                                          :scope scope
                                          :session-root root
+                                         :store store
                                          :regex regex
                                          :hide-retired hide-retired
                                          :limit limit
                                          :offset offset
                                          :context context))
-                 (results (map 'simple-vector #'%hit->ht (outcome-hits outcome))))
+                 (results (map 'simple-vector #'%hit->ht (outcome-hits outcome)))
+                 (count (length results))
+                 (total (outcome-total outcome))
+                 (limited (and (outcome-limited outcome) t))
+                 (coverage (%coverage->ht (outcome-coverage outcome))))
+            ;; structuredContent carries the same values as the top-level
+            ;; keys, which existing callers read; it is what the declared
+            ;; output schema describes.
             (result id
                     (make-ht "content" (text-content (%render-text query outcome))
+                             "structuredContent" (make-ht "results" results
+                                                          "count" count
+                                                          "total_matches" total
+                                                          "limited" limited
+                                                          "coverage" coverage)
                              "results" results
-                             "count" (length results)
-                             "total_matches" (outcome-total outcome)
-                             "limited" (and (outcome-limited outcome) t)
-                             "coverage" (%coverage->ht (outcome-coverage outcome)))))
+                             "count" count
+                             "total_matches" total
+                             "limited" limited
+                             "coverage" coverage)))
         (ppcre-syntax-error (e)
           (%error-result id "invalid-argument"
                          (format nil "invalid regular expression: ~A" e)))

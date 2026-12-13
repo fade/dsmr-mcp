@@ -15,6 +15,7 @@
 #   stagger MIN-MAX  seconds between session starts (default: the launcher's)
 #   bus TAG          the fleet's bus (default: the leader's name)
 #   map PATH         the fleet's map file, an absolute or ~/ path
+#   recall on|off    start each session with DSMR_RECALL=1 (default off)
 #
 # Each setting except exclude appears at most once.
 #
@@ -39,6 +40,8 @@ exclude meta-bridge
 stagger 3-10
 bus valis
 # A map line names the fleet's map file when it has one.
+# The fleet's leader turns recall on for its sessions by uncommenting the line below.
+# recall on
 
 Whistler
 cl-kademlia

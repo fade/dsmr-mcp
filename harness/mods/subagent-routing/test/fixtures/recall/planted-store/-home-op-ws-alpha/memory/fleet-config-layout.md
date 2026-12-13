@@ -1,0 +1,5 @@
+---
+name: fleet-config-layout
+description: fleet-config holds one file per fleet, naming the leader, its members and the bus they share; the bus broker reads fleet-config once at start and again only on a reload request, never on a timer. Members absent from the file are not removed from the bus: they stay enrolled and parked, so a later launch brings them back without a new enrolment. The file is the record of who belongs; the bus roster is only who is connected now. Editing the file by hand is allowed, but run the checker afterwards, because a member listed twice makes the launcher start two sessions for one repository and both of them then answer every message. A fleet with no file falls back to the leader alone, which is safe but quiet: nothing is launched and nothing reports that members are missing. Comments in the file start with a hash and run to the end of the line, and blank lines are ignored, so the layout can be grouped by host without changing what it means.
+---
+Layout of the per-fleet file.

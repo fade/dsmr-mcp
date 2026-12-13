@@ -1,5 +1,5 @@
 #+TITLE: subagent-routing
-#+SUBTITLE: A Claude Code mod that sets a subagent's agent type, model, and effort by role
+#+SUBTITLE: A Claude Code mod that sets a subagent's agent type, model, and effort by role, and recalls the decisions on record for its work
 
 =subagent-routing= sets the agent type and model of GSD executor and
 specialist subagents, according to the role the work needs, and writes one log
@@ -8,7 +8,12 @@ without patches to gsd-core's workflows: shell work goes to =shell-developer=,
 Lisp work goes to the project's own executor, and each specialist runs on the
 model its agent definition names.
 The mod also sets the effort of one agent type, =gsd-plan-checker=, on the
-Agent call that spawns it (see Effort).
+Agent call that spawns it (see Effort). In a session that opts in, it appends
+to a subagent's brief the design decisions on record for the area the brief
+names, and gives a GSD executor or planner the work-product standards its own
+definition lacks (see Recall). In the same session, it holds a dispatch to
+another session, showing the records on its target, before the dispatch goes
+out (see Identification hold).
 
 In a project whose GSD configuration sets =planning.agents.specialized= to true,
 the mod refuses a =gsd-executor= spawn it cannot place. I made it refuse there
@@ -144,6 +149,173 @@ cannot move a call to the background while a mod's hook matches it, so a
 running =gsd-plan-checker= call cannot be sent to the background. Every other
 Agent call can.
 
+* Recall
+
+Recall is off unless =DSMR_RECALL= is =1= in the session's environment. The
+mod never sets it: whatever starts the session does, so each fleet opts in on
+its own. With it on, a spawn the mod passes on as one of these agent types
+gets a recall block appended to its brief: =lisp-developer=,
+=shell-developer=, =gsd-executor=, =gsd-planner=, =gsd-phase-researcher=,
+=gsd-debugger=, =gsd-code-fixer=, =gsd-verifier=, =gsd-plan-checker=, and
+=general-purpose=. The type is the one the spawn runs as, after the routing
+rules. Recall runs after the routing decision, on the brief as requested,
+so it cannot change where a spawn goes.
+
+The block names the repository and lists at most three entries, memory pages
+first: up to two pages and one record heading, with either kind filling the
+places the other leaves empty. A page shows its name, its status, its
+description, and its path. A heading shows its text and =path:line=. The
+block never holds a page's body, and it says that the code and git outrank a
+page. It holds at most 2,000 bytes: descriptions are cut to fit, a path never
+is. An entry whose path ends in =-PLAN.md=, in that case, is left out, and
+that name, in that case, loses its =.md= wherever it appears in a name,
+description, or heading, so the block cannot change how a later spawn is
+routed. A page named in another case, such as =reopens-the-plan.md=, is kept
+whole, because the router reads only =-PLAN.md= as a plan.
+
+#+begin_example
+<recall repository="/home/op/ws/alpha">
+Design decisions on record for the area this task touches, from that repository's memory
+and records. Open one only when it bears on your task; the code and git win over a page.
+- posting-order [active]: Postings apply in ledger order ... (/home/op/.claude/projects/-home-op-ws-alpha/memory/posting-order.md)
+- Ledger (/home/op/ws/alpha/docs/ARCHITECTURE.org:12)
+</recall>
+#+end_example
+
+The locus is where the brief points:
+
+- the repository :: the repository of the first absolute path in the brief
+  that lies in one, skipping paths under the Claude Code config directory and
+  =~/.cache=, and giving up after eight paths that lie in none; else the
+  repository of the spawn's working directory; else that of the session root. A linked worktree maps to its main repository, so a
+  worktree reads the same memory as its checkout.
+- the terms :: at most four, in this order: the comma-separated items of the
+  brief's first =Locus:= line, then the base names of the source files it
+  names, then the last part of each Lisp system or package designator such as
+  =alpha/src/ledger=. Stopwords, the repository's own name, terms under three
+  characters, and paths in a planning directory are dropped.
+
+A brief that wants a particular area recalled can say so on a =Locus:= line.
+
+Recall searches two sources. The first is the repository's memory store,
+through dsmr-mcp's =memory-search=: one search per term, retired pages
+hidden, five pages each. A page scores the sum over the terms of one over its
+rank, so a page more terms found ranks higher. Recall keeps only pages whose
+result names the repository's own store. The second is the headings of the
+repository's records that name a term as a whole word, in whichever of these
+exist: =docs/ARCHITECTURE.org=, =docs/architecture.org=, =ARCHITECTURE.org=,
+=ARCHITECTURE.md=, and =docs/CONSTELLATION.org=, and in the planning directory,
+=ARCHITECTURE.md=, =DECISIONS.md=, and any =*decision-record*.md= file.
+
+Recall needs a dsmr-mcp whose =memory-search= returns structured results,
+which arrived with its =store= argument. Against an older server, recall logs
+=error= and appends nothing, and the identification hold never holds a
+dispatch. Deploy the server before the mod.
+
+Recall has 4,000 ms. A search that fails, hangs, or cannot reach dsmr-mcp
+leaves the brief without a recall block, and a spawn the mod refuses does no recall work.
+The searches run one after another, and once the 4,000 ms have passed recall
+sends no further search, so a slow server is left with at most the one
+already sent.
+Recall never blocks a spawn and never changes its type or model.
+
+GSD rewrites its own agent definitions on every update, so a standards
+section added there would not last. Behind the same gate, a =gsd-executor= or
+=gsd-planner= spawn whose definition lacks a =## Work-product standards=
+section gets that section, read from =<config>/agents/lisp-developer.md=, after
+any recall block. The definition read is the one Claude Code resolves, as for
+Effort. A definition that already carries the section gets no copy. The copy
+is a local read outside the recall budget, so a failed or slow search does
+not lose it. The mod reads agent definitions and never writes one.
+
+Every spawn line records what recall did in its =recall= field (see The spawn
+log). Its =outcome= is one of these:
+
+| Outcome          | Meaning                                                      |
+|------------------+--------------------------------------------------------------|
+| =injected=       | a block was appended                                         |
+| =no-locus=       | the brief names no term, so nothing was searched             |
+| =no-hits=        | the search and the records found nothing to append           |
+| =error=          | the search failed, or the mod failed before recall finished  |
+| =timeout=        | recall ran past its budget                                   |
+| =off=            | =DSMR_RECALL= is not =1= in the session                      |
+| =skipped-type=   | the spawn runs as an agent type recall does not serve        |
+| =not-a-subagent= | a fork, resume, workflow agent, or teammate                  |
+| =not-run=        | the mod refused the spawn, so no agent starts                |
+
+Only =injected= appends a recall block. Its =standards= is one of =injected=,
+=present= (the definition carries the section), =absent= (the
+=lisp-developer= definition has none to copy), =not-applicable= (another
+agent type, or no agent starts), =off=, or =error=.
+
+To see what a brief would get, run =/subagent-routing recall <file>= with the
+absolute path of a text file that holds the brief. It prints the outcome, the
+repository, the store, the terms, and the time taken, then the block. It
+runs against the session root whether or not =DSMR_RECALL= is set, changes no
+spawn, and writes a =recall-command= line carrying the file to the log, which
+the spawn counts leave out.
+
+* Identification hold
+
+Behind the same gate, the mod holds a dispatch so that the records on
+its target are in view before it goes out. A coordinating session that has
+forgotten the settled architecture of a system can send a fleet after the
+wrong target with full confidence, and it does not know to look. The check
+is a hook, not a step the session has to remember.
+
+A dispatch is a =bus-publish= from the main loop that names one recipient
+(=to= is set) and whose message has a line whose first text is =Locus:=,
+indented or not, with text after it. On the first
+publish of a dispatch, the mod runs recall on the message, as for a brief, in
+the repository of the session root unless the message names an absolute path
+in another. When recall finds records, the publish is refused, and the refusal
+reads =Held once for an identification check=, names the terms and the
+repository, and carries the recall block. Publish it again within 15
+minutes to the same recipient on the same bus with the same =Locus:= line,
+unchanged or revised in light of the records, and it goes out. After 15
+minutes the dispatch is checked anew, and so is a third copy after the
+release, which clears the hold. Change the recipient, the bus, or the
+=Locus:= line, and it is a new dispatch.
+
+One hold covers every spelling of the recipient (a bare name,
+=NAME@NAMESPACE=, or =NAMESPACE/NAME=) and of the session's own bus (left out
+or named). The =Locus:= line is compared item by item, ignoring case, spacing,
+and quoting.
+
+These go out on the first publish, unsearched:
+
+- a broadcast, which names no recipient;
+- an acknowledgement, a status line, or a reply, which carries no =Locus:= line;
+- a publish from a subagent;
+- any publish in a session where =DSMR_RECALL= is not =1=.
+
+A dispatch also goes out on the first publish when its locus has no terms or
+no hits, or when recall fails or runs past its 4,000 ms. The hold never
+refuses a message because of its own failure.
+
+The test for a dispatch can be wrong in two ways:
+
+- a dispatch sent without its =Locus:= line goes out unchecked. This is the
+  costly error. The leader skill makes the line part of every dispatch, and the
+  log records such a publish as =not-dispatch= with its recipient, so the
+  directed publishes that were not checked can be counted;
+- a routine message that happens to carry a =Locus:= line is held once and
+  goes out on the re-publish. This is the cheap error.
+
+Each gated publish writes one line to the session's log, with =ts=,
+=session=, =toolUseId=, =event= (=hold=), =outcome=, =to= (empty for a
+broadcast), =repository=, =terms=, =pages=, =records=, =ms=, and =version=.
+The line never carries the message. Its =outcome= is one of these:
+
+| Outcome        | Meaning                                                     |
+|----------------+-------------------------------------------------------------|
+| =held=         | refused once, with the records on its locus                 |
+| =released=     | the re-publish of a held dispatch; it went out              |
+| =passed=       | a dispatch whose locus has no terms or no hits; it went out |
+| =not-dispatch= | no recipient, or no =Locus:= line; it went out unsearched   |
+| =error=        | recall or the hook failed; it went out                      |
+| =timeout=      | recall ran past its budget; it went out                     |
+
 * The spawn log
 
 The mod writes each session's log to
@@ -172,6 +344,9 @@ fields:
   set none. When it set one, =reason= ends with =the Agent call was set to
   effort <level>=, and =action= can still read =unchanged=, since the type and
   model pass on as requested
+- =recall= :: what recall did: its =outcome=, the =repository= and memory
+  =store= searched or null, the =terms=, the =pages= and =records= appended,
+  =ms= taken, and what the =standards= copy did (see Recall)
 - =version= :: the mod's version
 - =error= :: the error's =name= and =message=, on an =error= line, or on a
   =refused= line when the mod failed after refusing
@@ -186,6 +361,8 @@ fields:
 | =refused=       | no agent started: the mod refused a =gsd-executor= spawn it could not place in a specialized project, or the changed spawn and the spawn as requested were both refused |
 | =error=         | the mod failed, and the spawn proceeded                                                                                                                                 |
 
+A gated =bus-publish= writes a =hold= line instead (see Identification hold).
+
 A log about to pass 1,048,576 characters is moved aside to the first free name
 from =<session>.jsonl.1= to =<session>.jsonl.99=, and the new line starts a
 fresh log.
@@ -194,10 +371,10 @@ fresh log.
 
 Run =/subagent-routing= in a session to get one line: the mod's version, when it
 loaded, the path of the session's log, and this session's spawns counted by
-action.
+action. Hold lines are not counted as spawns.
 
 #+begin_example
-subagent-routing 0.6.0 loaded <time>; log <path>; this session: <n> spawns, <n> rewrote, <n> cleared-model, <n> unchanged, <n> cannot-decide, <n> fallback, <n> refused, <n> error
+subagent-routing 0.7.0 loaded <time>; log <path>; this session: <n> spawns, <n> rewrote, <n> cleared-model, <n> unchanged, <n> cannot-decide, <n> fallback, <n> refused, <n> error
 #+end_example
 
 A reply of =Unknown command: /subagent-routing= means the mod is not loaded in

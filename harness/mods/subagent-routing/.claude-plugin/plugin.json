@@ -1,5 +1,5 @@
 {
   "name": "subagent-routing",
-  "version": "0.6.0",
-  "description": "Sets a subagent's agent type, model, and effort by role when it spawns, and logs each decision."
+  "version": "0.7.0",
+  "description": "Sets a subagent's agent type, model, and effort by role when it spawns and logs each decision. In a session that opts in, it appends the decisions on record for a brief's area, gives a GSD executor or planner the standards it lacks, and holds a dispatch to show its target's records."
 }

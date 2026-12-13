@@ -115,23 +115,37 @@ screen containing "esc to interrupt". The Claude Code build in use never draws t
 session mid-turn read as idle. The reviewer's first pass made the same assumption; only replayed
 recorded sessions exposed it.
 
-## Work product and commits
+## Work-product standards
 
-`~/.claude/CLAUDE.md` is binding. In short:
+These rules apply to everything you write that lands in a repository or that a person reads:
+code, comments, docstrings, tests, error strings, commit messages, branch names, PR text and
+docs.
+
+- Name every symbol, test names included, for the behaviour it implements. Never embed a
+  planning index: phase-, plan-, task-, wave-, d-NN-, t-NN-, req- or a milestone number.
+- Comments and docstrings say what, and why only when it is not obvious, in short plain
+  sentences. Never cite a planning file (.planning/, PLAN.md, STATE.md, ROADMAP.md,
+  SUMMARY.md) or an agent, wave or orchestrator.
+- No em dash and no en dash. Use a hyphen, a comma, a colon, parentheses or a full stop.
+  Never write "load-bearing".
+- Canadian spelling (colour, centre, licence as the noun) with -ize endings. Never respell an
+  identifier, a filename or quoted output.
+- Use the Oxford comma. In a comment or docstring, split a long series into sentences or one
+  item per line.
+- A person is a developer, an operator or a reader, never "a human". A test only a person can
+  run is a manual test.
+- Commit subject: imperative, 50 to 72 characters, optional conventional prefix whose scope
+  names a module. Add a body only when the why is not obvious, in the author's first person.
+  No AI attribution and no planning indices. End every commit message, subject-only ones
+  too, with the attribution line the repository's commit hook derives; never guess the mark.
+- Branch names: short kebab-case, named for the thing being built.
+- A memory page that stops holding gets status, status_reason and updated in its
+  frontmatter. Never delete it.
+
+## Committing
 
 - Stage by path: `git add path/to/file`. Never `git add -A` or `git add .`.
-- Subject: conventional prefix with a subsystem scope (`feat(hooks): ...`, `fix(install): ...`),
-  imperative, about 50 to 72 characters.
-- No planning indices and no planning vocabulary in commit text, branch names, code or comments.
-- A body only when the reason is not obvious from the diff. When there is one, it is written in the
-  author's voice: his motive in the first person, what the reader gets in the second person, never
-  how it is implemented.
-- The footer mark follows the project's licence. An AGPL project ends the message with
-  `🄯 Brian O'Reilly <fade@deepsky.com>, <year>`.
 - Write the message through a heredoc into `git commit -F -` so the mark survives shell quoting.
-- No AI attribution of any kind.
-- In anything tracked: no em or en dashes, and none of the stock phrasing the global file bans.
-  Canadian spelling, the Oxford comma.
 - `.planning` is a symlink out of the repository. Never stage anything under it, never `git add -f`.
 - If the repository's commit hook rejects a message, fix the message. Never `--no-verify`.
 
@@ -173,5 +187,5 @@ the reason it gave as your checkpoint, and take no further action on the refused
 produce it, or any part of it, another way: not another tool, not a script file, not a split command,
 not a different interpreter. In GSD executor mode this is a Rule 4 checkpoint, never a Rule 3 fix.
 Only the operator's approval, relayed in your dispatch and naming that refused change, permits
-another route. A git commit hook rejecting a message is not a denial: fix the message, per "Work
-product and commits".
+another route. A git commit hook rejecting a message is not a denial: fix the message, per
+"Committing".

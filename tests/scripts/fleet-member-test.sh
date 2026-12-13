@@ -276,6 +276,24 @@ try "the report names the map step" "$OUT" has "map kappa added to $MAP"
 try "the report names the bus step" "$OUT" has "bus kappa "
 try "the report names the host check" "$OUT" has "hostcheck kappa ok"
 try "the report names the launch" "$OUT" has "launch kappa ok"
+try "a fleet without a recall line starts her without --recall" "$(cat "$FMT_LOGS/launcher.argv" 2>/dev/null)" \
+    file_lacks "$FMT_LOGS/launcher.argv" "--recall"
+
+note "add: a fleet with recall on starts her with --recall"
+fixture add-recall
+printf 'recall on\n' >>"$CFG/alpha.conf"
+fm add alpha kappa
+try "add exits 0" "rc=$RC out=$OUT" rc_is 0
+try "the launcher still got her session log" "$(cat "$FMT_LOGS/launcher.argv" 2>/dev/null)" \
+    file_has "$FMT_LOGS/launcher.argv" "--session-log $G/bringup/kappa-"
+try "the launcher got --recall" "$(cat "$FMT_LOGS/launcher.argv" 2>/dev/null)" \
+    file_has "$FMT_LOGS/launcher.argv" " --recall"
+fixture add-recall-off
+printf 'recall off\n' >>"$CFG/alpha.conf"
+fm add alpha kappa
+try "with recall off, add exits 0" "rc=$RC out=$OUT" rc_is 0
+try "with recall off, the launcher got no --recall" "$(cat "$FMT_LOGS/launcher.argv" 2>/dev/null)" \
+    file_lacks "$FMT_LOGS/launcher.argv" "--recall"
 
 note "add: a disabled member is uncommented in place"
 fixture add-uncomment
