@@ -20,6 +20,8 @@
   (:import-from #:dsmr-mcp/src/tools/memory-search
                 #:memory-search-tool)
   (:import-from #:dsmr-mcp/src/tools/base
+                #:mcp-tool
+                #:mcp-tool-class
                 #:tool-handle
                 #:*tool-classes*)
   (:import-from #:dsmr-mcp/src/tools/helpers
@@ -36,7 +38,10 @@
                 #:*search-time-limit*
                 #:store-name-for)
   (:import-from #:dsmr-mcp/tests/support/fs-fixture
-                #:write-fixture-file))
+                #:write-fixture-file)
+  (:import-from #:dsmr-mcp/tests/support/scoped-tools
+                #:unregister-tool
+                #:with-scoped-tools))
 
 (in-package #:dsmr-mcp/tests/memory/memory-search-tool-test)
 
@@ -356,42 +361,99 @@ summary line."
       (is string= "2 of 2 matching pages for \"planted\" (scope project, 1 store searched, 2 pages scanned, 0 skipped)."
           (%line-containing (%content-text payload) "matching pages")))))
 
-(define-test tools-list-declares-output-schema
-  "The whole tools/list response parses, memory-search's descriptor carries an
-object outputSchema naming the structured keys, and no other descriptor
-carries one."
-  (let* ((session (make-session :id "memory-search-tools-list"))
-         (*current-session-id* "memory-search-tools-list"))
+(defclass output-schema-stub-tool (mcp-tool)
+  ((dsmr-mcp/src/tools/base::name
+    :allocation :class
+    :initform "output-schema-stub")
+   (dsmr-mcp/src/tools/base::description
+    :allocation :class
+    :initform "Stub that declares an output schema, for the tools/list control.")
+   (dsmr-mcp/src/tools/base::input-schema
+    :allocation :class
+    :initform '(:object :properties ((msg :type :string :description "message"))))
+   (dsmr-mcp/src/tools/base::output-schema
+    :allocation :class
+    :initform '(:object :properties ((echoed :type :string :description "echo")))))
+  (:metaclass mcp-tool-class)
+  (:documentation "A tool other than memory-search that declares an output schema.
+Kept out of the global registry; the control test lists it through a scoped
+registry copy."))
+
+(c2mop:ensure-finalized (find-class 'output-schema-stub-tool))
+
+;; The metaclass registered the stub globally at finalization; remove it so
+;; tools/list and the reference renderer never see it.
+(unregister-tool "output-schema-stub")
+
+(defun %list-tools (session-id)
+  "The tools array of a tools/list reply to a fresh initialized session named
+SESSION-ID, from the registry bound now."
+  (let ((session (make-session :id session-id))
+        (*current-session-id* session-id))
     ;; Marked initialized directly: the initialize reply names the server
-    ;; version, which needs the whole server loaded, and this leaf loads only
-    ;; the protocol layer and the tools it imports.
+    ;; version, which this leaf does not otherwise need.
     (setf (initialized-p session) t)
-    (let* ((response (jzon:parse
-                      (process-json-line
-                       "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}"
-                       session)))
-           (tools (gethash "tools" (gethash "result" response)))
-           (search-tool (and (vectorp tools)
-                             (find "memory-search" tools
-                                   :key (lambda (d) (gethash "name" d))
-                                   :test #'equal))))
+    (gethash "tools"
+             (gethash "result"
+                      (jzon:parse
+                       (process-json-line
+                        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}"
+                        session))))))
+
+(defun %other-output-schemas (tools)
+  "Names of the descriptors in TOOLS, other than memory-search, that carry an
+outputSchema."
+  (loop for d across tools
+        when (and (nth-value 1 (gethash "outputSchema" d))
+                  (not (equal "memory-search" (gethash "name" d))))
+          collect (gethash "name" d)))
+
+(define-test tools-list-declares-output-schema
+  "With every tool the server registers loaded, the whole tools/list response
+parses, memory-search's descriptor carries an object outputSchema naming the
+structured keys, and no other descriptor carries one."
+  ;; The leaf imports only memory-search; load the server's whole registry so
+  ;; the check covers every tool it lists.
+  (let ((*standard-output* (make-broadcast-stream))
+        (*error-output* (make-broadcast-stream)))
+    (asdf:load-system "dsmr-mcp"))
+  (let* ((tools (%list-tools "memory-search-tools-list"))
+         (names (and (vectorp tools)
+                     (map 'list (lambda (d) (gethash "name" d)) tools)))
+         (search-tool (and (vectorp tools)
+                           (find "memory-search" tools
+                                 :key (lambda (d) (gethash "name" d))
+                                 :test #'equal))))
+    (true (vectorp tools))
+    ;; Tools from separate parts of the server, so the check cannot pass on a
+    ;; registry holding only what this leaf imports.
+    (is equal '()
+        (remove-if (lambda (n) (member n names :test #'equal))
+                   '("bus-publish" "lisp-edit-form" "lsp-hover" "repl-eval"
+                     "memory-search")))
+    (true search-tool)
+    (when search-tool
+      (let ((schema (gethash "outputSchema" search-tool)))
+        (true (hash-table-p schema))
+        (when (hash-table-p schema)
+          (is string= "object" (gethash "type" schema))
+          (is equal '("count" "coverage" "limited" "results" "total_matches")
+              (sort (loop for k being the hash-keys of (gethash "properties" schema)
+                          collect k)
+                    #'string<)))))
+    (when (vectorp tools)
+      (is equal '() (%other-output-schemas tools)))))
+
+(define-test other-output-schema-is-caught
+  "Control for tools-list-declares-output-schema: a listed tool other than
+memory-search that declares an output schema is reported by the same check."
+  (with-scoped-tools (("output-schema-stub" output-schema-stub-tool))
+    (let ((tools (%list-tools "memory-search-tools-list-control")))
       (true (vectorp tools))
-      (true search-tool)
-      (when search-tool
-        (let ((schema (gethash "outputSchema" search-tool)))
-          (true (hash-table-p schema))
-          (when (hash-table-p schema)
-            (is string= "object" (gethash "type" schema))
-            (is equal '("count" "coverage" "limited" "results" "total_matches")
-                (sort (loop for k being the hash-keys of (gethash "properties" schema)
-                            collect k)
-                      #'string<)))))
       (when (vectorp tools)
-        (is equal '()
-            (loop for d across tools
-                  when (and (nth-value 1 (gethash "outputSchema" d))
-                            (not (equal "memory-search" (gethash "name" d))))
-                    collect (gethash "name" d)))))))
+        (is equal '("output-schema-stub") (%other-output-schemas tools)))))
+  ;; The stub never reaches the global registry.
+  (false (gethash "output-schema-stub" *tool-classes*)))
 
 (define-test missing-store-text-says-nothing-searched
   "An absent project store is not an error, and both the coverage and the
