@@ -4,8 +4,8 @@
 //
 // Sources of the fixtures (test/fixtures/recall/SOURCE says how each was made):
 // - briefs.ts and records.ts were written for these tests;
-// - search-*.ts are memory-search replies captured from the real verb over the
-//   planted store under planted-store/.
+// - engine-replies.ts holds memory-search replies recorded through Claude
+//   Code's $.mcp.call over the planted store under planted-store/.
 
 import { expect, test } from 'claude-code/testing'
 import { absolutePlanPaths, planPaths } from '../hooks/route'
@@ -30,27 +30,47 @@ import {
 } from '../hooks/recall'
 import * as briefs from './fixtures/recall/briefs'
 import { ARCHITECTURE, DEFINITION, DEFINITION_WITHOUT, STANDARDS } from './fixtures/recall/records'
-import busBroker from './fixtures/recall/search-bus-broker'
-import fleetConfig from './fixtures/recall/search-fleet-config'
-import ledger from './fixtures/recall/search-ledger'
-import settlement from './fixtures/recall/search-settlement'
+import recorded from './fixtures/recall/engine-replies'
 
 const ALPHA = '/home/op/ws/alpha'
 const CONFIG = '/home/op/.claude'
 
-type Capture = { query: string; response: { result: { content: unknown; structuredContent?: unknown } } }
+/** One recorded memory-search call: its arguments and what $.mcp.call resolved to or rejected with. */
+type Recorded = { args: Record<string, unknown>; outcome: string; reply?: unknown; error?: string }
+const REPLIES: Record<string, Recorded> = recorded.replies
 
-/** A capture's reply as $.mcp.call answers it. */
-function reply(capture: Capture): SearchReply {
-  return { content: capture.response.result.content, isError: false, structuredContent: capture.response.result.structuredContent }
+/** A copy of the reply recorded under `name`, exactly as $.mcp.call resolved it. */
+function replyOf(name: string): SearchReply {
+  const entry = REPLIES[name]
+  if (entry?.outcome !== 'resolved') throw new Error(`no resolved reply recorded as ${name}`)
+  return structuredClone(entry.reply) as SearchReply
 }
 
-const CAPTURES: Capture[] = [ledger, settlement, busBroker, fleetConfig]
+/** A recorded entry as the engine answers it: a copy of the reply, or a throw of the recorded message. */
+async function answerOf(entry: Recorded): Promise<SearchReply> {
+  if (entry.outcome === 'rejected') throw new Error(entry.error)
+  return structuredClone(entry.reply) as SearchReply
+}
+
+/**
+ * A copy of the reply recorded under `name` whose results list `edit`
+ * rewrites, at the place the recorded reply carries it: the JSON in its first
+ * text block. The rest of the reply stays as recorded.
+ */
+function withResults(name: string, edit: (results: Record<string, unknown>[]) => Record<string, unknown>[]): SearchReply {
+  const copy = replyOf(name)
+  const block = (copy.content as { type: string; text: string }[])[0] as { type: string; text: string }
+  const parsed = JSON.parse(block.text) as { results: Record<string, unknown>[] }
+  parsed.results = edit(parsed.results)
+  block.text = JSON.stringify(parsed)
+  return copy
+}
 
 /**
  * Recall io over a planted file tree. `dirs` are directories (a `.git` among
  * them is a repository); `files` maps a path to its text. memory-search
- * answers from the captures by query, and every call is kept in `calls`.
+ * answers with the recorded reply for the query (the no-match reply for a
+ * query nothing was recorded for), and every call is kept in `calls`.
  */
 function plantedIo(files: Record<string, string> = {}, dirs: string[] = [`${ALPHA}/.git`]): RecallIo & {
   calls: Record<string, unknown>[]
@@ -70,9 +90,8 @@ function plantedIo(files: Record<string, string> = {}, dirs: string[] = [`${ALPH
     },
     mcpCall: async args => {
       calls.push(args)
-      const capture = CAPTURES.find(c => c.query === args.query)
-      if (capture === undefined) return { content: [], isError: false, structuredContent: { results: [] } }
-      return reply(capture)
+      const entry = Object.values(REPLIES).find(r => r.args.query === args.query) ?? (REPLIES['no-match'] as Recorded)
+      return answerOf(entry)
     },
     now: async () => 0,
   }
@@ -134,9 +153,9 @@ test('stopwords-and-repo-name-dropped: stopwords and the repository name yield n
 })
 
 test('ranking-sums-reciprocal-ranks: a page ranked 2nd for both terms outranks one ranked 1st for one', () => {
-  const ledgerHits = parseSearch(reply(ledger))
-  const settlementHits = parseSearch(reply(settlement))
-  // The captures hold the shape the test depends on.
+  const ledgerHits = parseSearch(replyOf('ledger'))
+  const settlementHits = parseSearch(replyOf('settlement'))
+  // The recorded replies hold the shape the test depends on.
   expect(ledgerHits.map(h => h.name)).toEqual(['ledger-rounding', 'posting-order'])
   expect(settlementHits.map(h => h.name)).toEqual(['settlement-batches', 'posting-order'])
   const ranked = rankHits([
@@ -152,11 +171,11 @@ test('ranking-sums-reciprocal-ranks: a page ranked 2nd for both terms outranks o
 
 test('block-under-budget-and-plan-free: three entries at most, 2,000 bytes at most, whole paths, no plan', async () => {
   const pages = rankHits([
-    { term: 'bus broker', hits: parseSearch(reply(busBroker)) },
-    { term: 'fleet-config', hits: parseSearch(reply(fleetConfig)) },
+    { term: 'bus broker', hits: parseSearch(replyOf('bus-broker')) },
+    { term: 'fleet-config', hits: parseSearch(replyOf('fleet-config')) },
   ])
-  // The planted plan page is among the captured hits and never ranked.
-  expect(parseSearch(reply(busBroker)).some(h => h.file.endsWith('-PLAN.md'))).toBe(true)
+  // The planted plan page is among the recorded hits and never ranked.
+  expect(parseSearch(replyOf('bus-broker')).some(h => h.file.endsWith('-PLAN.md'))).toBe(true)
   expect(pages.some(p => p.file.endsWith('-PLAN.md'))).toBe(false)
   const io = plantedIo({ [`${ALPHA}/docs/ARCHITECTURE.org`]: ARCHITECTURE })
   const headings = await recordHeadings(ALPHA, ['bus broker', 'fleet-config'], io)
@@ -254,20 +273,22 @@ test('standards-section-extraction: the section runs from its heading to before 
 
 test('other-stores-dropped: a page from another repository\'s store never reaches the block', async () => {
   // The client checks each result's store itself rather than trusting the server to confine the search.
-  const own = reply(ledger)
-  const results = (own.structuredContent as { results: Record<string, unknown>[] }).results
-  const foreign = { ...results[0], store: '-home-op-ws-beta', file: '/home/op/.claude/projects/-home-op-ws-beta/memory/ledger-close.md', name: 'ledger-close' }
-  const io = { mcpCall: async () => ({ ...own, structuredContent: { results: [foreign, ...results] } }) }
+  const spliced = withResults('ledger', results => [
+    { ...results[0], store: '-home-op-ws-beta', file: '/home/op/.claude/projects/-home-op-ws-beta/memory/ledger-close.md', name: 'ledger-close' },
+    ...results,
+  ])
+  const io = { mcpCall: async () => spliced }
   const [hits] = await recallQueries('-home-op-ws-alpha', ['ledger'], io)
   expect(hits?.hits.map(h => h.name)).toEqual(['ledger-rounding', 'posting-order'])
 })
 
 test('storeless-results-dropped: a result that names no store never reaches the block when recall asked for one', async () => {
-  const own = reply(ledger)
-  const results = (own.structuredContent as { results: Record<string, unknown>[] }).results
-  const unnamed: Record<string, unknown> = { ...results[0], file: '/home/op/.claude/projects/-home-op-ws-beta/memory/ledger-close.md', name: 'ledger-close' }
-  delete unnamed.store
-  const io = { mcpCall: async () => ({ ...own, structuredContent: { results: [unnamed, ...results] } }) }
+  const spliced = withResults('ledger', results => {
+    const unnamed: Record<string, unknown> = { ...results[0], file: '/home/op/.claude/projects/-home-op-ws-beta/memory/ledger-close.md', name: 'ledger-close' }
+    delete unnamed.store
+    return [unnamed, ...results]
+  })
+  const io = { mcpCall: async () => spliced }
   const [hits] = await recallQueries('-home-op-ws-alpha', ['ledger'], io)
   expect(hits?.hits.map(h => h.name)).toEqual(['ledger-rounding', 'posting-order'])
 })

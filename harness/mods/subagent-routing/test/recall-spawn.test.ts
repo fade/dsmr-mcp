@@ -4,8 +4,9 @@
 // how a spawn is routed.
 //
 // Sources of the fixtures: the brief is test/fixtures/recall/briefs.ts,
-// written for the tests; the memory-search replies are the captures in
-// test/fixtures/recall/search-*.ts (see that folder's SOURCE). The project
+// written for the tests; the memory-search replies are the ones recorded
+// through Claude Code in test/fixtures/recall/engine-replies.ts (see that
+// folder's SOURCE), answered verbatim. The project
 // config, plan and agent definitions are planted.
 
 import { expect, mock, test, type Engine, type MockClock } from 'claude-code/testing'
@@ -13,8 +14,7 @@ import type { AgentSpawnInput, McpToolResult, On } from 'claude-code'
 import { statusText } from '../hooks/register'
 import { ABSOLUTE } from './fixtures/recall/briefs'
 import { DEFINITION, DEFINITION_WITHOUT, STANDARDS } from './fixtures/recall/records'
-import ledger from './fixtures/recall/search-ledger'
-import settlement from './fixtures/recall/search-settlement'
+import recorded from './fixtures/recall/engine-replies'
 
 const SID = '11111111-2222-3333-4444-555555555555'
 const CONFIG = '/home/op/.claude'
@@ -31,11 +31,23 @@ const BUDGET_MS = 4000
 /** The heading line of the standards section. */
 const STANDARDS_LINE = '## Work-product standards'
 
-type Capture = { query: string; response: { result: { content: unknown; structuredContent?: unknown } } }
-const CAPTURES: Capture[] = [ledger, settlement]
+/** One recorded memory-search call: its arguments and what $.mcp.call resolved to or rejected with. */
+type Recorded = { args: Record<string, unknown>; outcome: string; reply?: unknown; error?: string }
+const REPLIES: Record<string, Recorded> = recorded.replies
+
+/** The recorded entry for a query; the no-match entry when none was recorded for it. */
+function recordedFor(query: unknown): Recorded {
+  return Object.values(REPLIES).find(r => r.args.query === query) ?? (REPLIES['no-match'] as Recorded)
+}
+
+/** A recorded entry as the engine answers it: the reply verbatim, or a throw of the recorded message. */
+function answerOf(r: Recorded): { value: McpToolResult } {
+  if (r.outcome === 'rejected') throw new Error(r.error)
+  return { value: r.reply as McpToolResult }
+}
 
 /** How the stand-in dsmr-mcp answers memory-search. */
-type Mcp = 'captures' | 'never' | 'reject' | 'isError'
+type Mcp = 'recorded' | 'never' | 'reject' | 'isError'
 
 type Eng = {
   beneath: AgentSpawnInput[]
@@ -60,7 +72,7 @@ function engine(
     files?: Record<string, string>
     dirs?: string[]
     deny?: (e: AgentSpawnInput, n: number) => string | undefined
-    /** Awaited before each captured search answers. */
+    /** Awaited before each recorded search answers. */
     answerAfter?: () => Promise<void>
     /** The clock that answers $.clock; a fresh mock clock, never advanced, when not given. */
     clock?: MockClock
@@ -72,7 +84,7 @@ function engine(
   if (opts.refuseSleep === true) on('clock.sleep', () => ({ deny: 'no timers in this session' }) as never)
   else if (opts.clock === undefined) mock.clock(on)
   let recallOn = opts.recall === true
-  let mcpMode: Mcp = opts.mcp ?? 'captures'
+  let mcpMode: Mcp = opts.mcp ?? 'recorded'
   const files: Record<string, string> = { [LISP_DEFINITION]: '---\nname: lisp-developer\n---\n# Lisp\n', ...opts.files }
   const dirs = [`${ALPHA}/.git`, ...(opts.dirs ?? [])]
   const eng: Eng = {
@@ -131,16 +143,8 @@ function engine(
     const mode = mcpMode
     if (mode === 'never') return new Promise(() => undefined)
     if (mode === 'reject') throw new Error('dsmr-mcp is not connected')
-    if (mode === 'isError') return { value: { content: [{ type: 'text', text: 'search-error' }], isError: true } }
-    const capture = CAPTURES.find(c => c.query === e.args.query)
-    const result = capture?.response.result
-    const answer = {
-      value: {
-        content: (result?.content ?? []) as McpToolResult['content'],
-        isError: false,
-        structuredContent: result?.structuredContent ?? { results: [] },
-      },
-    }
+    if (mode === 'isError') return answerOf(REPLIES.error as Recorded)
+    const answer = answerOf(recordedFor(e.args.query))
     return opts.answerAfter === undefined ? answer : opts.answerAfter().then(() => answer)
   })
   on('agent.offer', () => ({ isOffered: true }))
@@ -201,6 +205,19 @@ test('gate-on-injects: with DSMR_RECALL=1 the prompt carries the block and the l
   expect(r.pages).toEqual([`${PAGES}/posting-order.md`, `${PAGES}/ledger-rounding.md`, `${PAGES}/settlement-batches.md`])
   expect(r.records).toEqual([])
   expect(typeof r.ms).toBe('number')
+})
+
+test('a spawn gets the pages of a memory-search reply recorded through Claude Code', async ($, on) => {
+  const brief = '/home/op/briefs/ledger.txt'
+  const eng = engine(on, { recall: true, files: { [brief]: ABSOLUTE } })
+  // The recall subcommand's first line names the outcome, and the reason when recall failed.
+  const shown = await $.command.run({ command: 'subagent-routing', args: `recall ${brief}` } as CommandArgs)
+  expect(String(shown.text ?? '').split('\n')[0]).toContain(': injected;')
+  await $.agent.spawn(spawn('toolu_recorded', 'lisp-developer'))
+  const r = recallOf(eng, 'toolu_recorded')
+  expect(r.outcome).toBe('injected')
+  expect(r.pages).toContain(`${PAGES}/ledger-rounding.md`)
+  expect(eng.beneath[0]?.prompt ?? '').toContain(`(${PAGES}/ledger-rounding.md)`)
 })
 
 test('gate-off-unchanged: without DSMR_RECALL the prompt is byte-identical and nothing is searched', async ($, on) => {
