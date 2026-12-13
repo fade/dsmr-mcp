@@ -393,11 +393,13 @@ test('engine-reply-retired-dropped: a retired result spliced into a recorded rep
 
 test('engine-reply-error: the recorded error makes the searches reject and recall fail with its text', async () => {
   const entry = REPLIES.error as Recorded
-  const message =
+  const text =
     entry.outcome === 'rejected'
       ? (entry.error ?? '')
       : ((entry.reply as { content: { text: string }[] }).content[0]?.text ?? '')
-  expect(message).not.toBe('')
+  expect(text).not.toBe('')
+  // A rejected call's message stands as it is; an error reply's text is named as a failed search.
+  const message = entry.outcome === 'rejected' ? text : `memory-search failed: ${text}`
   const io = { ...plantedIo(), mcpCall: () => answerOf(entry) }
   let rejected = ''
   await recallQueries('-home-op-ws-alpha', ['ledger'], io).catch((err: Error) => {
@@ -407,4 +409,74 @@ test('engine-reply-error: the recorded error makes the searches reject and recal
   const r = await recall(briefs.ABSOLUTE, undefined, ALPHA, io)
   expect(r.outcome).toBe('error')
   expect(r.reason ?? '').toContain(message)
+})
+
+test('engine-reply-error-guard: an error reply whose text reads as a results list still fails', () => {
+  // A copy of the recorded ledger reply marked as an error: its text parses as a results list.
+  const disguised = replyOf('ledger')
+  disguised.isError = true
+  expect(() => parseSearch(disguised)).toThrow('memory-search failed:')
+})
+
+// Each place recall builds a failure reason clips it to REASON_LIMIT characters.
+
+const REASON_LIMIT = 200
+const PADDING = 'x'.repeat(10_000)
+
+/** The message parseSearch throws for `reply`, or '' when it returns. */
+function thrownBy(reply: SearchReply): string {
+  try {
+    parseSearch(reply)
+    return ''
+  } catch (err) {
+    return (err as Error).message
+  }
+}
+
+/** The first text block of a reply, to edit in place. */
+const textBlock = (reply: SearchReply): { type: string; text: string } =>
+  (reply.content as { type: string; text: string }[])[0] as { type: string; text: string }
+
+test('reason-clipped-error-text: the text of a long error reply is clipped', () => {
+  const reply = replyOf('error')
+  textBlock(reply).text += PADDING
+  const prefix = 'memory-search failed: '
+  const message = thrownBy(reply)
+  expect(message.startsWith(`${prefix}memory-search: query must contain at least one term.`)).toBe(true)
+  expect(message.length).toBeLessThanOrEqual(prefix.length + REASON_LIMIT)
+})
+
+test('reason-clipped-unparseable-text: long text that is not JSON is clipped', () => {
+  const reply = replyOf('ledger')
+  textBlock(reply).text = textBlock(reply).text.slice(1) + PADDING
+  const prefix = 'memory-search reply had no structuredContent results and its text was not JSON: '
+  const message = thrownBy(reply)
+  expect(message.startsWith(prefix)).toBe(true)
+  expect(message.length).toBeLessThanOrEqual(prefix.length + REASON_LIMIT)
+})
+
+test('reason-clipped-json-without-results: long JSON text with no results list is clipped', () => {
+  const reply = replyOf('ledger')
+  const parsed = JSON.parse(textBlock(reply).text) as Record<string, unknown>
+  parsed.hits = parsed.results
+  delete parsed.results
+  parsed.padding = PADDING
+  textBlock(reply).text = JSON.stringify(parsed)
+  const prefix = 'memory-search reply text was JSON with no results list: '
+  const message = thrownBy(reply)
+  expect(message.startsWith(prefix)).toBe(true)
+  expect(message.length).toBeLessThanOrEqual(prefix.length + REASON_LIMIT)
+})
+
+test('reason-clipped-in-recall: a long rejection becomes a reason of at most the limit', async () => {
+  const io = {
+    ...plantedIo(),
+    mcpCall: async (): Promise<SearchReply> => {
+      throw new Error(`dsmr-mcp is not connected: ${PADDING}`)
+    },
+  }
+  const r = await recall(briefs.ABSOLUTE, undefined, ALPHA, io)
+  expect(r.outcome).toBe('error')
+  expect((r.reason ?? '').startsWith('dsmr-mcp is not connected: ')).toBe(true)
+  expect((r.reason ?? '').length).toBeLessThanOrEqual(REASON_LIMIT)
 })
