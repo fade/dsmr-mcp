@@ -89,7 +89,8 @@ function engine(on: On, opts: { recall?: boolean; mcp?: Mcp; selector?: string; 
   })
   on('mcp.call', (_$, e) => {
     eng.mcpCalls.push(e.args)
-    if (mcp === 'reject') throw new Error('dsmr-mcp is not connected')
+    // A { deny } answer is how a call on $ rejects; a hook that throws is skipped instead.
+    if (mcp === 'reject') return { deny: 'dsmr-mcp is not connected' }
     if (mcp === 'never') return new Promise(() => undefined)
     // `empty` answers the recorded reply of a search that matched no page.
     const entry = mcp === 'empty' ? recorded.replies['no-match'] : recorded.replies.ledger
@@ -135,6 +136,8 @@ test('hold-then-release: a dispatch with records is held once, then goes out, th
   expect(held.repository).toBe(ALPHA)
   expect(held.to).toBe('beta')
   expect(held.pages).toEqual([`${PAGES}/ledger-rounding.md`, `${PAGES}/posting-order.md`])
+  // Only a failed recall records a reason.
+  expect('reason' in held).toBe(false)
 })
 
 test('different-recipient-is-new: the same dispatch to another sister is held on its own', async ($, on) => {
@@ -195,6 +198,14 @@ test('recall-failure-passes: a search that fails lets the dispatch out and logs 
   expect((await publish($, { message: DISPATCH, to: 'beta' })).deny).toBe(undefined)
   expect(eng.published.length).toBe(1)
   expect(outcomes(eng)).toEqual(['error'])
+})
+
+test("a failed search's reason reaches the hold line", async ($, on) => {
+  const eng = engine(on, { recall: true, mcp: 'reject' })
+  expect((await publish($, { message: DISPATCH, to: 'beta' })).deny).toBe(undefined)
+  const line = holdLines(eng)[0] ?? {}
+  expect(line.outcome).toBe('error')
+  expect(String(line.reason ?? '')).toContain('dsmr-mcp is not connected')
 })
 
 test('recall-timeout-passes: a search that never answers lets the dispatch out at the budget, and no other search follows', async ($, on) => {

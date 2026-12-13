@@ -304,8 +304,9 @@ The test for a dispatch can be wrong in two ways:
 
 Each gated publish writes one line to the session's log, with =ts=,
 =session=, =toolUseId=, =event= (=hold=), =outcome=, =to= (empty for a
-broadcast), =repository=, =terms=, =pages=, =records=, =ms=, and =version=.
-The line never carries the message. Its =outcome= is one of these:
+broadcast), =repository=, =terms=, =pages=, =records=, =ms=, =reason= (why
+recall failed, on an =error= outcome only), and =version=. The line never
+carries the message. Its =outcome= is one of these:
 
 | Outcome        | Meaning                                                     |
 |----------------+-------------------------------------------------------------|
@@ -346,7 +347,8 @@ fields:
   model pass on as requested
 - =recall= :: what recall did: its =outcome=, the =repository= and memory
   =store= searched or null, the =terms=, the =pages= and =records= appended,
-  =ms= taken, and what the =standards= copy did (see Recall)
+  =ms= taken, =reason= (why recall failed, on an =error= outcome only), and
+  what the =standards= copy did (see Recall)
 - =version= :: the mod's version
 - =error= :: the error's =name= and =message=, on an =error= line, or on a
   =refused= line when the mod failed after refusing

@@ -137,6 +137,8 @@ export type RecallLog = {
   /** `path:line` of each record heading appended. */
   records: string[]
   ms: number
+  /** Why recall failed, on an `error` outcome; absent otherwise. */
+  reason?: string
   /** What the standards copy did. */
   standards: StandardsOutcome
 }
@@ -168,6 +170,7 @@ function recallLogOf(r: RecallResult, standards: StandardsOutcome): RecallLog {
     pages: r.pages,
     records: r.records,
     ms: r.ms,
+    ...(r.reason === undefined ? {} : { reason: r.reason }),
     standards,
   }
 }
@@ -177,7 +180,10 @@ const recalls = new Map<string, RecallLog>()
 
 /** The log's recall entry for spawn `toolUseId`: what recall did, or `error` when it had not finished. */
 function recallSoFar(toolUseId: string): RecallLog {
-  return recalls.get(toolUseId) ?? recallLogOf(noRecall('error'), 'error')
+  return (
+    recalls.get(toolUseId) ??
+    recallLogOf({ ...noRecall('error'), reason: 'the routing hook failed before recall finished' }, 'error')
+  )
 }
 
 /**
@@ -618,6 +624,8 @@ export type HoldLogLine = {
   /** `path:line` of each record heading shown. */
   records: string[]
   ms: number
+  /** Why recall failed, on an `error` outcome; absent otherwise. */
+  reason?: string
   version: string
 }
 
@@ -719,6 +727,7 @@ async function recordHold($: EngineInterface, toolUseId: string, to: unknown, ve
       pages: r.pages,
       records: r.records,
       ms: r.ms,
+      ...(r.reason === undefined ? {} : { reason: r.reason }),
       version: VERSION,
     }
     const appended = await appendLine($, logPath(configDir, session), line)

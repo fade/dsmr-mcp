@@ -142,7 +142,8 @@ function engine(
     eng.mcpCalls.push({ server: e.server, tool: e.tool, args: e.args })
     const mode = mcpMode
     if (mode === 'never') return new Promise(() => undefined)
-    if (mode === 'reject') throw new Error('dsmr-mcp is not connected')
+    // A { deny } answer is how a call on $ rejects; a hook that throws is skipped instead.
+    if (mode === 'reject') return { deny: 'dsmr-mcp is not connected' }
     if (mode === 'isError') return answerOf(REPLIES.error as Recorded)
     const answer = answerOf(recordedFor(e.args.query))
     return opts.answerAfter === undefined ? answer : opts.answerAfter().then(() => answer)
@@ -216,6 +217,8 @@ test('a spawn gets the pages of a memory-search reply recorded through Claude Co
   await $.agent.spawn(spawn('toolu_recorded', 'lisp-developer'))
   const r = recallOf(eng, 'toolu_recorded')
   expect(r.outcome).toBe('injected')
+  // Only a failed recall records a reason.
+  expect('reason' in r).toBe(false)
   expect(r.pages).toContain(`${PAGES}/ledger-rounding.md`)
   expect(eng.beneath[0]?.prompt ?? '').toContain(`(${PAGES}/ledger-rounding.md)`)
 })
@@ -279,6 +282,14 @@ test('failure-passes-unchanged: a rejected or failed search leaves the prompt an
     expect(lineOf(eng, `toolu_${mcp}`).action).toBe('cleared-model')
     expect(recallOf(eng, `toolu_${mcp}`).outcome).toBe('error')
   }
+})
+
+test("a failed search's reason reaches the spawn's log line", async ($, on) => {
+  const eng = engine(on, { recall: true, mcp: 'reject' })
+  await $.agent.spawn(spawn('toolu_reason', 'lisp-developer'))
+  const r = recallOf(eng, 'toolu_reason')
+  expect(r.outcome).toBe('error')
+  expect(String(r.reason ?? '')).toContain('dsmr-mcp is not connected')
 })
 
 test('routing-unchanged-by-recall: type, model and action are the same with recall on and off', async ($, on) => {
