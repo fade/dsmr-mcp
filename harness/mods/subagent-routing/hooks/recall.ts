@@ -153,9 +153,9 @@ const STOPWORDS: ReadonlySet<string> = new Set([
   'skill',
 ])
 
-const LOCUS_LINE = /^[ \t]*Locus:[ \t]*(.+)$/m
-// The line that marks a bus message as a dispatch: `Locus:` opening a line, with text after it.
-const DISPATCH_LOCUS = /^Locus:[ \t]*\S/m
+// A Locus line: `Locus:` as the first text of a line, spaces or tabs before
+// it allowed, with text after it. A dispatch and its terms read the same line.
+const LOCUS_LINE = /^[ \t]*Locus:[ \t]*(\S.*)$/m
 // An absolute path: a slash, not two, after the text's start, whitespace, a
 // bracket, a quote, a backtick, or an equals sign.
 const ABSOLUTE_PATH = /(?<=^|[\s(<[{`'"=])\/(?!\/)[^\s`'"()<>[\]{},;|]+/g
@@ -176,12 +176,21 @@ export function storeName(repository: string): string {
 }
 
 /**
+ * The text after `Locus:` on the first Locus line of `text`, trimmed: a line
+ * whose first text is `Locus:`, indented or not, with text after it. Null
+ * when `text` has no such line.
+ */
+export function locusLine(text: string): string | null {
+  return LOCUS_LINE.exec(text)?.[1]?.trim() ?? null
+}
+
+/**
  * Whether a bus message is a dispatch: `to` names one recipient and
- * `message` has a line that opens with `Locus:` followed by text. A
- * broadcast, and a message with no such line, is not a dispatch.
+ * `message` has a Locus line (locusLine). A broadcast, and a message with no
+ * such line, is not a dispatch.
  */
 export function isDispatch(to: unknown, message: unknown): boolean {
-  return typeof to === 'string' && to.trim() !== '' && typeof message === 'string' && DISPATCH_LOCUS.test(message)
+  return typeof to === 'string' && to.trim() !== '' && typeof message === 'string' && locusLine(message) !== null
 }
 
 /**
@@ -258,7 +267,7 @@ async function locate(
 
 /**
  * The search terms of `prompt`, at most four, deduplicated ignoring case, in
- * this order: the comma-separated items of its first `Locus:` line; then, by
+ * this order: the comma-separated items of its Locus line (locusLine); then, by
  * first appearance, the name without extension of each path-like token
  * ending in .lisp .asd .ts .sh .py .md .org .el .c or .h, and the last part
  * of each Lisp system or package designator such as `alpha/src/ledger`.
@@ -280,8 +289,8 @@ export function termsOf(prompt: string, repositoryName: string, io: Pick<RecallI
     seen.add(key)
     terms.push(term)
   }
-  const locus = LOCUS_LINE.exec(prompt)?.[1]
-  if (locus !== undefined) {
+  const locus = locusLine(prompt)
+  if (locus !== null) {
     for (const item of locus.split(',')) add(item.replace(/^[\s`'"*]+|[\s`'"*.]+$/g, ''))
   }
   for (const raw of prompt.split(TOKEN_BREAK)) {

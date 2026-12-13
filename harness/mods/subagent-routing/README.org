@@ -259,7 +259,8 @@ wrong target with full confidence, and it does not know to look. The check
 is a hook, not a step the session has to remember.
 
 A dispatch is a =bus-publish= from the main loop that names one recipient
-(=to= is set) and whose message has a line beginning =Locus:=. On the first
+(=to= is set) and whose message has a line whose first text is =Locus:=,
+indented or not, with text after it. On the first
 publish of a dispatch, the mod runs recall on the message, as for a brief, in
 the repository of the session root unless the message names an absolute path
 in another. When recall finds records, the publish is refused, and the refusal

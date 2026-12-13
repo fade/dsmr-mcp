@@ -10,6 +10,7 @@
 import { expect, test } from 'claude-code/testing'
 import { absolutePlanPaths, planPaths } from '../hooks/route'
 import {
+  isDispatch,
   locusOf,
   parseSearch,
   rankHits,
@@ -19,6 +20,7 @@ import {
   recordHeadings,
   selectEntries,
   standardsSection,
+  termsOf,
   type RecallIo,
   type SearchReply,
 } from '../hooks/recall'
@@ -209,4 +211,23 @@ test('storeless-results-dropped: a result that names no store never reaches the 
   const io = { mcpCall: async () => ({ ...own, structuredContent: { results: [unnamed, ...results] } }) }
   const [hits] = await recallQueries('-home-op-ws-alpha', ['ledger'], io)
   expect(hits?.hits.map(h => h.name)).toEqual(['ledger-rounding', 'posting-order'])
+})
+
+test('indented-locus-agrees: a dispatch and its terms read the same Locus line, indented or not', () => {
+  const io = { configDir: CONFIG, homeDir: '/home/op' }
+  const cases: [string, string][] = [
+    ['column 0', 'Locus: ledger\nFix the totals.'],
+    ['indented by spaces', '  Locus: ledger\nFix the totals.'],
+    ['indented by a tab', '\tLocus: ledger\nFix the totals.'],
+    ['after an empty Locus line', 'Locus:   \nLocus: ledger\nFix the totals.'],
+  ]
+  for (const [label, message] of cases) {
+    expect([label, isDispatch('beta', message)]).toEqual([label, true])
+    expect([label, termsOf(message, 'alpha', io)]).toEqual([label, ['ledger']])
+  }
+  // Controls: no Locus line, and one with nothing after it, are neither a dispatch nor a term source.
+  for (const message of ['Status: ledger builds clean.', 'Locus:\nFix the totals.', '  Locus:   \nFix the totals.']) {
+    expect(isDispatch('beta', message)).toBe(false)
+    expect(termsOf(message, 'alpha', io)).toEqual([])
+  }
 })
