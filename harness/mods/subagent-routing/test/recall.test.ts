@@ -52,7 +52,10 @@ function replyOf(name: string): SearchReply {
   return structuredClone(entry.reply) as SearchReply
 }
 
-/** A recorded entry as the engine answers it: a copy of the reply, or a throw of the recorded message. */
+/**
+ * A recorded entry as RecallIo.mcpCall answers it: a copy of the reply, or,
+ * for a call that rejected, a rejection with the recorded message.
+ */
 async function answerOf(entry: Recorded): Promise<SearchReply> {
   if (entry.outcome === 'rejected') throw new Error(entry.error)
   return structuredClone(entry.reply) as SearchReply

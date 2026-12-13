@@ -41,9 +41,13 @@ function recordedFor(query: unknown): Recorded {
   return Object.values(REPLIES).find(r => r.args.query === query) ?? (REPLIES['no-match'] as Recorded)
 }
 
-/** A recorded entry as the engine answers it: the reply verbatim, or a throw of the recorded message. */
-function answerOf(r: Recorded): { value: McpToolResult } {
-  if (r.outcome === 'rejected') throw new Error(r.error)
+/**
+ * A recorded entry as an mcp.call hook answers it: the reply verbatim, or,
+ * for a call that rejected, a { deny } carrying the recorded message, so the
+ * caller's promise rejects with it. A hook that throws is skipped instead.
+ */
+function answerOf(r: Recorded): { value: McpToolResult } | { deny: string } {
+  if (r.outcome === 'rejected') return { deny: r.error ?? 'rejected' }
   return { value: r.reply as McpToolResult }
 }
 
@@ -59,8 +63,18 @@ function proseReply(): McpToolResult {
   return reply
 }
 
+/**
+ * No recorded call rejected, so this entry is the recorded error entry marked
+ * as a rejected call whose message is that entry's text.
+ */
+const REJECTED: Recorded = {
+  args: (REPLIES.error as Recorded).args,
+  outcome: 'rejected',
+  error: ((REPLIES.error as Recorded).reply as McpToolResult & { content: { text: string }[] }).content[0]?.text ?? '',
+}
+
 /** How the stand-in dsmr-mcp answers memory-search. */
-type Mcp = 'recorded' | 'never' | 'reject' | 'isError' | 'prose'
+type Mcp = 'recorded' | 'never' | 'reject' | 'isError' | 'prose' | 'rejected-entry'
 
 type Eng = {
   beneath: AgentSpawnInput[]
@@ -162,6 +176,7 @@ function engine(
     if (mode === 'reject') return { deny: 'dsmr-mcp is not connected' }
     if (mode === 'isError') return answerOf(REPLIES.error as Recorded)
     if (mode === 'prose') return { value: proseReply() }
+    if (mode === 'rejected-entry') return answerOf(REJECTED)
     const answer = answerOf(recordedFor(e.args.query))
     return opts.answerAfter === undefined ? answer : opts.answerAfter().then(() => answer)
   })
@@ -307,6 +322,14 @@ test("reason-one-line: a failure reason with line breaks stays on the recall sub
   expect(lines[0]).toContain('its text was not JSON: 2 of 2 matching pages for "ledger"')
   await $.agent.spawn(spawn('toolu_prose', 'lisp-developer'))
   expect(String(recallOf(eng, 'toolu_prose').reason ?? '')).not.toContain('\n')
+})
+
+test('rejected-entry-reason: a recorded call that rejected reaches the log with its recorded message', async ($, on) => {
+  const eng = engine(on, { recall: true, mcp: 'rejected-entry' })
+  await $.agent.spawn(spawn('toolu_rejected', 'lisp-developer'))
+  const r = recallOf(eng, 'toolu_rejected')
+  expect(r.outcome).toBe('error')
+  expect(String(r.reason ?? '')).toContain(REJECTED.error ?? '')
 })
 
 test('failure-passes-unchanged: a rejected or failed search leaves the prompt and the routing as they were', async ($, on) => {
