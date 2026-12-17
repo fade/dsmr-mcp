@@ -1040,5 +1040,85 @@ printf 'owner one\nowner two\n' >"$CFG/alpha.conf"
 fm list alpha
 try "a second owner line stops list" "rc=$RC out=$OUT" test "$RC" -eq 2 -a "${OUT#*second owner}" != "$OUT"
 
+note "add from an installed copy"
+PFX=$WORK/prefix
+make -s -C "$REPO_ROOT" install-fleet-member PREFIX="$PFX" BINDIR="$PFX/bin" LIBDIR="$PFX/lib/dsmr-mcp" >/dev/null 2>&1
+INSTALLED=$PFX/bin/fleet-member.sh
+# fmi ARGS...: run the installed copy with the fixture's settings and no
+# DSMR_PREFLIGHT or DSMR_START_SISTERS beyond those in the environment (FMI_ENV).
+FMI_ENV=()
+fmi() {
+    OUT=$(env LISP_WORKSPACE="$WS" DSMR_FLEET_CONFIG_DIR="$CFG" DSMR_ASSIGN_BUS="$ASSIGN_BUS" \
+          DSMR_BUS_WATCH="$STUBS/dsmr-bus-watch" DSMR_BRINGUP_LOG_ROOT="$G/bringup" \
+          "${FMI_ENV[@]}" bash "$INSTALLED" "$@" 2>&1)
+    RC=$?
+}
+plant_checkout_tools() {
+    mkdir -p "$WS/dsmr-mcp/scripts"
+    cp "$STUBS/preflight" "$WS/dsmr-mcp/scripts/preflight.sh"
+    cp "$STUBS/launcher" "$WS/dsmr-mcp/scripts/start-sisters.sh"
+    chmod 755 "$WS/dsmr-mcp/scripts/preflight.sh" "$WS/dsmr-mcp/scripts/start-sisters.sh"
+}
+
+fixture add-installed
+plant_checkout_tools
+FMI_ENV=()
+fmi add alpha kappa
+try "an installed add runs the host check and the launcher from the workspace checkout" "rc=$RC out=$OUT" rc_is 0
+try "the checkout's host check named the fleet directory and her" "$(cat "$FMT_LOGS/preflight.argv" 2>/dev/null)" \
+    file_has "$FMT_LOGS/preflight.argv" "--fleet-dir $WS --repo $WS/kappa"
+try "the checkout's launcher got --no-scan --extra her repository" "$(cat "$FMT_LOGS/launcher.argv" 2>/dev/null)" \
+    file_has "$FMT_LOGS/launcher.argv" "--no-scan --extra $WS/kappa"
+try "the installed add reports the host check ok" "$OUT" has "hostcheck kappa ok"
+try "the installed add reports the launch ok" "$OUT" has "launch kappa ok"
+
+fixture add-no-hostcheck
+FMI_ENV=(DSMR_START_SISTERS="$STUBS/launcher")
+config_sha=$(sha "$CFG/alpha.conf")
+map_sha=$(sha "$MAP")
+envrc_sha=$(sha "$WS/kappa/.envrc")
+fmi add alpha kappa
+try "with no host check anywhere add stops before writing" "rc=$RC out=$OUT" rc_is 1
+try "the stop names the beside-the-script path" "$OUT" has "$PFX/bin/preflight.sh"
+try "the stop names the checkout path" "$OUT" has "$WS/dsmr-mcp/scripts/preflight.sh"
+try "the stop names DSMR_PREFLIGHT" "$OUT" has "DSMR_PREFLIGHT"
+try "the stop names DSMR_SKIP_PREFLIGHT" "$OUT" has "DSMR_SKIP_PREFLIGHT"
+try "the stop left the config alone" "" same "$(sha "$CFG/alpha.conf")" "$config_sha"
+try "the stop left the map alone" "" same "$(sha "$MAP")" "$map_sha"
+try "the stop left her .envrc alone" "" same "$(sha "$WS/kappa/.envrc")" "$envrc_sha"
+try "the stop ran no launcher" "" absent "$FMT_LOGS/launcher.argv"
+fmi add alpha kappa --dry-run
+try "the dry run stops the same way" "rc=$RC out=$OUT" rc_is 1
+
+fixture add-skip-hostcheck
+FMI_ENV=(DSMR_START_SISTERS="$STUBS/launcher" DSMR_SKIP_PREFLIGHT=1)
+fmi add alpha kappa
+try "DSMR_SKIP_PREFLIGHT=1 still launches without a host check" "rc=$RC out=$OUT" rc_is 0
+try "the skip is reported" "$OUT" has "hostcheck kappa skipped (DSMR_SKIP_PREFLIGHT=1)"
+try "the skipped run still launched" "$(cat "$FMT_LOGS/launcher.argv" 2>/dev/null)" exists "$FMT_LOGS/launcher.argv"
+
+fixture add-bad-preflight
+plant_checkout_tools
+: >"$G/not-executable"
+chmod 644 "$G/not-executable"
+config_sha=$(sha "$CFG/alpha.conf")
+FMI_ENV=(DSMR_PREFLIGHT="$G/not-executable")
+fmi add alpha kappa
+try "an unusable DSMR_PREFLIGHT is refused by name" "rc=$RC out=$OUT" rc_is 1
+try "the refusal names DSMR_PREFLIGHT and the path" "$OUT" has "DSMR_PREFLIGHT is $G/not-executable"
+try "the preflight refusal left the config alone" "" same "$(sha "$CFG/alpha.conf")" "$config_sha"
+try "the preflight refusal ran no launcher" "" absent "$FMT_LOGS/launcher.argv"
+
+fixture add-bad-launcher
+plant_checkout_tools
+: >"$G/not-executable"
+chmod 644 "$G/not-executable"
+config_sha=$(sha "$CFG/alpha.conf")
+FMI_ENV=(DSMR_START_SISTERS="$G/not-executable")
+fmi add alpha kappa
+try "an unusable DSMR_START_SISTERS is refused by name" "rc=$RC out=$OUT" rc_is 1
+try "the refusal names DSMR_START_SISTERS and the path" "$OUT" has "DSMR_START_SISTERS is $G/not-executable"
+try "the launcher refusal left the config alone" "" same "$(sha "$CFG/alpha.conf")" "$config_sha"
+
 printf '\n%d passed, %d failed\n' "$PASSED" "$FAILED"
 [[ $FAILED -eq 0 ]]
