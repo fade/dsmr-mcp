@@ -29,6 +29,10 @@
 #       recall on|off    start each session with DSMR_RECALL=1, which turns on
 #                        the subagent-routing mod's recall and identification
 #                        hold (default off)
+#       owner NAME       the GitHub account or organization that
+#                        adopt-repo.sh github --fleet creates a member's
+#                        repository under (default none, which leaves gh's own
+#                        default, the account it is signed in to)
 #     Each key except exclude appears at most once.
 #   - Any other line holding more than one field is an error.
 #
@@ -37,7 +41,15 @@
 #
 # shellcheck disable=SC2034  # the FC_ results are read by the sourcing script
 
-FC_KEYS=(dir scan exclude stagger bus map recall)
+FC_KEYS=(dir scan exclude stagger bus map recall owner)
+
+# fc_valid_owner VALUE: succeed when VALUE is a GitHub account or organization
+# name: letters, digits, and hyphens, starting and ending with a letter or
+# digit. This keeps a value from reaching gh as an option or a second path
+# segment.
+fc_valid_owner() {
+    [[ $1 =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$ ]]
+}
 
 # fc_is_key WORD: succeed when WORD is a directive key.
 fc_is_key() {
@@ -98,7 +110,8 @@ _fc_disabled_token() {
 #   FC_BUS             bus tag
 #   FC_MAP             map file with ~/ expanded, or empty
 #   FC_RECALL          on or off
-#   FC_ENTRIES         active member entries, trailing slashes dropped
+#   FC_OWNER           GitHub owner, or empty
+#   FC_ENTRIES        active member entries, trailing slashes dropped
 #   FC_ENTRY_LINES     line number of each entry
 #   FC_DISABLED        disabled member tokens ("# member NAME" and #NAME lines)
 #   FC_DISABLED_LINES  line number of each disabled token
@@ -119,6 +132,7 @@ fc_read() {
     FC_BUS=${FC_BUS%.conf}
     FC_MAP=
     FC_RECALL=off
+    FC_OWNER=
     FC_ENTRIES=()
     FC_ENTRY_LINES=()
     FC_DISABLED=()
@@ -225,6 +239,13 @@ fc_read() {
                     on|off) FC_RECALL=$value ;;
                     *) _fc_err "$lineno" "recall takes on or off: $value"; return 1 ;;
                 esac
+                ;;
+            owner)
+                if ! fc_valid_owner "$value"; then
+                    _fc_err "$lineno" "owner takes a GitHub account or organization name of letters, digits, and hyphens: $value"
+                    return 1
+                fi
+                FC_OWNER=$value
                 ;;
         esac
     done <"$file"
