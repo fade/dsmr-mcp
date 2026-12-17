@@ -206,7 +206,9 @@ script and the gate installed in such a repository carry no licence line at all.
 doctor over a third party's tree and every licence byte in it stays where it was.
 
 A project the scaffold creates is ours: when the scaffold initialises the repository itself, it
-records the disposition ours, and its lint script names the licence you chose for it.
+records the disposition ours, and its lint script names the licence you chose for it. Its local
+exclude also carries =/prompts/=, so the REPL guide the scaffold copies in never enters the
+project's first commit.
 
 When I adopt a project that already has a repository checked out, the scaffold asks first. With
 no disposition recorded in that repository, =project-scaffold= returns the same question the
