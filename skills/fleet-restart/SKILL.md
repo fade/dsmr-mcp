@@ -39,6 +39,15 @@ next:      <the single next action a successor takes>
 written:   <ISO-8601>
 ```
 
+   **How to rewrite it:** copy the existing file to a dated sibling first
+   (`cp PARK.md PARK.md.$(date -u +%Y%m%dT%H%M%SZ)` in the directory that holds it), then write the
+   new content with the **Write tool**. ⛔ **Never a shell heredoc or redirection** (`cat > PARK.md
+   <<EOF`): the planning-state protection reads `>` as truncation, and the auto-mode classifier
+   refuses it. That refusal stalled parks across a fleet for a week. The Write tool is covered by
+   the planning directory's `Edit` allow rule, and the dated copy is what the protection asks for before any
+   replacement. The same holds for every planning record you rewrite: `BLOCKED.md`, `STATE.md`,
+   `CURRENT-CONTEXT.md`.
+
    **A worktree sister** (her environment sets `DSMR_WORKTREE_SISTER`) writes this file in her own
    directory instead, with `repo:` holding her name. Her worktree's `.planning` is the main
    checkout's bucket, so the repo's `PARK.md` there is never hers (see **worker**, Step 0):
