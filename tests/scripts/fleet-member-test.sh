@@ -990,5 +990,55 @@ try "a disabled member is shown" "$OUT" has "disabled  lambda"
 fm list alpha extra
 try "list takes only a fleet name" "rc=$RC" rc_is 2
 
+note "add: a new repository the fleet's scan covers"
+scan_fixture add-scanned
+config_sha=$(sha "$CFG/alpha.conf")
+fm add alpha kappa
+try "add starts a new repository the fleet's scan covers" "rc=$RC out=$OUT" rc_is 0
+try "no config line is written for a scanned repository" "$OUT" has "config kappa scanned"
+try "the config is unchanged" "" same "$(sha "$CFG/alpha.conf")" "$config_sha"
+try "her map row is added" "$(cat "$MAP")" file_has "$MAP" "=kappa="
+try "her bus tag is set" "$(cat "$WS/kappa/.envrc")" file_has "$WS/kappa/.envrc" 'DSMR_BUS_SELECTOR:-alpha}'
+try "the host check named the fleet directory and her" "$(cat "$FMT_LOGS/preflight.argv" 2>/dev/null)" \
+    file_has "$FMT_LOGS/preflight.argv" "--fleet-dir $WS --repo $WS/kappa"
+try "the launcher got --no-scan --extra her repository" "$(cat "$FMT_LOGS/launcher.argv" 2>/dev/null)" \
+    file_has "$FMT_LOGS/launcher.argv" "--no-scan --extra $WS/kappa --no-stagger --session-log"
+try "a scanned add ends started, not announced" "$OUT" \
+    last_line_is "started, not announced: kappa on bus alpha; she is up when RESUMED kappa arrives"
+
+scan_fixture add-scanned-dry
+config_sha=$(sha "$CFG/alpha.conf")
+map_sha=$(sha "$MAP")
+envrc_sha=$(sha "$WS/kappa/.envrc" 2>/dev/null || echo none)
+fm add alpha kappa --dry-run
+try "add --dry-run for a scanned repository writes nothing" "rc=$RC out=$OUT" rc_is 0
+try "the dry run plans the scanned config step" "$OUT" has "would config kappa scanned"
+try "the dry run left the config alone" "" same "$(sha "$CFG/alpha.conf")" "$config_sha"
+try "the dry run left the map alone" "" same "$(sha "$MAP")" "$map_sha"
+try "the dry run left her .envrc alone" "" same "$(sha "$WS/kappa/.envrc" 2>/dev/null || echo none)" "$envrc_sha"
+try "the dry run ran no launcher" "" absent "$FMT_LOGS/launcher.argv"
+try "the dry run ran no host check" "" absent "$FMT_LOGS/preflight.argv"
+
+scan_fixture add-excluded
+config_sha=$(sha "$CFG/alpha.conf")
+fm add alpha mu
+try "add still refuses a repository the scan excludes" "rc=$RC out=$OUT" test "$RC" -ne 0 -a "${OUT#*excluded from the scan}" != "$OUT"
+try "the excluded refusal left the config alone" "" same "$(sha "$CFG/alpha.conf")" "$config_sha"
+try "the excluded refusal ran no launcher" "" absent "$FMT_LOGS/launcher.argv"
+
+note "list: the owner setting"
+fixture list-owner
+fm list alpha
+try "list shows the owner setting" "$OUT" has "owner none"
+printf 'owner acme-org\n' >>"$CFG/alpha.conf"
+fm list alpha
+try "list shows the owner the config names" "$OUT" has "owner acme-org"
+printf 'owner a/b\n' >"$CFG/alpha.conf"
+fm list alpha
+try "a malformed owner line stops list" "rc=$RC out=$OUT" test "$RC" -eq 2 -a "${OUT#*owner takes}" != "$OUT"
+printf 'owner one\nowner two\n' >"$CFG/alpha.conf"
+fm list alpha
+try "a second owner line stops list" "rc=$RC out=$OUT" test "$RC" -eq 2 -a "${OUT#*second owner}" != "$OUT"
+
 printf '\n%d passed, %d failed\n' "$PASSED" "$FAILED"
 [[ $FAILED -eq 0 ]]

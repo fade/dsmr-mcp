@@ -11,7 +11,8 @@
 #   fleet-member.sh -h | --help
 #
 # add puts one repository in the fleet: her config line, her row in the fleet's
-# map, her bus tag, the host check, and her tab, each step reported. It ends at
+# map, her bus tag, the host check, and her tab, each step reported. A
+# repository the fleet's scan starts gets every step but the config line. It ends at
 # "started, not announced": she is in the fleet when she announces herself on
 # the bus, not when her tab opens.
 #
@@ -59,7 +60,9 @@ REPO is a name under $WORKSPACE, an absolute path, or a ~/ path.
         she is up when RESUMED arrives from her. For a scanned member that
         remove excluded, add deletes her exclude line and her "# member" line
         in one write and reports that the scan starts her again; it starts
-        no tab itself.
+        no tab itself. For a repository the scan starts, add does every step
+        but the config line, since the scan already names her. A repository
+        the scan excludes is refused unless remove wrote its exclude.
 
   remove  comment her config line and mark her watch parked on every bus; the
           watcher stays. The map row stays, since a disabled member is still a
@@ -83,7 +86,7 @@ REPO is a name under $WORKSPACE, an absolute path, or a ~/ path.
 
   Neither touches her repository or her planning directory.
 
-  list    the fleet's settings, then each member with its state (active,
+  list    the fleet's settings (dir, scan, bus, map, owner), then each member with its state (active,
           disabled, scanned, excluded) and path.
 
   check   compare the config, the map's Members table, and the host's
@@ -216,15 +219,14 @@ config_entry() {
     fi
 }
 
-# refuse_scanned: stop when the fleet's scan already starts or excludes REPO_DIR.
-refuse_scanned() {
+# refuse_excluded: stop when the fleet's scan names REPO_DIR in an exclude line.
+refuse_excluded() {
     local x
     ((FC_SCAN)) || return 0
     [[ ${REPO_DIR%/*} == "$(readlink -m -- "$FC_DIR")" ]] || return 0
     for x in "${FC_EXCLUDES[@]}"; do
         [[ $x != "$REPO_NAME" ]] || fail "$REPO_NAME is excluded from the scan of $FC_DIR in $FLEET_CONFIG; remove the exclude line first"
     done
-    fail "$REPO_NAME is already started by the scan of $FC_DIR in $FLEET_CONFIG"
 }
 
 # scan_state: set SCAN_KIND for REPO_DIR to member (the scan starts her),
@@ -425,7 +427,7 @@ cmd_add() {
         printf 'config %s exclude and disabled lines %s: the scan starts her again (it scans %s)\n' "$name" "$FC_RESULT" "$FC_DIR"
         return 0
     fi
-    refuse_scanned
+    refuse_excluded
 
     if [[ -n $FC_MAP ]]; then
         [[ -f $FC_MAP ]] || fail "map file missing: $FC_MAP"
@@ -440,7 +442,11 @@ cmd_add() {
 
     if ((M_DRY)); then
         fc_member_state "$FLEET_CONFIG" "$WORKSPACE" "$entry"
-        printf 'would config %s active (now %s) in %s\n' "$name" "$FC_STATE" "$FLEET_CONFIG"
+        if [[ $SCAN_KIND == member ]]; then
+            printf 'would config %s scanned: the scan of %s starts her, so no line is written\n' "$name" "$FC_DIR"
+        else
+            printf 'would config %s active (now %s) in %s\n' "$name" "$FC_STATE" "$FLEET_CONFIG"
+        fi
         if [[ -n $FC_MAP ]]; then
             printf 'would map %s row in %s\n' "$name" "$FC_MAP"
         else
@@ -456,8 +462,13 @@ cmd_add() {
         return 0
     fi
 
-    fc_set_member_state "$FLEET_CONFIG" "$WORKSPACE" "$entry" active || exit 1
-    printf 'config %s %s\n' "$name" "$FC_RESULT"
+    if [[ $SCAN_KIND == member ]]; then
+        # A member line beside the scan is what sisters.sh refuses.
+        printf 'config %s scanned: the scan of %s starts her, so no line is written\n' "$name" "$FC_DIR"
+    else
+        fc_set_member_state "$FLEET_CONFIG" "$WORKSPACE" "$entry" active || exit 1
+        printf 'config %s %s\n' "$name" "$FC_RESULT"
+    fi
 
     if [[ -n $FC_MAP ]]; then
         map_add "$FC_MAP" "$name" "$REPO_DIR" "$bus" || exit 1
@@ -849,6 +860,7 @@ cmd_list() {
     printf 'stagger %s\n' "${FC_STAGGER:-default}"
     printf 'bus %s\n' "$FC_BUS"
     printf 'map %s\n' "${FC_MAP:-none}"
+    printf 'owner %s\n' "${FC_OWNER:-none}"
     for n in "${MEM_NAMES[@]}"; do
         printf '%-9s %-24s %s\n' "${MEM_STATE[$n]}" "$n" "${MEM_PATH[$n]}"
     done
