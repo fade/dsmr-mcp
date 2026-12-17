@@ -8,14 +8,14 @@
 ;;;; scaffold and the shape catalogue reach it.
 ;;;;
 ;;;; Placeholders used across templates:
-;;;;   {{name}}         — project name (kebab-case, e.g. foo-lib)
-;;;;   {{description}}  — one-line project description
-;;;;   {{author}}       — author string
-;;;;   {{license}}      — SPDX license identifier (e.g. AGPL-3.0-or-later)
-;;;;   {{spdx}}         — same as {{license}}, used in per-file SPDX headers
-;;;;   {{copyright}}    — copyright holder (name or org)
-;;;;   {{year}}         — copyright year (e.g. 2026)
-;;;;   {{license-body}} — full text of the chosen license
+;;;;   {{name}}:         project name (kebab-case, e.g. foo-lib)
+;;;;   {{description}}:  one-line project description
+;;;;   {{author}}:       author string
+;;;;   {{license}}:      SPDX license identifier (e.g. AGPL-3.0-or-later)
+;;;;   {{spdx}}:         same as {{license}}, used in per-file SPDX headers
+;;;;   {{copyright}}:    copyright holder (name or org)
+;;;;   {{year}}:         copyright year (e.g. 2026)
+;;;;   {{license-body}}: full text of the chosen license
 
 (defpackage #:dsmr-mcp/src/project-scaffold-templates
   (:use #:cl)
@@ -95,7 +95,7 @@ package-inferred-system + Zebra convention of dsmr-mcp itself.")
 ;;;; SPDX-License-Identifier: {{spdx}}
 ;;;;
 ;;;; Entry point for {{name}}. Edit the run/daemon/dev mode bodies below;
-;;;; the dispatch skeleton is wired — add your own defuns/defclasses here
+;;;; the dispatch skeleton is wired, so add your own defuns/defclasses here
 ;;;; and in additional src/*.lisp files.
 
 (defpackage #:{{name}}/src/main
@@ -199,12 +199,12 @@ so it holds no reference to a symbol the main package does not export
 and the generated project loads and tests cleanly out of the box.")
 
 ;;; ---------------------------------------------------------------------------
-;;; build script template (sb-ext:save-lisp-and-die, D-09)
+;;; build script template (sb-ext:save-lisp-and-die)
 ;;; ---------------------------------------------------------------------------
 
 (defparameter *build-template*
   "#!/usr/bin/env bash
-# build.sh — produce a standalone {{name}} binary via SBCL.
+# build.sh: produce a standalone {{name}} binary via SBCL.
 #
 # Usage: ./build.sh [--output PATH]
 #   --output PATH   where to write the binary (default: bin/{{name}})
@@ -243,17 +243,17 @@ fi
 
 echo \"Built: $OUTPUT\"
 "
-  "Template for the generated project's build script (D-09).
+  "Template for the generated project's build script.
 Invokes sb-ext:save-lisp-and-die to produce a standalone binary.
-SBCL-only, matching the v1 scope.")
+SBCL only.")
 
 ;;; ---------------------------------------------------------------------------
-;;; scripts/dev-boot.sh template (D-10)
+;;; scripts/dev-boot.sh template
 ;;; ---------------------------------------------------------------------------
 
 (defparameter *dev-boot-template*
   "#!/usr/bin/env bash
-# scripts/dev-boot.sh — bring up a {{name}} development image.
+# scripts/dev-boot.sh: bring up a {{name}} development image.
 #
 # Starts SBCL with LISP_WORKSPACE source-registry, loads {{name}},
 # then starts a Slynk listener so an editor or dsmr-mcp can attach.
@@ -335,7 +335,7 @@ SBCL_ARGS=(
                                 :direction :output :if-exists :supersede
                                 :if-does-not-exist :create)
                (format f \\\"~A:~A~%\\\" (uiop:getenv \\\"SLYNK_HOST\\\") bound-port))
-             (format t \\\"~&{{name}} dev image live — Slynk on ~A:~A~%\\\"
+             (format t \\\"~&{{name}} dev image live, Slynk on ~A:~A~%\\\"
                        (uiop:getenv \\\"SLYNK_HOST\\\") bound-port))\"
   --eval \";; Project dev-tooling hook: add your dev-only setup in scripts/dev-init.lisp\"
   --eval \"(let ((hook \\\"$PROJECT_ROOT/scripts/dev-init.lisp\\\"))
@@ -346,25 +346,24 @@ SBCL_ARGS=(
 if [ \"$BACKGROUND\" -eq 1 ]; then
   LOG=/tmp/{{name}}-dev.log
   PIDFILE=/tmp/{{name}}-dev.pid
-  echo \"[dev-boot] starting in background — log: $LOG\"
+  echo \"[dev-boot] starting in background, log: $LOG\"
   : > \"$LOG\"
   setsid sbcl \"${SBCL_ARGS[@]}\" >\"$LOG\" 2>&1 < /dev/null &
   echo $! > \"$PIDFILE\"
   disown
-  echo \"[dev-boot] pid $(cat \"$PIDFILE\") — tail -f $LOG to follow\"
+  echo \"[dev-boot] pid $(cat \"$PIDFILE\"); tail -f $LOG to follow\"
 else
   echo \"[dev-boot] starting in foreground (Ctrl-C to stop)\"
   exec sbcl \"${SBCL_ARGS[@]}\"
 fi
 "
-  "Template for the generated project's scripts/dev-boot.sh (D-10).
-Generalizes eve-quant's dev-boot.sh: SBCL + LISP_WORKSPACE source-registry
-+ load system + Slynk on configurable port + project dev-tooling hook.
-App-specific bring-up (postgres, ESI, TUI) stripped out; the new project
-adds its own dev-init.lisp hook.")
+  "Template for the generated project's scripts/dev-boot.sh.
+Starts SBCL with the LISP_WORKSPACE source registry, loads the system, opens
+a Slynk listener on a configurable port, and calls a project dev-tooling hook.
+The project adds its own bring-up in scripts/dev-init.lisp.")
 
 ;;; ---------------------------------------------------------------------------
-;;; AGENTS.md template (dependency-preference hierarchy, D-13)
+;;; AGENTS.md template (dependency-preference hierarchy)
 ;;; ---------------------------------------------------------------------------
 
 (defparameter *agents-md-template*
@@ -389,7 +388,7 @@ When adding or evaluating Lisp dependencies, follow this priority order:
    checkout is up to date, then add it as a local ASDF dependency. This keeps
    the dep patchable and structure-aware.
 
-3. **Quicklisp as a last resort** — only when no local checkout exists and the
+3. **Quicklisp as a last resort**, only when no local checkout exists and the
    dep is stable enough that upstream drift is not a concern. Prefer jzon over
    yason for JSON work.
 
@@ -418,11 +417,11 @@ Or via dsmr-mcp: `run-tests` with `{\"system\": \"{{name}}/tests\"}`.
 - Symbol names describe behavior, not planning artifacts or ticket numbers
 - What + Why in comments, not How
 "
-  "Template for the generated project's AGENTS.md (D-13).
+  "Template for the generated project's AGENTS.md.
 Encodes the dep-preference hierarchy and references the copied prompt.")
 
 ;;; ---------------------------------------------------------------------------
-;;; CLAUDE.md template (D-12, D-13)
+;;; CLAUDE.md template
 ;;; ---------------------------------------------------------------------------
 
 (defparameter *claude-md-template*
@@ -465,7 +464,7 @@ Prefer `com.inuoe.jzon` over `yason` for JSON.
 ./scripts/dev-boot.sh --background  # detach; tail /tmp/{{name}}-dev.log
 ```
 "
-  "Template for the generated project's CLAUDE.md (D-12, D-13).
+  "Template for the generated project's CLAUDE.md.
 References the copied prompt and documents the dev workflow.")
 
 ;;; ---------------------------------------------------------------------------
@@ -510,7 +509,7 @@ sbcl --eval '(asdf:load-system :{{name}})' --eval '({{name}}/src/main:main)'
 
 ## License
 
-{{license}} — see `LICENSE`.
+{{license}}. See `LICENSE`.
 
 Copyright (c) {{year}} {{copyright}}.
 "
@@ -641,7 +640,7 @@ Placeholders:
 Kept as a shell file so bash -n checks it as written.")
 
 ;;; ---------------------------------------------------------------------------
-;;; REPL-driven-development prompt template (D-12)
+;;; REPL-driven-development prompt template
 ;;;
 ;;; Read at load time from the dsmr-mcp source tree rather than inlined as an
 ;;; escaped Lisp string: the prompt is markdown full of JSON examples (and thus
@@ -657,18 +656,17 @@ Kept as a shell file so bash -n checks it as written.")
   (uiop:read-file-string
    (asdf:system-relative-pathname
     "dsmr-mcp" "templates/repl-driven-development.md"))
-  "Template for the generated project's prompts/repl-driven-development.md (D-12).
-A dsmr-discipline REPL-driven-development guide reframed for the scaffolded
-project; {{name}} and {{spdx}} are substituted by plan-scaffold.  Distinct from
-dsmr-mcp's own prompts/repl-driven-development.md seed (D-11), which is the
-self-referential version.")
+  "Template for the generated project's prompts/repl-driven-development.md.
+A REPL-driven development guide written for the scaffolded project;
+plan-scaffold substitutes {{name}} and {{spdx}}. It differs from dsmr-mcp's
+own prompts/repl-driven-development.md, which describes dsmr-mcp itself.")
 
 ;;; ---------------------------------------------------------------------------
 ;;; .envrc template (direnv per-project config)
 ;;;
 ;;; Read at load time via read-envrc-template, which prefers the operator's
 ;;; site-wide template (~/.config/dsmr-mcp/envrc.template) over the repo
-;;; default. Copied verbatim into the scaffolded project's .envrc — it uses
+;;; default. Copied verbatim into the scaffolded project's .envrc: it uses
 ;;; shell ${VAR:-default} expansion, NOT {{key}} placeholders, so render2
 ;;; passes it through unchanged.
 ;;; ---------------------------------------------------------------------------
@@ -680,7 +678,7 @@ Copied verbatim from the site-wide template or the repo default. Uses shell
 ${VAR:-default} syntax, NOT {{key}} placeholders.")
 
 ;;; ---------------------------------------------------------------------------
-;;; LICENSE template (placeholder — full body injected from license-body-for-spdx)
+;;; LICENSE template (placeholder: the full body comes from license-body-for-spdx)
 ;;; ---------------------------------------------------------------------------
 
 (defparameter *license-template*
@@ -690,7 +688,7 @@ The full text is injected from the license-body-for-spdx lookup table
 keyed by the chosen SPDX identifier.")
 
 ;;; ---------------------------------------------------------------------------
-;;; LICENSE body lookup table (9 bundled license texts, D-14)
+;;; LICENSE body lookup table (9 bundled license texts)
 ;;; ---------------------------------------------------------------------------
 
 (defparameter *license-bodies*

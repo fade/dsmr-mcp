@@ -771,6 +771,40 @@ it is unchanged."
                 "*.log" "*.pid" "")
         lines)))
 
+(defun %long-dash-lines (text)
+  "Return the 1-based numbers of the lines of TEXT holding an em or en dash."
+  (let ((dashes (list (code-char #x2014) (code-char #x2013))))
+    (loop for line in (uiop:split-string text :separator '(#\Newline))
+          for number from 1
+          when (find-if (lambda (char) (member char dashes)) line)
+            collect number)))
+
+(define-test control-the-long-dash-check-finds-each-dash
+  "The long-dash check finds an em dash and an en dash each on its own, and
+nothing in a line of ASCII hyphens."
+  (is equal '(1) (%long-dash-lines (string (code-char #x2014))))
+  (is equal '(1) (%long-dash-lines (string (code-char #x2013))))
+  (is equal nil (%long-dash-lines "- -- ---")))
+
+(define-test scaffold-output-carries-no-long-dash
+  "No file the scaffold writes into a project's tracked tree carries an em or
+en dash, for the default and the MIT licence. The local-only .envrc is left
+out: its text is the operator's site template and is never committed."
+  (dolist (licence '("AGPL-3.0-or-later" "MIT"))
+    (let ((manifest (plan-scaffold :name "dash-proj"
+                                   :description "dash test"
+                                   :author "Tester"
+                                   :license licence
+                                   :copyright "Tester"
+                                   :year "2026"
+                                   :destination "scaffolds"))
+          (local-only (apparatus-paths-for-profile :ours)))
+      (dolist (entry manifest)
+        (unless (member (car entry) local-only :test #'string=)
+          (is equal nil (%long-dash-lines (cdr entry))
+              "~A (~A) has a long dash on lines ~S"
+              (car entry) licence (%long-dash-lines (cdr entry))))))))
+
 (defun %call-with-exclude-template (directory patterns thunk)
   "Write PATTERNS as an exclude template under DIRECTORY, then call THUNK with
 that template as the pattern set of record: *EXCLUDE-TEMPLATE-PATH* bound to it,
