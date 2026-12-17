@@ -20,6 +20,7 @@
                 #:validate-destination
                 #:validate-text-field
                 #:plan-scaffold
+                #:agent-prompt-exclude-patterns
                 #:invalid-argument-error)
   (:import-from #:dsmr-mcp/src/project-root
                 #:ensure-write-path)
@@ -199,7 +200,10 @@ this point."
 (defun %exclude-local-tooling (target-dir)
   "Bring the local exclude of the repository created at TARGET-DIR up to the set
 a doctor repair uses for ours: the pattern set of record, the apparatus paths
-ours keeps out of the index, and the runtime-local paths.
+ours keeps out of the index, and the runtime-local paths. Also exclude the
+directory holding the agent's REPL guide the scaffold copies in, so a new
+project keeps it out of its first commit while the catalogue still counts the
+guide as ours.
 
 Call only when the scaffold created that repository, before anything else is
 done in it. Returns the plist REPAIR-REPO-EXCLUDE returns, or
@@ -209,8 +213,11 @@ reason given at %INSTALL-GATE-HOOK."
   (handler-case
       ;; The doctor's own set, which includes runtime-local-paths, so a doctor
       ;; run on the new repository finds its exclude already present.
-      (repair-repo-exclude target-dir
-                           :template-patterns (%exclude-patterns :ours *shape-catalog*))
+      (let ((patterns (%exclude-patterns :ours *shape-catalog*)))
+        (dolist (pattern (agent-prompt-exclude-patterns))
+          (unless (member pattern patterns :test #'string=)
+            (setf patterns (append patterns (list pattern)))))
+        (repair-repo-exclude target-dir :template-patterns patterns))
     (error (condition)
       (list :action-taken :not-written
             :reason (princ-to-string condition)))))
@@ -477,7 +484,8 @@ Whether that happened is reported rather than assumed, so no repository is
 touched without the caller being told. The blocking lint gate is installed
 only in a repository created here: an enclosing repository's hooks and config
 are never written. A repository created here has its local exclude brought up
-to the doctor's set for ours before anything else is done in it.
+to the doctor's set for ours, plus the directory of the copied REPL guide,
+before anything else is done in it.
 
 On any failure, signals INVALID-ARGUMENT-ERROR or propagates the
 underlying error after cleaning up the temp directory (no debris). A failure

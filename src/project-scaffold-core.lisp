@@ -39,6 +39,7 @@
            #:render-template
            #:plan-scaffold
            #:without-licence-text
+           #:agent-prompt-exclude-patterns
            #:invalid-argument-error
            #:invalid-argument-field
            #:invalid-argument-value
@@ -178,6 +179,20 @@ heading of the same or a higher level. Every other line is kept."
       (if (uiop:string-suffix-p text (string #\Newline))
           (concatenate 'string result (string #\Newline))
           result))))
+
+(defun agent-prompt-exclude-patterns (&optional (catalog *shape-catalog*))
+  "Return the exclude pattern for the agent's REPL guide in CATALOG, as a list.
+
+The pattern is the directory of the :PROMPT item's path, or the path itself
+when it has no directory, with a leading slash. The slash anchors it at the
+repository root, so a project's own directory of the same name further down is
+never matched. Returns NIL when CATALOG has no :PROMPT item or it has no path."
+  (let* ((item (find :prompt catalog :key #'shape-item-key))
+         (path (and item (shape-item-path item))))
+    (when (and path (plusp (length path)))
+      (let ((slash (position #\/ path :from-end t)))
+        (list (concatenate 'string "/"
+                           (if slash (subseq path 0 (1+ slash)) path)))))))
 
 (defun plan-scaffold (&key name description author license copyright year destination
                            without-licence)

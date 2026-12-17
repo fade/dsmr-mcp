@@ -19,9 +19,12 @@
                 #:validate-text-field
                 #:render-template
                 #:plan-scaffold
+                #:agent-prompt-exclude-patterns
                 #:invalid-argument-error
                 #:invalid-argument-field
                 #:invalid-argument-reason)
+  (:import-from #:dsmr-mcp/src/project-shape
+                #:make-shape-item)
   (:import-from #:dsmr-mcp/src/project-scaffold
                 #:write-scaffold)
   (:import-from #:dsmr-mcp/src/tools/project-scaffold
@@ -33,6 +36,7 @@
   (:import-from #:dsmr-mcp/src/project-shape-catalog
                 #:*shape-catalog*
                 #:apparatus-paths-for-profile
+                #:catalog-item
                 #:runtime-local-paths)
   (:import-from #:dsmr-mcp/src/project-exclude
                 #:*exclude-template-path*
@@ -845,6 +849,69 @@ staged, and git status lists no excluded tooling as untracked."
                 (false (search ".envrc" (%git-in project "status" "--porcelain"))
                        "git status lists .envrc as untracked"))))
         (ignore-errors (asdf:clear-system name))))))
+
+(define-test a-scaffolded-repository-keeps-its-agent-prompt-out-of-the-index
+  "A repository the scaffold creates lists /prompts/ once in its local exclude,
+so the copied REPL guide stays on disk but out of git status, while
+src/main.lisp is still untracked and not ignored. The doctor's own set is
+unchanged: a repair of the exclude still finds nothing to add."
+  (with-temp-project-root (session root)
+    (let ((name "excluded-prompt-proj"))
+      (unwind-protect
+           (%call-with-exclude-template
+            root '(".fixture-tooling/")
+            (lambda ()
+              (let* ((result (%scaffold root name))
+                     (project (getf result :target-dir))
+                     (lines (mapcar (lambda (line) (string-trim " " line))
+                                    (uiop:split-string
+                                     (read-file-into-string
+                                      (merge-pathnames ".git/info/exclude" project))
+                                     :separator '(#\Newline))))
+                     (status (%git-in project "status" "--porcelain"
+                                      "--untracked-files=all")))
+                (true (getf result :git-initialised) "the scaffold created no repository")
+                (true (probe-file (merge-pathnames "prompts/repl-driven-development.md"
+                                                   project))
+                      "the scaffold did not write the REPL guide")
+                (is = 1 (count "/prompts/" lines :test #'string=)
+                    "the local exclude does not list /prompts/ exactly once")
+                (is = 0 (nth-value 1 (%git-in project "check-ignore" "-q"
+                                              "prompts/repl-driven-development.md"))
+                    "git check-ignore does not match the REPL guide")
+                (is = 1 (nth-value 1 (%git-in project "check-ignore" "-q" "src/main.lisp"))
+                    "git check-ignore matches src/main.lisp")
+                (false (search "prompts/" status)
+                       "git status lists the REPL guide: ~A" status)
+                (true (search "src/main.lisp" status)
+                      "git status does not list src/main.lisp: ~A" status)
+                (is eq :already-present
+                    (getf (repair-repo-exclude
+                           project
+                           :template-patterns (%exclude-patterns :ours *shape-catalog*)
+                           :dry-run t)
+                          :action-taken)
+                    "a doctor repair of the exclude would add patterns"))))
+        (ignore-errors (asdf:clear-system name))))))
+
+(defun %prompt-catalog (path)
+  "Return a one-item catalogue whose :PROMPT item lives at PATH."
+  (list (make-shape-item :key :prompt
+                         :path path
+                         :tier :convenience
+                         :apparatus-p t
+                         :assertion :file-exists
+                         :match path)))
+
+(define-test the-prompt-exclude-pattern-follows-the-catalogue
+  "The prompt exclude pattern is the anchored directory of the catalogue's
+:PROMPT item, the anchored file for a root-level item, and nothing when the
+catalogue has no :PROMPT item."
+  (is equal '("/prompts/") (agent-prompt-exclude-patterns))
+  (is equal '("/guides/") (agent-prompt-exclude-patterns (%prompt-catalog "guides/agent.md")))
+  (is equal '("/agent.md") (agent-prompt-exclude-patterns (%prompt-catalog "agent.md")))
+  (is equal nil (agent-prompt-exclude-patterns
+                 (remove (catalog-item :prompt) *shape-catalog*))))
 
 (define-test a-scaffold-with-no-pattern-set-reports-the-exclude-unwritten
   "When the pattern set of record cannot be read, the scaffold still writes the
