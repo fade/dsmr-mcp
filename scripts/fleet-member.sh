@@ -89,7 +89,7 @@ REPO is a name under $WORKSPACE, an absolute path, or a ~/ path.
 
   Neither touches her repository or her planning directory.
 
-  list    the fleet's settings (dir, scan, bus, map, owner), then each member with its state (active,
+  list    the fleet's settings, then each member with its state (active,
           disabled, scanned, excluded) and path.
 
   check   compare the config, the map's Members table, and the host's
@@ -105,9 +105,10 @@ REPO is a name under $WORKSPACE, an absolute path, or a ~/ path.
   The host check (preflight.sh) and the launcher (start-sisters.sh) are found
   beside this script, then in the dsmr-mcp checkout under $WORKSPACE; they run
   from a checkout and are not installed. DSMR_PREFLIGHT and DSMR_START_SISTERS
-  name them explicitly, and a value that is not executable is refused. When no
-  host check is found, add stops before writing anything; DSMR_SKIP_PREFLIGHT=1
-  launches without one. With --no-launch neither is looked for or run.
+  name them explicitly, and a value that is not an executable file is refused.
+  When no host check is found, add stops before writing anything;
+  DSMR_SKIP_PREFLIGHT=1 launches without one. With --no-launch neither is
+  looked for or run.
 
   --no-launch   record her and tag her, but open no tab
   --dry-run     print every step as "would ..." and change nothing
@@ -395,14 +396,14 @@ _map_add_locked() {
 }
 
 # find_tool VAR TEST CANDIDATE...: print the path of a tool. When the variable
-# VAR names a path, that path is the answer if it passes TEST (-x or -r), and
-# is refused by name if not; it is never replaced by a candidate. When VAR is
-# empty, print the first CANDIDATE that passes TEST. On failure print the
-# reason and return 1.
+# VAR names a path, that path is the answer if it is a regular file that passes
+# TEST (-x or -r), and is refused by name if not; it is never replaced by a
+# candidate. When VAR is empty, print the first CANDIDATE that is such a file.
+# On failure print the reason and return 1.
 find_tool() {
     local var=$1 test=$2 c kind list="" sep=""
     shift 2
-    [[ $test == -x ]] && kind=executable || kind=readable
+    [[ $test == -x ]] && kind="an executable file" || kind="a readable file"
     if [[ -n ${!var:-} ]]; then
         if [[ -f ${!var} ]] && { [[ $test == -x && -x ${!var} ]] || [[ $test == -r && -r ${!var} ]]; }; then
             printf '%s\n' "${!var}"
@@ -462,7 +463,7 @@ cmd_add() {
             fail "start-sisters.sh: $launcher"
         if [[ ${DSMR_SKIP_PREFLIGHT:-0} != 1 ]]; then
             preflight=$(find_tool DSMR_PREFLIGHT -x "$SELF_DIR/preflight.sh" "$CHECKOUT/scripts/preflight.sh") ||
-                fail "no host check: $preflight. Set DSMR_PREFLIGHT, or DSMR_SKIP_PREFLIGHT=1 to launch without one"
+                fail "no host check: $preflight. DSMR_SKIP_PREFLIGHT=1 launches without one"
         fi
     fi
 

@@ -763,7 +763,7 @@ script prints one line per step:
 
 1. =config=: writes the sister's member line in the fleet's config, or
    uncomments a =#alpha= line. For a repository the fleet's scan starts, it
-   writes nothing and prints =config alpha scanned=.
+   writes nothing and prints =config alpha scanned: ...=.
 2. =map=: adds a row for the sister to the Members table of the fleet's map,
    when the config has a =map= line.
 3. =bus=: sets the bus tag in the sister's =.envrc= through =assign-bus.sh=.
@@ -789,11 +789,14 @@ The sister is in the fleet once its =RESUMED alpha= message arrives on the
 fleet's bus.
 
 =add= refuses a repository that lacks =.git= or =.planning= (adopt it first),
-and one that the fleet's scan excludes. Two failures stop it
-before the launch, with the config and the map already holding the sister:
+and one that the fleet's scan excludes, unless =remove= wrote that exclude:
+then =add= deletes the exclude and =# member= lines, opens no tab, and the
+fleet's next scan starts the sister. Two failures stop it before the launch,
+after the =config= and =map= steps have run:
 
 - A =bus alpha SKIP ...= line: the bus tag was not set. Fix the cause and run
-  =add= again; its =config= line then reads =already active=.
+  =add= again; its =config= line then reads =already active=, or =scanned=
+  for a repository the scan starts.
 - A failed host check. Clear what it lists, or set =DSMR_SKIP_PREFLIGHT=1= to
   launch past it.
 

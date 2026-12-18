@@ -133,7 +133,7 @@ Each command below prints one line per act. A non-zero exit stops the run with i
 - `~/.local/bin/adopt-repo.sh github --repo PATH --fleet LEADER` creates a private repository and
   pushes to it. It creates it under the owner LEADER's config names, or under the account `gh` is
   signed in to when it names none; `--owner NAME` overrides both. Report the `owner` line it
-  prints. It needs `origin no` and exactly one commit, and runs `gh` once. A refusal by `gh` or by
+  prints. It needs `origin no` and at least one commit, and runs `gh` once. A refusal by `gh` or by
   the classifier stops the run; never run it again by another route.
 
 **Contributing:** `link`, `gsd`, `hooks` and `prove-load`, and nothing else.
@@ -158,8 +158,9 @@ that is the one write this step makes in her repository. A run that launched end
 started, not announced: <name> on bus <tag>; she is up when RESUMED <name> arrives
 ```
 
-- A `bus <name> SKIP ...` line stops it before the launch. The config and map already hold her, so
-  fix the cause and run `add` again; it reports her line as `already active`.
+- A `bus <name> SKIP ...` line stops it before the launch. The config and map steps have run, so
+  fix the cause and run `add` again; it reports her line as `already active`, or `scanned` for a
+  repository the scan starts.
 - A failed host check stops it before the launch. Clear what it lists. `DSMR_SKIP_PREFLIGHT=1`
   launches past it only on the operator's word.
 - When it finds no host check it stops before writing anything, naming where it looked: beside
@@ -167,7 +168,8 @@ started, not announced: <name> on bus <tag>; she is up when RESUMED <name> arriv
   another). `DSMR_SKIP_PREFLIGHT=1` is used only on the operator's word. With `--no-launch` no
   host check is looked for or run.
 - It refuses a repository the fleet's scan excludes, and one that lacks `.git` or `.planning`
-  (Step 3 not done).
+  (Step 3 not done). An exclude that `remove` wrote is the exception: `add` deletes it, opens no
+  tab, and the fleet's next scan starts her.
 
 From here on: `NAME` and `TAG` are the name and bus `add` printed. `AGENT` is the output of
 `direnv exec PATH printenv DSMR_BUS_AGENT`, or her directory name when that is empty. `ROOT` is PATH
