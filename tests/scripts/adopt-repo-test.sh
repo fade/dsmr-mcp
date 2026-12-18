@@ -855,6 +855,7 @@ for bad_owner in a/b -x ''; do
     DSMR_GH=$GH_STUB adopt github --repo "$R" --owner "$bad_owner"
     try "an owner that is not a GitHub name is refused before gh runs: '$bad_owner'" "$(report)" \
         test "$RC" -eq 2 -a "$(calls)" -eq 0
+    try "the refusal is the owner check: '$bad_owner'" "$(report)" has "$ERR" "GitHub account or organization"
 done
 
 rm -f "$GH_STUB_LOG"

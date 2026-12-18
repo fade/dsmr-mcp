@@ -77,6 +77,7 @@ two fields is a setting:
   bus TAG           the fleet's bus, for the membership scripts
   map PATH          the fleet's map file, for the membership scripts
   recall on|off     start each session with DSMR_RECALL=1 (default off)
+  owner NAME        the GitHub account or organization for new repositories
 
 A # starts a comment. A line "# member NAME" is a disabled member: it is left
 out of the start, and stays a member of record. An older line holding only
