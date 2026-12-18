@@ -1120,5 +1120,39 @@ try "an unusable DSMR_START_SISTERS is refused by name" "rc=$RC out=$OUT" rc_is 
 try "the refusal names DSMR_START_SISTERS and the path" "$OUT" has "DSMR_START_SISTERS is $G/not-executable"
 try "the launcher refusal left the config alone" "" same "$(sha "$CFG/alpha.conf")" "$config_sha"
 
+fixture add-assign-bus-directory
+mkdir -p "$G/assign-dir"
+config_sha=$(sha "$CFG/alpha.conf")
+map_sha=$(sha "$MAP")
+FMI_ENV=(DSMR_ASSIGN_BUS="$G/assign-dir" DSMR_START_SISTERS="$STUBS/launcher" DSMR_SKIP_PREFLIGHT=1)
+fmi add alpha kappa
+try "a directory in DSMR_ASSIGN_BUS is refused" "rc=$RC out=$OUT" rc_is 1
+try "the refusal names DSMR_ASSIGN_BUS and the path" "$OUT" has "DSMR_ASSIGN_BUS is $G/assign-dir"
+try "the directory refusal left the config alone" "" same "$(sha "$CFG/alpha.conf")" "$config_sha"
+try "the directory refusal left the map alone" "" same "$(sha "$MAP")" "$map_sha"
+try "the directory refusal ran no launcher" "" absent "$FMT_LOGS/launcher.argv"
+
+note "add --no-launch needs no host check"
+fixture add-no-launch-no-hostcheck
+FMI_ENV=()
+fmi add alpha kappa --no-launch
+try "--no-launch records her with no host check anywhere" "rc=$RC out=$OUT" rc_is 0
+try "the config gains her line" "$(cat "$CFG/alpha.conf")" file_has "$CFG/alpha.conf" "kappa"
+try "the run reports no host check" "$OUT" has "hostcheck kappa none (--no-launch)"
+try "no launcher ran" "" absent "$FMT_LOGS/launcher.argv"
+
+note "add: a scanned repository in a subdirectory of the workspace"
+fixture add-scanned-subdir
+mkdir -p "$WS/sub"
+mv "$WS/kappa" "$WS/sub/kappa"
+printf 'bus alpha\ndir %s\nscan yes\nmap %s\n' "$WS/sub" "$MAP" >"$CFG/alpha.conf"
+config_sha=$(sha "$CFG/alpha.conf")
+fm add alpha "$WS/sub/kappa"
+try "add starts a repository in the fleet's subdirectory by absolute path" "rc=$RC out=$OUT" rc_is 0
+try "no config line is written for the subdirectory member" "$OUT" has "config kappa scanned"
+try "the subdirectory config is unchanged" "" same "$(sha "$CFG/alpha.conf")" "$config_sha"
+try "the launcher got her absolute path" "$(cat "$FMT_LOGS/launcher.argv" 2>/dev/null)" \
+    file_has "$FMT_LOGS/launcher.argv" "--no-scan --extra $WS/sub/kappa"
+
 printf '\n%d passed, %d failed\n' "$PASSED" "$FAILED"
 [[ $FAILED -eq 0 ]]

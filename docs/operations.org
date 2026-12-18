@@ -772,7 +772,8 @@ script prints one line per step:
 4. =hostcheck=: runs the host check, =preflight.sh=, found beside
    =fleet-member.sh=, else in the dsmr-mcp checkout under =$LISP_WORKSPACE=.
    =DSMR_PREFLIGHT= names another. When no host check is found, =add= stops
-   before writing anything, unless =DSMR_SKIP_PREFLIGHT=1= is set.
+   before writing anything, unless =DSMR_SKIP_PREFLIGHT=1= is set. With
+   =--no-launch= no host check is looked for or run.
 5. =launch=: opens the sister's tab, alone. The launcher, =start-sisters.sh=,
    is found the same way (=DSMR_START_SISTERS= names another). It opens the tab
    in the kitty OS window the command runs from, and skips a sister whose tab

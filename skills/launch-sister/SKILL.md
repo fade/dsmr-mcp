@@ -164,7 +164,8 @@ started, not announced: <name> on bus <tag>; she is up when RESUMED <name> arriv
   launches past it only on the operator's word.
 - When it finds no host check it stops before writing anything, naming where it looked: beside
   `fleet-member.sh`, then the dsmr-mcp checkout under `$LISP_WORKSPACE` (`DSMR_PREFLIGHT` names
-  another). `DSMR_SKIP_PREFLIGHT=1` is used only on the operator's word.
+  another). `DSMR_SKIP_PREFLIGHT=1` is used only on the operator's word. With `--no-launch` no
+  host check is looked for or run.
 - It refuses a repository the fleet's scan excludes, and one that lacks `.git` or `.planning`
   (Step 3 not done).
 

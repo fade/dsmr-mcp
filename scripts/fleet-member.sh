@@ -107,7 +107,7 @@ REPO is a name under $WORKSPACE, an absolute path, or a ~/ path.
   from a checkout and are not installed. DSMR_PREFLIGHT and DSMR_START_SISTERS
   name them explicitly, and a value that is not executable is refused. When no
   host check is found, add stops before writing anything; DSMR_SKIP_PREFLIGHT=1
-  launches without one.
+  launches without one. With --no-launch neither is looked for or run.
 
   --no-launch   record her and tag her, but open no tab
   --dry-run     print every step as "would ..." and change nothing
@@ -404,7 +404,7 @@ find_tool() {
     shift 2
     [[ $test == -x ]] && kind=executable || kind=readable
     if [[ -n ${!var:-} ]]; then
-        if [[ $test == -x && -x ${!var} && -f ${!var} ]] || [[ $test == -r && -r ${!var} ]]; then
+        if [[ -f ${!var} ]] && { [[ $test == -x && -x ${!var} ]] || [[ $test == -r && -r ${!var} ]]; }; then
             printf '%s\n' "${!var}"
             return 0
         fi
@@ -412,7 +412,7 @@ find_tool() {
         return 1
     fi
     for c in "$@"; do
-        if [[ $test == -x && -x $c && -f $c ]] || [[ $test == -r && -r $c ]]; then
+        if [[ -f $c ]] && { [[ $test == -x && -x $c ]] || [[ $test == -r && -r $c ]]; }; then
             printf '%s\n' "$c"
             return 0
         fi
@@ -456,13 +456,14 @@ cmd_add() {
     assign=$(find_tool DSMR_ASSIGN_BUS -r "$HOME/.claude/skills/fleet/assign-bus.sh" \
                  "$SELF_DIR/../skills/fleet/assign-bus.sh" "$CHECKOUT/skills/fleet/assign-bus.sh") ||
         fail "assign-bus.sh: $assign"
+    # Neither the launcher nor the host check is needed when no tab opens.
     if ((M_LAUNCH)); then
         launcher=$(find_tool DSMR_START_SISTERS -x "$SELF_DIR/start-sisters.sh" "$CHECKOUT/scripts/start-sisters.sh") ||
             fail "start-sisters.sh: $launcher"
-    fi
-    if [[ ${DSMR_SKIP_PREFLIGHT:-0} != 1 ]]; then
-        preflight=$(find_tool DSMR_PREFLIGHT -x "$SELF_DIR/preflight.sh" "$CHECKOUT/scripts/preflight.sh") ||
-            fail "no host check: $preflight. Set DSMR_PREFLIGHT, or DSMR_SKIP_PREFLIGHT=1 to launch without one"
+        if [[ ${DSMR_SKIP_PREFLIGHT:-0} != 1 ]]; then
+            preflight=$(find_tool DSMR_PREFLIGHT -x "$SELF_DIR/preflight.sh" "$CHECKOUT/scripts/preflight.sh") ||
+                fail "no host check: $preflight. Set DSMR_PREFLIGHT, or DSMR_SKIP_PREFLIGHT=1 to launch without one"
+        fi
     fi
 
     if ((M_DRY)); then
@@ -478,7 +479,9 @@ cmd_add() {
             printf 'would map %s none (the config has no map line)\n' "$name"
         fi
         printf 'would bus %s tag %s through %s\n' "$name" "$bus" "$assign"
-        if [[ -n $preflight ]]; then
+        if ((!M_LAUNCH)); then
+            printf 'would hostcheck %s none (--no-launch)\n' "$name"
+        elif [[ -n $preflight ]]; then
             printf 'would hostcheck %s with %s\n' "$name" "$preflight"
         else
             printf 'would hostcheck %s skipped (DSMR_SKIP_PREFLIGHT=1)\n' "$name"
@@ -521,6 +524,9 @@ cmd_add() {
         fi
     done <<<"$out"
     if [[ -n $skip ]]; then
+        if [[ $SCAN_KIND == member ]]; then
+            fail "$name: the bus tag was not set ($skip); nothing was launched. Fix that, then run add again: the scan names her and the map may already hold her"
+        fi
         fail "$name: the bus tag was not set ($skip); nothing was launched. Fix that, then run add again: the config and map already hold her"
     fi
     if ((rc != 0)); then
@@ -528,7 +534,9 @@ cmd_add() {
         fail "$name: assign-bus.sh exited $rc; nothing was launched"
     fi
 
-    if [[ -z $preflight ]]; then
+    if ((!M_LAUNCH)); then
+        printf 'hostcheck %s none (--no-launch)\n' "$name"
+    elif [[ -z $preflight ]]; then
         printf 'hostcheck %s skipped (DSMR_SKIP_PREFLIGHT=1)\n' "$name"
     else
         "$preflight" --fleet-dir "$FC_DIR" --repo "$REPO_DIR" || fail "$name: the host check failed, so she was NOT started. Clear the items above, or set DSMR_SKIP_PREFLIGHT=1 to launch anyway"
