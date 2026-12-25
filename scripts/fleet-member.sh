@@ -11,7 +11,8 @@
 #   fleet-member.sh -h | --help
 #
 # add puts one repository in the fleet: her config line, her row in the fleet's
-# map, her bus tag, the host check, and her tab, each step reported. It ends at
+# map, her bus tag, the host check, and her tab, each step reported. A
+# repository the fleet's scan starts gets every step but the config line. It ends at
 # "started, not announced": she is in the fleet when she announces herself on
 # the bus, not when her tab opens.
 #
@@ -35,7 +36,10 @@ FC_PROG=$PROG
 WORKSPACE=${LISP_WORKSPACE:-$HOME/SourceCode/lisp}
 WORKSPACE=${WORKSPACE%/}
 FLEET_CONFIG_DIR=${DSMR_FLEET_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/dsmr-mcp/fleet}
-CHECKOUT=$HOME/SourceCode/lisp/dsmr-mcp
+# The host check and the launcher run from the dsmr-mcp checkout in the
+# workspace when they are not beside this script: preflight.sh reads the
+# checkout it sits in, so an installed copy of it would not work.
+CHECKOUT=$WORKSPACE/dsmr-mcp
 
 SELF=$(readlink -f -- "${BASH_SOURCE[0]}")
 SELF_DIR=${SELF%/*}
@@ -59,7 +63,9 @@ REPO is a name under $WORKSPACE, an absolute path, or a ~/ path.
         she is up when RESUMED arrives from her. For a scanned member that
         remove excluded, add deletes her exclude line and her "# member" line
         in one write and reports that the scan starts her again; it starts
-        no tab itself.
+        no tab itself. For a repository the scan starts, add does every step
+        but the config line, since the scan already names her. A repository
+        the scan excludes is refused unless remove wrote its exclude.
 
   remove  comment her config line and mark her watch parked on every bus; the
           watcher stays. The map row stays, since a disabled member is still a
@@ -95,6 +101,14 @@ REPO is a name under $WORKSPACE, an absolute path, or a ~/ path.
           "# member NAME" is a disabled member; remove writes that form. A
           config line naming a linked worktree by absolute path needs no map
           row.
+
+  The host check (preflight.sh) and the launcher (start-sisters.sh) are found
+  beside this script, then in the dsmr-mcp checkout under $WORKSPACE; they run
+  from a checkout and are not installed. DSMR_PREFLIGHT and DSMR_START_SISTERS
+  name them explicitly, and a value that is not an executable file is refused.
+  When no host check is found, add stops before writing anything;
+  DSMR_SKIP_PREFLIGHT=1 launches without one. With --no-launch neither is
+  looked for or run.
 
   --no-launch   record her and tag her, but open no tab
   --dry-run     print every step as "would ..." and change nothing
@@ -216,15 +230,14 @@ config_entry() {
     fi
 }
 
-# refuse_scanned: stop when the fleet's scan already starts or excludes REPO_DIR.
-refuse_scanned() {
+# refuse_excluded: stop when the fleet's scan names REPO_DIR in an exclude line.
+refuse_excluded() {
     local x
     ((FC_SCAN)) || return 0
     [[ ${REPO_DIR%/*} == "$(readlink -m -- "$FC_DIR")" ]] || return 0
     for x in "${FC_EXCLUDES[@]}"; do
         [[ $x != "$REPO_NAME" ]] || fail "$REPO_NAME is excluded from the scan of $FC_DIR in $FLEET_CONFIG; remove the exclude line first"
     done
-    fail "$REPO_NAME is already started by the scan of $FC_DIR in $FLEET_CONFIG"
 }
 
 # scan_state: set SCAN_KIND for REPO_DIR to member (the scan starts her),
@@ -382,22 +395,32 @@ _map_add_locked() {
     MAP_RESULT=added
 }
 
-# find_assign_bus: print the bus tag script's path.
-find_assign_bus() {
-    local c
-    for c in "${DSMR_ASSIGN_BUS:-}" "$HOME/.claude/skills/fleet/assign-bus.sh" \
-             "$SELF_DIR/../skills/fleet/assign-bus.sh" "$CHECKOUT/skills/fleet/assign-bus.sh"; do
-        [[ -n $c && -r $c ]] && { printf '%s\n' "$c"; return 0; }
+# find_tool VAR TEST CANDIDATE...: print the path of a tool. When the variable
+# VAR names a path, that path is the answer if it is a regular file that passes
+# TEST (-x or -r), and is refused by name if not; it is never replaced by a
+# candidate. When VAR is empty, print the first CANDIDATE that is such a file.
+# On failure print the reason and return 1.
+find_tool() {
+    local var=$1 test=$2 c kind list="" sep=""
+    shift 2
+    [[ $test == -x ]] && kind="an executable file" || kind="a readable file"
+    if [[ -n ${!var:-} ]]; then
+        if [[ -f ${!var} ]] && { [[ $test == -x && -x ${!var} ]] || [[ $test == -r && -r ${!var} ]]; }; then
+            printf '%s\n' "${!var}"
+            return 0
+        fi
+        printf '%s is %s, which is not %s\n' "$var" "${!var}" "$kind"
+        return 1
+    fi
+    for c in "$@"; do
+        if [[ -f $c ]] && { [[ $test == -x && -x $c ]] || [[ $test == -r && -r $c ]]; }; then
+            printf '%s\n' "$c"
+            return 0
+        fi
+        list+=$sep$c
+        sep=", "
     done
-    return 1
-}
-
-# find_launcher: the fleet launcher, as worktree-sister.sh finds it.
-find_launcher() {
-    local c
-    for c in "${DSMR_START_SISTERS:-}" "$SELF_DIR/start-sisters.sh" "$CHECKOUT/scripts/start-sisters.sh"; do
-        [[ -n $c && -x $c ]] && { printf '%s\n' "$c"; return 0; }
-    done
+    printf 'not found at %s; set %s\n' "$list" "$var"
     return 1
 }
 
@@ -407,7 +430,7 @@ cmd_add() {
     resolve_repo "$M_REPO"
     is_sister_dir "$REPO_DIR" || fail "$REPO_DIR is not a sister (it lacks .git or .planning); adopt it first"
 
-    local name=$REPO_NAME bus=$FC_BUS entry assign launcher="" preflight line out rc=0 skip logdir
+    local name=$REPO_NAME bus=$FC_BUS entry assign launcher="" preflight="" line out rc=0 skip logdir
     # A fleet whose config turns recall on starts her with the mod's gate set.
     local recall_arg=""
     [[ $FC_RECALL != on ]] || recall_arg=--recall
@@ -425,29 +448,45 @@ cmd_add() {
         printf 'config %s exclude and disabled lines %s: the scan starts her again (it scans %s)\n' "$name" "$FC_RESULT" "$FC_DIR"
         return 0
     fi
-    refuse_scanned
+    refuse_excluded
 
     if [[ -n $FC_MAP ]]; then
         [[ -f $FC_MAP ]] || fail "map file missing: $FC_MAP"
         map_scan "$FC_MAP" || fail "$FC_MAP: no table under a \"* Members\" heading"
     fi
-    assign=$(find_assign_bus) || fail "assign-bus.sh not found; set DSMR_ASSIGN_BUS or deploy the fleet skill"
+    assign=$(find_tool DSMR_ASSIGN_BUS -r "$HOME/.claude/skills/fleet/assign-bus.sh" \
+                 "$SELF_DIR/../skills/fleet/assign-bus.sh" "$CHECKOUT/skills/fleet/assign-bus.sh") ||
+        fail "assign-bus.sh: $assign"
+    # Neither the launcher nor the host check is needed when no tab opens.
     if ((M_LAUNCH)); then
-        launcher=$(find_launcher) || fail "start-sisters.sh not found or not executable; set DSMR_START_SISTERS"
+        launcher=$(find_tool DSMR_START_SISTERS -x "$SELF_DIR/start-sisters.sh" "$CHECKOUT/scripts/start-sisters.sh") ||
+            fail "start-sisters.sh: $launcher"
+        if [[ ${DSMR_SKIP_PREFLIGHT:-0} != 1 ]]; then
+            preflight=$(find_tool DSMR_PREFLIGHT -x "$SELF_DIR/preflight.sh" "$CHECKOUT/scripts/preflight.sh") ||
+                fail "no host check: $preflight. DSMR_SKIP_PREFLIGHT=1 launches without one"
+        fi
     fi
-    preflight=${DSMR_PREFLIGHT:-$SELF_DIR/preflight.sh}
-    [[ -x $preflight ]] || preflight=$CHECKOUT/scripts/preflight.sh
 
     if ((M_DRY)); then
         fc_member_state "$FLEET_CONFIG" "$WORKSPACE" "$entry"
-        printf 'would config %s active (now %s) in %s\n' "$name" "$FC_STATE" "$FLEET_CONFIG"
+        if [[ $SCAN_KIND == member ]]; then
+            printf 'would config %s scanned: the scan of %s starts her, so no line is written\n' "$name" "$FC_DIR"
+        else
+            printf 'would config %s active (now %s) in %s\n' "$name" "$FC_STATE" "$FLEET_CONFIG"
+        fi
         if [[ -n $FC_MAP ]]; then
             printf 'would map %s row in %s\n' "$name" "$FC_MAP"
         else
             printf 'would map %s none (the config has no map line)\n' "$name"
         fi
         printf 'would bus %s tag %s through %s\n' "$name" "$bus" "$assign"
-        printf 'would hostcheck %s with %s\n' "$name" "$preflight"
+        if ((!M_LAUNCH)); then
+            printf 'would hostcheck %s none (--no-launch)\n' "$name"
+        elif [[ -n $preflight ]]; then
+            printf 'would hostcheck %s with %s\n' "$name" "$preflight"
+        else
+            printf 'would hostcheck %s skipped (DSMR_SKIP_PREFLIGHT=1)\n' "$name"
+        fi
         if ((M_LAUNCH)); then
             printf 'would launch %s with %s%s\n' "$name" "$launcher" "${recall_arg:+ $recall_arg}"
         else
@@ -456,8 +495,13 @@ cmd_add() {
         return 0
     fi
 
-    fc_set_member_state "$FLEET_CONFIG" "$WORKSPACE" "$entry" active || exit 1
-    printf 'config %s %s\n' "$name" "$FC_RESULT"
+    if [[ $SCAN_KIND == member ]]; then
+        # A member line beside the scan is what sisters.sh refuses.
+        printf 'config %s scanned: the scan of %s starts her, so no line is written\n' "$name" "$FC_DIR"
+    else
+        fc_set_member_state "$FLEET_CONFIG" "$WORKSPACE" "$entry" active || exit 1
+        printf 'config %s %s\n' "$name" "$FC_RESULT"
+    fi
 
     if [[ -n $FC_MAP ]]; then
         map_add "$FC_MAP" "$name" "$REPO_DIR" "$bus" || exit 1
@@ -481,6 +525,9 @@ cmd_add() {
         fi
     done <<<"$out"
     if [[ -n $skip ]]; then
+        if [[ $SCAN_KIND == member ]]; then
+            fail "$name: the bus tag was not set ($skip); nothing was launched. Fix that, then run add again: the scan names her and the map may already hold her"
+        fi
         fail "$name: the bus tag was not set ($skip); nothing was launched. Fix that, then run add again: the config and map already hold her"
     fi
     if ((rc != 0)); then
@@ -488,13 +535,13 @@ cmd_add() {
         fail "$name: assign-bus.sh exited $rc; nothing was launched"
     fi
 
-    if [[ ${DSMR_SKIP_PREFLIGHT:-0} == 1 ]]; then
+    if ((!M_LAUNCH)); then
+        printf 'hostcheck %s none (--no-launch)\n' "$name"
+    elif [[ -z $preflight ]]; then
         printf 'hostcheck %s skipped (DSMR_SKIP_PREFLIGHT=1)\n' "$name"
-    elif [[ -x $preflight ]]; then
+    else
         "$preflight" --fleet-dir "$FC_DIR" --repo "$REPO_DIR" || fail "$name: the host check failed, so she was NOT started. Clear the items above, or set DSMR_SKIP_PREFLIGHT=1 to launch anyway"
         printf 'hostcheck %s ok\n' "$name"
-    else
-        printf 'hostcheck %s none (no host check at %s)\n' "$name" "$preflight"
     fi
 
     if ((!M_LAUNCH)); then
@@ -849,6 +896,7 @@ cmd_list() {
     printf 'stagger %s\n' "${FC_STAGGER:-default}"
     printf 'bus %s\n' "$FC_BUS"
     printf 'map %s\n' "${FC_MAP:-none}"
+    printf 'owner %s\n' "${FC_OWNER:-none}"
     for n in "${MEM_NAMES[@]}"; do
         printf '%-9s %-24s %s\n' "${MEM_STATE[$n]}" "$n" "${MEM_PATH[$n]}"
     done

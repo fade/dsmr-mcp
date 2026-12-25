@@ -726,15 +726,15 @@ check-worktree-sister:
 
 ## install-adopt-repo: publish the repository adoption script with the libraries and hooks it reaches for.
 ##
-##   adopt-repo.sh goes to $(BINDIR). planning-bucket.sh and release-paths.sh go
-##   to $(LIBDIR), and the four commit hooks to $(LIBDIR)/githooks, which is
+##   adopt-repo.sh goes to $(BINDIR). planning-bucket.sh, release-paths.sh, and
+##   fleet-config.sh go to $(LIBDIR), and the four commit hooks to $(LIBDIR)/githooks, which is
 ##   where the installed script looks for them (BINDIR is assumed to be
 ##   $$(PREFIX)/bin). The leader deploys it after review. Every file is written
 ##   under a temporary name and moved into place.
 install-adopt-repo:
 	@set -e; \
 	mkdir -p "$(BINDIR)" "$(LIBDIR)/githooks"; \
-	for lib in planning-bucket.sh release-paths.sh; do \
+	for lib in planning-bucket.sh release-paths.sh fleet-config.sh; do \
 	  cp "scripts/$$lib" "$(LIBDIR)/.$$lib.tmp"; \
 	  chmod 644 "$(LIBDIR)/.$$lib.tmp"; \
 	  mv -f "$(LIBDIR)/.$$lib.tmp" "$(LIBDIR)/$$lib"; \
@@ -759,6 +759,7 @@ check-adopt-repo:
 	@for pair in "scripts/adopt-repo.sh:$(BINDIR)/adopt-repo.sh" \
 	             "scripts/planning-bucket.sh:$(LIBDIR)/planning-bucket.sh" \
 	             "scripts/release-paths.sh:$(LIBDIR)/release-paths.sh" \
+	             "scripts/fleet-config.sh:$(LIBDIR)/fleet-config.sh" \
 	             "scripts/githooks/dsmr-workproduct-lint.sh:$(LIBDIR)/githooks/dsmr-workproduct-lint.sh" \
 	             "scripts/githooks/dsmr-shell-lint.sh:$(LIBDIR)/githooks/dsmr-shell-lint.sh" \
 	             "scripts/githooks/commit-msg:$(LIBDIR)/githooks/commit-msg" \

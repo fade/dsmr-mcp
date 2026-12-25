@@ -16,7 +16,8 @@ description: "Add one repository to a running fleet from the leader's terminal a
   forms `fleet-member.sh` accepts. Resolve it to one absolute spelling and use that everywhere below.
 - `--disposition D` is `ours`, `contributing` or `forked`.
 - `--new` scaffolds PATH first; PATH must not exist yet.
-- `--github` creates a private GitHub repository for a repository of ours.
+- `--github` creates a private GitHub repository for a repository of ours, under the fleet's
+  `owner` when its config names one.
 
 Every command runs from the leader's terminal. Nothing here restarts the leader or another sister.
 
@@ -129,9 +130,11 @@ Each command below prints one line per act. A non-zero exit stops the run with i
 
 **Ours, with `--github` only:**
 
-- `~/.local/bin/adopt-repo.sh github --repo PATH` creates a private repository and pushes to it.
-  It needs `origin no` and exactly one commit, and runs `gh` once. A refusal by `gh` or by the
-  classifier stops the run; never run it again by another route.
+- `~/.local/bin/adopt-repo.sh github --repo PATH --fleet LEADER` creates a private repository and
+  pushes to it. It creates it under the owner LEADER's config names, or under the account `gh` is
+  signed in to when it names none; `--owner NAME` overrides both. Report the `owner` line it
+  prints. It needs `origin no` and at least one commit, and runs `gh` once. A refusal by `gh` or by
+  the classifier stops the run; never run it again by another route.
 
 **Contributing:** `link`, `gsd`, `hooks` and `prove-load`, and nothing else.
 
@@ -145,7 +148,8 @@ issue, a pull request, or her history.
 ~/.local/bin/fleet-member.sh add LEADER PATH
 ```
 
-It writes her line in `LEADER.conf` (uncommenting a disabled one), adds her row to the fleet's map
+It writes her line in `LEADER.conf` (uncommenting a disabled one, and writing none for a
+repository the fleet's scan starts: `config NAME scanned`), adds her row to the fleet's map
 when the config names one, sets her bus tag in her `.envrc` through `assign-bus.sh`, runs the host
 check, and opens her tab alone. The tag write also leaves an `.envrc.bak.*` beside her `.envrc`;
 that is the one write this step makes in her repository. A run that launched ends:
@@ -154,12 +158,18 @@ that is the one write this step makes in her repository. A run that launched end
 started, not announced: <name> on bus <tag>; she is up when RESUMED <name> arrives
 ```
 
-- A `bus <name> SKIP ...` line stops it before the launch. The config and map already hold her, so
-  fix the cause and run `add` again; it reports her line as `already active`.
+- A `bus <name> SKIP ...` line stops it before the launch. The config and map steps have run, so
+  fix the cause and run `add` again; it reports her line as `already active`, or `scanned` for a
+  repository the scan starts.
 - A failed host check stops it before the launch. Clear what it lists. `DSMR_SKIP_PREFLIGHT=1`
   launches past it only on the operator's word.
-- It refuses a repository the fleet's scan already starts or excludes, and one that lacks `.git` or
-  `.planning` (Step 3 not done).
+- When it finds no host check it stops before writing anything, naming where it looked: beside
+  `fleet-member.sh`, then the dsmr-mcp checkout under `$LISP_WORKSPACE` (`DSMR_PREFLIGHT` names
+  another). `DSMR_SKIP_PREFLIGHT=1` is used only on the operator's word. With `--no-launch` no
+  host check is looked for or run.
+- It refuses a repository the fleet's scan excludes, and one that lacks `.git` or `.planning`
+  (Step 3 not done). An exclude that `remove` wrote is the exception: `add` deletes it, opens no
+  tab, and the fleet's next scan starts her.
 
 From here on: `NAME` and `TAG` are the name and bus `add` printed. `AGENT` is the output of
 `direnv exec PATH printenv DSMR_BUS_AGENT`, or her directory name when that is empty. `ROOT` is PATH
@@ -263,7 +273,7 @@ operator drops her.
 | 1 | `--new`: `project-scaffold`; else PATH is a repository | PATH missing (no `--new`), or present (with `--new`) |
 | 2 | re-root, `project-doctor` assess then repair, re-root home | no disposition, a refused one, `unresolved:` |
 | 3 | `adopt-repo.sh` steps the disposition allows | any non-zero exit |
-| 4 | `fleet-member.sh add LEADER PATH` | `SKIP`, host check, refusal |
+| 4 | `fleet-member.sh add LEADER PATH` | `SKIP`, host check failed or not found, refusal |
 | 5 | her selector and her probe's `bus=` both read TAG | any mismatch |
 | 6 | `bus-roster` enroll with her full id | (never: a refused enroll is not a failure) |
 | 7 | `RESUMED` seq, then a live, heard, unparked probe | report `started, not announced` |

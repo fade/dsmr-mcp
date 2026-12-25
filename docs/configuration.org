@@ -86,8 +86,10 @@ variable.
 | =DSMR_GIT_EXCLUSION_JS=        | The session hook whose pattern list =adopt-repo.sh lists= compares with the record; skipped when absent or when =node= is not on =PATH= | =~/.claude/scripts/git-exclusion.js= | =scripts/adopt-repo.sh= |
 | =DSMR_CORE=                    | Server image =adopt-repo.sh lists= runs the record report in | =$DSMR_HOME/current/core/dsmr.core= | =scripts/adopt-repo.sh= |
 | =DSMR_GH=                      | The =gh= executable =adopt-repo.sh github= runs; a value that is not executable exits 3 | the =gh= on =PATH= | =scripts/adopt-repo.sh= |
-| =DSMR_FLEET_CONFIG_DIR=        | Directory holding the [[*Fleet config files][fleet config files]] | =${XDG_CONFIG_HOME:-~/.config}/dsmr-mcp/fleet= | =scripts/sisters.sh=, =scripts/fleet-member.sh=, =scripts/worktree-sister.sh= |
-| =DSMR_ASSIGN_BUS=              | =assign-bus.sh= that =fleet-member.sh add= runs to set a sister's bus tag | =~/.claude/skills/fleet/assign-bus.sh=, else the checkout's =skills/fleet/assign-bus.sh= | =scripts/fleet-member.sh= |
+| =DSMR_FLEET_CONFIG_DIR=        | Directory holding the [[*Fleet config files][fleet config files]] | =${XDG_CONFIG_HOME:-~/.config}/dsmr-mcp/fleet= | =scripts/sisters.sh=, =scripts/fleet-member.sh=, =scripts/worktree-sister.sh=, =scripts/adopt-repo.sh= |
+| =DSMR_ASSIGN_BUS=              | =assign-bus.sh= that =fleet-member.sh add= runs to set a sister's bus tag; a set value that is not a readable file is refused | =~/.claude/skills/fleet/assign-bus.sh=, else the checkout's =skills/fleet/assign-bus.sh= | =scripts/fleet-member.sh= |
+| =DSMR_PREFLIGHT=               | The host check =fleet-member.sh add= runs before the launch; a set value that is not an executable file is refused | =preflight.sh= beside =fleet-member.sh=, else =$LISP_WORKSPACE/dsmr-mcp/scripts/preflight.sh=; when neither exists, =add= stops before writing anything unless =DSMR_SKIP_PREFLIGHT=1= or =--no-launch= | =scripts/fleet-member.sh= |
+| =DSMR_START_SISTERS=           | The fleet launcher, =start-sisters.sh=. =fleet-member.sh= refuses a set value that is not an executable file; =worktree-sister.sh= ignores one that is not executable and tries its defaults | =fleet-member.sh=: =start-sisters.sh= beside it, else =$LISP_WORKSPACE/dsmr-mcp/scripts/start-sisters.sh=. =worktree-sister.sh=: beside it, else =~/SourceCode/lisp/dsmr-mcp/scripts/start-sisters.sh=. =sisters.sh=: =~/SourceCode/lisp/dsmr-mcp/scripts/start-sisters.sh= | =scripts/fleet-member.sh=, =scripts/worktree-sister.sh=, =scripts/sisters.sh= |
 | =DSMR_BUS_WATCH=               | =dsmr-bus-watch= that =fleet-member.sh= runs to park, reap, and probe, and that =worktree-sister.sh teardown= probes with | =dsmr-bus-watch= on =PATH= (=fleet-member.sh=); =~/.local/bin/dsmr-bus-watch= (=worktree-sister.sh=) | =scripts/fleet-member.sh=, =scripts/worktree-sister.sh= |
 
 Every pool and worker setting above is read when the process starts, not when
@@ -225,6 +227,7 @@ naming the file and the line number, such as
 | =stagger= | =MIN-MAX=: seconds between session starts, whole numbers, minimum first, such as =3-10= | the launcher's own default                     | At most once                                                         |
 | =bus=     | The fleet's bus, which the membership scripts tag and probe                     | the leader's name: the file name without =.conf= | At most once; letters, digits, dots, underscores, and hyphens, starting with a letter or digit |
 | =map=     | The fleet's map file, an absolute or =~/= path                                   | none                                            | At most once                                                         |
+| =owner=   | The GitHub account or organization =adopt-repo.sh github --fleet= creates a member's repository under | none: the account =gh= is signed in to | At most once; letters, digits, and hyphens, starting and ending with a letter or digit |
 
 Settings may sit anywhere in the file. A fleet stops before anything starts
 when:

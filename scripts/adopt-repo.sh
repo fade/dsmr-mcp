@@ -13,7 +13,9 @@
 #   trust       set the repository's folder trust in a Claude Code config file
 #   gitignore   remove machine-local lines from a tracked .gitignore on a branch
 #   first-commit  make the first commit of a repository that has none
-#   github      create a private GitHub repository for the repository
+#   github      create a private GitHub repository for the repository, under the
+#               owner --owner names, else the owner line of the fleet config
+#               --fleet names, else the account gh is signed in to
 #
 # Every subcommand reads the repository's disposition from the line
 # `export DSMR_PROJECT_DISPOSITION=<value>` in its .envrc, never sourcing it and
@@ -54,6 +56,9 @@ source_lib() {
 }
 source_lib planning-bucket.sh
 source_lib release-paths.sh
+source_lib fleet-config.sh
+# shellcheck disable=SC2034  # read by the fleet-config.sh functions
+FC_PROG=$PROGNAME
 
 usage() {
     cat <<EOF
@@ -91,6 +96,10 @@ Subcommands:
                       [--subject S]
   github              create a private GitHub repository from R and push it. Ours
                       only, with no origin and at least one commit; gh runs once.
+                      The owner is --owner NAME, else the owner line of the config
+                      --fleet LEADER names, else gh's own default (the account it
+                      is signed in to). The owner is printed before gh runs.
+                      [--owner NAME] [--fleet LEADER]
 
 Options:
   --repo R            repository (default: the one containing the working directory)
@@ -98,13 +107,16 @@ Options:
   --lines-from F      file with one .gitignore pattern per line (gitignore)
   --branch NAME       branch for the .gitignore fix (default: local-ignores)
   --subject S         first-commit subject (default: chore: initial commit)
+  --owner NAME        GitHub account or organization for github
+  --fleet LEADER      read the owner from LEADER.conf in the fleet config directory
   -h, --help          this text
 
 The disposition comes from R's .envrc (DSMR_PROJECT_DISPOSITION); record it with
 project-doctor first.
 
 Environment: DSMR_GSD_TOOLS, DSMR_QUICKLISP_SETUP, DSMR_PROVE_LOAD_TIMEOUT,
-DSMR_GIT_EXCLUSION_JS, DSMR_GIT_EXCLUDE_TEMPLATE, DSMR_CORE, SBCL, DSMR_GH.
+DSMR_GIT_EXCLUSION_JS, DSMR_GIT_EXCLUDE_TEMPLATE, DSMR_CORE, SBCL, DSMR_GH,
+DSMR_FLEET_CONFIG_DIR, LISP_WORKSPACE.
 
 Exit status: 0 done, 1 refused or failed, 2 usage error, 3 environment
 unsupported, 4 the system loaded from outside the repository.
@@ -700,7 +712,7 @@ cmd_first_commit() {
 # Create a private GitHub repository from REPO with gh, once. Only the exit
 # status of gh is read; its own output stays for the operator.
 cmd_github() {
-    local gh status=0
+    local owner_arg=$1 fleet=$2 gh status=0 owner="" origin="" conf ws name
     [[ $DISPOSITION == ours ]] ||
         refuse "$REPO is $DISPOSITION; a GitHub repository is created for repositories of ours only"
     ! git -C "$REPO" remote get-url origin >/dev/null 2>&1 ||
@@ -712,16 +724,34 @@ cmd_github() {
     else
         gh=$(command -v gh) || unsupported "gh not found on PATH; install it or set DSMR_GH"
     fi
-    "$gh" repo create "${REPO##*/}" --private --source "$REPO" --remote origin --push || status=$?
+    if [[ -n $owner_arg ]]; then
+        owner=$owner_arg
+        origin="from --owner"
+    elif [[ -n $fleet ]]; then
+        ws=${LISP_WORKSPACE:-$HOME/SourceCode/lisp}
+        ws=${ws%/}
+        conf=${DSMR_FLEET_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/dsmr-mcp/fleet}/$fleet.conf
+        [[ -f $conf && -r $conf ]] || usage_error "no fleet config at $conf for --fleet $fleet"
+        fc_read "$conf" "$ws" || exit 2
+        owner=$FC_OWNER
+        origin="from fleet $fleet, $conf"
+    fi
+    if [[ -n $owner ]]; then
+        printf 'owner %s (%s)\n' "$owner" "$origin"
+    else
+        printf 'owner none: gh creates it under the account it is signed in to\n'
+    fi
+    name=${owner:+$owner/}${REPO##*/}
+    "$gh" repo create "$name" --private --source "$REPO" --remote origin --push || status=$?
     if ((status != 0)); then
         printf '%s: gh refused (exit %s); nothing was retried\n' "$PROGNAME" "$status" >&2
         exit 1
     fi
-    printf 'created private GitHub repository %s\n' "${REPO##*/}"
+    printf 'created private GitHub repository %s\n' "$name"
 }
 
 main() {
-    local sub="" repo_arg="" system="" config="" lines="" branch="" subject=""
+    local sub="" repo_arg="" system="" config="" lines="" branch="" subject="" owner="" fleet=""
     (($#)) || { usage >&2; exit 2; }
     case $1 in
         -h|--help) usage; exit 0 ;;
@@ -730,8 +760,18 @@ main() {
     esac
     while (($#)); do
         case $1 in
-            --repo=*|--system=*|--claude-config=*|--lines-from=*|--branch=*|--subject=*)
+            --repo=*|--system=*|--claude-config=*|--lines-from=*|--branch=*|--subject=*|--owner=*|--fleet=*)
                 set -- "${1%%=*}" "${1#*=}" "${@:2}"; continue ;;
+            --owner)
+                [[ $sub == github ]] || usage_error "--owner applies to github only"
+                (($# >= 2)) || usage_error "$1 needs a value"
+                fc_valid_owner "$2" || usage_error "--owner takes a GitHub account or organization name of letters, digits, and hyphens: '$2'"
+                owner=$2; shift 2 ;;
+            --fleet)
+                [[ $sub == github ]] || usage_error "--fleet applies to github only"
+                (($# >= 2)) || usage_error "$1 needs a value"
+                [[ $2 =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || usage_error "--fleet takes a leader name: '$2'"
+                fleet=$2; shift 2 ;;
             --lines-from|--branch)
                 [[ $sub == gitignore ]] || usage_error "$1 applies to gitignore only"
                 (($# >= 2)) || usage_error "$1 needs a value"
@@ -760,7 +800,7 @@ main() {
         trust)      cmd_trust "$config" ;;
         gitignore)  cmd_gitignore "$lines" "$branch" ;;
         first-commit) cmd_first_commit "$subject" ;;
-        github)     cmd_github ;;
+        github)     cmd_github "$owner" "$fleet" ;;
         link)       cmd_link ;;
         gsd)        cmd_gsd ;;
         hooks)      cmd_hooks ;;

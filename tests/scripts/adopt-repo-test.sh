@@ -778,6 +778,8 @@ DSMR_GH=$GH_STUB adopt github --repo "$R"
 try "github calls the stub once for a repository of ours" "$(report)" test "$RC" -eq 0 -a "$(calls)" -eq 1
 try "the call asks for a private repository named for the directory" "$(cat "$GH_STUB_LOG")" \
     has_all "$GH_STUB_LOG" "repo create ghours" "--private" "--source $R" "--remote origin"
+try "github with no owner keeps the old argv" "$(cat "$GH_STUB_LOG")" \
+    grep -q '^repo create ghours --private ' "$GH_STUB_LOG"
 try "the stub's argv file exists (the stub, not the real gh, ran)" "" test -s "$GH_STUB_LOG"
 
 for d in forked contributing; do
@@ -808,6 +810,84 @@ try "a gh refusal means exactly one gh call" "$(cat "$GH_STUB_LOG")" test "$(cal
 
 DSMR_GH=$WORK/stub/absent-gh adopt github --repo "$R"
 try "an unusable DSMR_GH exits 3" "$(report)" rc_has 3 "$ERR" "absent-gh"
+
+note "github owner"
+FLEETDIR=$XDG_CONFIG_HOME/dsmr-mcp/fleet
+mkdir -p "$FLEETDIR"
+first_gh_line() { head -n 1 "$GH_STUB_LOG"; }
+# gh_once_starts PREFIX: the last run succeeded and made one gh call whose line starts with PREFIX.
+gh_once_starts() { [[ $RC -eq 0 && $(calls) -eq 1 && $(first_gh_line) == "$1"* ]]; }
+# refused_before_gh FILE STRING: the last run exited 2 with STRING in FILE and made no gh call.
+refused_before_gh() { rc_has 2 "$1" "$2" && [[ $(calls) -eq 0 ]]; }
+
+rm -f "$GH_STUB_LOG"
+R=$(mkrepo ghowner ours)
+DSMR_GH=$GH_STUB adopt github --repo "$R" --owner acme-org
+try "github creates the repository under the owner --owner names" "$(report) $(cat "$GH_STUB_LOG" 2>/dev/null)" \
+    test "$RC" -eq 0 -a "$(calls)" -eq 1 -a "$(first_gh_line)" = "repo create acme-org/ghowner --private --source $R --remote origin --push"
+try "the owner run says where the repository went" "$(report)" \
+    has_all "$OUT" "created private GitHub repository acme-org/ghowner" "owner acme-org"
+
+printf 'owner acme-fleet\n' >"$FLEETDIR/tfleet.conf"
+printf 'bus tfleet2\n' >"$FLEETDIR/tfleet2.conf"
+R=$(mkrepo ghfleet ours)
+rm -f "$GH_STUB_LOG"
+DSMR_GH=$GH_STUB adopt github --repo "$R" --fleet tfleet
+try "github takes the owner from the fleet config --fleet names" "$(report) $(cat "$GH_STUB_LOG" 2>/dev/null)" \
+    gh_once_starts "repo create acme-fleet/ghfleet --private"
+
+R=$(mkrepo ghfleetwin ours)
+rm -f "$GH_STUB_LOG"
+DSMR_GH=$GH_STUB adopt github --repo "$R" --fleet tfleet --owner acme-org
+try "--owner wins over the fleet config" "$(report) $(cat "$GH_STUB_LOG" 2>/dev/null)" \
+    gh_once_starts "repo create acme-org/ghfleetwin --private"
+
+R=$(mkrepo ghfleetnone ours)
+rm -f "$GH_STUB_LOG"
+DSMR_GH=$GH_STUB adopt github --repo "$R" --fleet tfleet2
+try "a fleet config with no owner line leaves gh's default" "$(report) $(cat "$GH_STUB_LOG" 2>/dev/null)" \
+    gh_once_starts "repo create ghfleetnone --private"
+try "a fleet config with no owner line says owner none" "$(report)" has "$OUT" "owner none"
+
+R=$(mkrepo ghownerbad ours)
+for bad_owner in a/b -x ''; do
+    rm -f "$GH_STUB_LOG"
+    DSMR_GH=$GH_STUB adopt github --repo "$R" --owner "$bad_owner"
+    try "an owner that is not a GitHub name is refused before gh runs: '$bad_owner'" "$(report)" \
+        test "$RC" -eq 2 -a "$(calls)" -eq 0
+    try "the refusal is the owner check: '$bad_owner'" "$(report)" has "$ERR" "GitHub account or organization"
+done
+
+rm -f "$GH_STUB_LOG"
+DSMR_GH=$GH_STUB adopt github --repo "$R" --fleet nosuch
+try "a missing fleet config is refused" "$(report)" \
+    refused_before_gh "$ERR" "$FLEETDIR/nosuch.conf"
+
+printf 'owner bad/name\n' >"$FLEETDIR/badowner.conf"
+DSMR_GH=$GH_STUB adopt github --repo "$R" --fleet badowner
+try "a malformed owner line is refused" "$(report)" \
+    refused_before_gh "$ERR" "badowner.conf:1:"
+
+printf 'owner one\nowner two\n' >"$FLEETDIR/twoowner.conf"
+DSMR_GH=$GH_STUB adopt github --repo "$R" --fleet twoowner
+try "a second owner line is refused" "$(report)" \
+    refused_before_gh "$ERR" "second owner"
+
+DSMR_GH=$GH_STUB adopt check --repo "$R" --owner acme-org
+try "--owner applies to github only" "$(report)" rc_has 2 "$ERR" "github only"
+
+note "github owner from an installed copy"
+PFX=$WORK/prefix
+make -s -C "$REPO_ROOT" install-adopt-repo PREFIX="$PFX" BINDIR="$PFX/bin" LIBDIR="$PFX/lib/dsmr-mcp" >/dev/null 2>&1
+try "install-adopt-repo carries fleet-config.sh into the library directory" "" \
+    cmp -s "$REPO_ROOT/scripts/fleet-config.sh" "$PFX/lib/dsmr-mcp/fleet-config.sh"
+try "check-adopt-repo reports fleet-config.sh matching" "" \
+    has_all <(make -s -C "$REPO_ROOT" check-adopt-repo PREFIX="$PFX" BINDIR="$PFX/bin" LIBDIR="$PFX/lib/dsmr-mcp" 2>&1) "match: $PFX/lib/dsmr-mcp/fleet-config.sh"
+R=$(mkrepo ghinstalled ours)
+rm -f "$GH_STUB_LOG"
+DSMR_GH=$GH_STUB run "$PFX/bin/adopt-repo.sh" github --repo "$R" --owner acme-org
+try "the installed adopt-repo.sh finds fleet-config.sh under ../lib/dsmr-mcp" "$(report)" \
+    test "$RC" -eq 0 -a "$(calls)" -eq 1
 unset GH_STUB_LOG
 
 printf '\n%s passed, %s failed\n' "$PASSED" "$FAILED"

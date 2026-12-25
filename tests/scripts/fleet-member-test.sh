@@ -990,5 +990,169 @@ try "a disabled member is shown" "$OUT" has "disabled  lambda"
 fm list alpha extra
 try "list takes only a fleet name" "rc=$RC" rc_is 2
 
+note "add: a new repository the fleet's scan covers"
+scan_fixture add-scanned
+config_sha=$(sha "$CFG/alpha.conf")
+fm add alpha kappa
+try "add starts a new repository the fleet's scan covers" "rc=$RC out=$OUT" rc_is 0
+try "no config line is written for a scanned repository" "$OUT" has "config kappa scanned"
+try "the config is unchanged" "" same "$(sha "$CFG/alpha.conf")" "$config_sha"
+try "her map row is added" "$(cat "$MAP")" file_has "$MAP" "=kappa="
+try "her bus tag is set" "$(cat "$WS/kappa/.envrc")" file_has "$WS/kappa/.envrc" 'DSMR_BUS_SELECTOR:-alpha}'
+try "the host check named the fleet directory and her" "$(cat "$FMT_LOGS/preflight.argv" 2>/dev/null)" \
+    file_has "$FMT_LOGS/preflight.argv" "--fleet-dir $WS --repo $WS/kappa"
+try "the launcher got --no-scan --extra her repository" "$(cat "$FMT_LOGS/launcher.argv" 2>/dev/null)" \
+    file_has "$FMT_LOGS/launcher.argv" "--no-scan --extra $WS/kappa --no-stagger --session-log"
+try "a scanned add ends started, not announced" "$OUT" \
+    last_line_is "started, not announced: kappa on bus alpha; she is up when RESUMED kappa arrives"
+
+scan_fixture add-scanned-dry
+config_sha=$(sha "$CFG/alpha.conf")
+map_sha=$(sha "$MAP")
+envrc_sha=$(sha "$WS/kappa/.envrc" 2>/dev/null || echo none)
+fm add alpha kappa --dry-run
+try "add --dry-run for a scanned repository writes nothing" "rc=$RC out=$OUT" rc_is 0
+try "the dry run plans the scanned config step" "$OUT" has "would config kappa scanned"
+try "the dry run left the config alone" "" same "$(sha "$CFG/alpha.conf")" "$config_sha"
+try "the dry run left the map alone" "" same "$(sha "$MAP")" "$map_sha"
+try "the dry run left her .envrc alone" "" same "$(sha "$WS/kappa/.envrc" 2>/dev/null || echo none)" "$envrc_sha"
+try "the dry run ran no launcher" "" absent "$FMT_LOGS/launcher.argv"
+try "the dry run ran no host check" "" absent "$FMT_LOGS/preflight.argv"
+
+scan_fixture add-excluded
+config_sha=$(sha "$CFG/alpha.conf")
+fm add alpha mu
+try "add still refuses a repository the scan excludes" "rc=$RC out=$OUT" test "$RC" -ne 0 -a "${OUT#*excluded from the scan}" != "$OUT"
+try "the excluded refusal left the config alone" "" same "$(sha "$CFG/alpha.conf")" "$config_sha"
+try "the excluded refusal ran no launcher" "" absent "$FMT_LOGS/launcher.argv"
+
+note "list: the owner setting"
+fixture list-owner
+fm list alpha
+try "list shows the owner setting" "$OUT" has "owner none"
+printf 'owner acme-org\n' >>"$CFG/alpha.conf"
+fm list alpha
+try "list shows the owner the config names" "$OUT" has "owner acme-org"
+printf 'owner a/b\n' >"$CFG/alpha.conf"
+fm list alpha
+try "a malformed owner line stops list" "rc=$RC out=$OUT" test "$RC" -eq 2 -a "${OUT#*owner takes}" != "$OUT"
+printf 'owner one\nowner two\n' >"$CFG/alpha.conf"
+fm list alpha
+try "a second owner line stops list" "rc=$RC out=$OUT" test "$RC" -eq 2 -a "${OUT#*second owner}" != "$OUT"
+
+note "add from an installed copy"
+PFX=$WORK/prefix
+make -s -C "$REPO_ROOT" install-fleet-member PREFIX="$PFX" BINDIR="$PFX/bin" LIBDIR="$PFX/lib/dsmr-mcp" >/dev/null 2>&1
+INSTALLED=$PFX/bin/fleet-member.sh
+# fmi ARGS...: run the installed copy with the fixture's settings and no
+# DSMR_PREFLIGHT or DSMR_START_SISTERS beyond those in the environment (FMI_ENV).
+FMI_ENV=()
+fmi() {
+    OUT=$(env LISP_WORKSPACE="$WS" DSMR_FLEET_CONFIG_DIR="$CFG" DSMR_ASSIGN_BUS="$ASSIGN_BUS" \
+          DSMR_BUS_WATCH="$STUBS/dsmr-bus-watch" DSMR_BRINGUP_LOG_ROOT="$G/bringup" \
+          "${FMI_ENV[@]}" bash "$INSTALLED" "$@" 2>&1)
+    RC=$?
+}
+plant_checkout_tools() {
+    mkdir -p "$WS/dsmr-mcp/scripts"
+    cp "$STUBS/preflight" "$WS/dsmr-mcp/scripts/preflight.sh"
+    cp "$STUBS/launcher" "$WS/dsmr-mcp/scripts/start-sisters.sh"
+    chmod 755 "$WS/dsmr-mcp/scripts/preflight.sh" "$WS/dsmr-mcp/scripts/start-sisters.sh"
+}
+
+fixture add-installed
+plant_checkout_tools
+FMI_ENV=()
+fmi add alpha kappa
+try "an installed add runs the host check and the launcher from the workspace checkout" "rc=$RC out=$OUT" rc_is 0
+try "the checkout's host check named the fleet directory and her" "$(cat "$FMT_LOGS/preflight.argv" 2>/dev/null)" \
+    file_has "$FMT_LOGS/preflight.argv" "--fleet-dir $WS --repo $WS/kappa"
+try "the checkout's launcher got --no-scan --extra her repository" "$(cat "$FMT_LOGS/launcher.argv" 2>/dev/null)" \
+    file_has "$FMT_LOGS/launcher.argv" "--no-scan --extra $WS/kappa"
+try "the installed add reports the host check ok" "$OUT" has "hostcheck kappa ok"
+try "the installed add reports the launch ok" "$OUT" has "launch kappa ok"
+
+fixture add-no-hostcheck
+FMI_ENV=(DSMR_START_SISTERS="$STUBS/launcher")
+config_sha=$(sha "$CFG/alpha.conf")
+map_sha=$(sha "$MAP")
+envrc_sha=$(sha "$WS/kappa/.envrc")
+fmi add alpha kappa
+try "with no host check anywhere add stops before writing" "rc=$RC out=$OUT" rc_is 1
+try "the stop names the beside-the-script path" "$OUT" has "$PFX/bin/preflight.sh"
+try "the stop names the checkout path" "$OUT" has "$WS/dsmr-mcp/scripts/preflight.sh"
+try "the stop names DSMR_PREFLIGHT" "$OUT" has "DSMR_PREFLIGHT"
+try "the stop names DSMR_SKIP_PREFLIGHT" "$OUT" has "DSMR_SKIP_PREFLIGHT"
+try "the stop left the config alone" "" same "$(sha "$CFG/alpha.conf")" "$config_sha"
+try "the stop left the map alone" "" same "$(sha "$MAP")" "$map_sha"
+try "the stop left her .envrc alone" "" same "$(sha "$WS/kappa/.envrc")" "$envrc_sha"
+try "the stop ran no launcher" "" absent "$FMT_LOGS/launcher.argv"
+fmi add alpha kappa --dry-run
+try "the dry run stops the same way" "rc=$RC out=$OUT" rc_is 1
+
+fixture add-skip-hostcheck
+FMI_ENV=(DSMR_START_SISTERS="$STUBS/launcher" DSMR_SKIP_PREFLIGHT=1)
+fmi add alpha kappa
+try "DSMR_SKIP_PREFLIGHT=1 still launches without a host check" "rc=$RC out=$OUT" rc_is 0
+try "the skip is reported" "$OUT" has "hostcheck kappa skipped (DSMR_SKIP_PREFLIGHT=1)"
+try "the skipped run still launched" "$(cat "$FMT_LOGS/launcher.argv" 2>/dev/null)" exists "$FMT_LOGS/launcher.argv"
+
+fixture add-bad-preflight
+plant_checkout_tools
+: >"$G/not-executable"
+chmod 644 "$G/not-executable"
+config_sha=$(sha "$CFG/alpha.conf")
+FMI_ENV=(DSMR_PREFLIGHT="$G/not-executable")
+fmi add alpha kappa
+try "an unusable DSMR_PREFLIGHT is refused by name" "rc=$RC out=$OUT" rc_is 1
+try "the refusal names DSMR_PREFLIGHT and the path" "$OUT" has "DSMR_PREFLIGHT is $G/not-executable"
+try "the preflight refusal left the config alone" "" same "$(sha "$CFG/alpha.conf")" "$config_sha"
+try "the preflight refusal ran no launcher" "" absent "$FMT_LOGS/launcher.argv"
+
+fixture add-bad-launcher
+plant_checkout_tools
+: >"$G/not-executable"
+chmod 644 "$G/not-executable"
+config_sha=$(sha "$CFG/alpha.conf")
+FMI_ENV=(DSMR_START_SISTERS="$G/not-executable")
+fmi add alpha kappa
+try "an unusable DSMR_START_SISTERS is refused by name" "rc=$RC out=$OUT" rc_is 1
+try "the refusal names DSMR_START_SISTERS and the path" "$OUT" has "DSMR_START_SISTERS is $G/not-executable"
+try "the launcher refusal left the config alone" "" same "$(sha "$CFG/alpha.conf")" "$config_sha"
+
+fixture add-assign-bus-directory
+mkdir -p "$G/assign-dir"
+config_sha=$(sha "$CFG/alpha.conf")
+map_sha=$(sha "$MAP")
+FMI_ENV=(DSMR_ASSIGN_BUS="$G/assign-dir" DSMR_START_SISTERS="$STUBS/launcher" DSMR_SKIP_PREFLIGHT=1)
+fmi add alpha kappa
+try "a directory in DSMR_ASSIGN_BUS is refused" "rc=$RC out=$OUT" rc_is 1
+try "the refusal names DSMR_ASSIGN_BUS and the path" "$OUT" has "DSMR_ASSIGN_BUS is $G/assign-dir"
+try "the directory refusal left the config alone" "" same "$(sha "$CFG/alpha.conf")" "$config_sha"
+try "the directory refusal left the map alone" "" same "$(sha "$MAP")" "$map_sha"
+try "the directory refusal ran no launcher" "" absent "$FMT_LOGS/launcher.argv"
+
+note "add --no-launch needs no host check"
+fixture add-no-launch-no-hostcheck
+FMI_ENV=()
+fmi add alpha kappa --no-launch
+try "--no-launch records her with no host check anywhere" "rc=$RC out=$OUT" rc_is 0
+try "the config gains her line" "$(cat "$CFG/alpha.conf")" file_has "$CFG/alpha.conf" "kappa"
+try "the run reports no host check" "$OUT" has "hostcheck kappa none (--no-launch)"
+try "no launcher ran" "" absent "$FMT_LOGS/launcher.argv"
+
+note "add: a scanned repository in a subdirectory of the workspace"
+fixture add-scanned-subdir
+mkdir -p "$WS/sub"
+mv "$WS/kappa" "$WS/sub/kappa"
+printf 'bus alpha\ndir %s\nscan yes\nmap %s\n' "$WS/sub" "$MAP" >"$CFG/alpha.conf"
+config_sha=$(sha "$CFG/alpha.conf")
+fm add alpha "$WS/sub/kappa"
+try "add starts a repository in the fleet's subdirectory by absolute path" "rc=$RC out=$OUT" rc_is 0
+try "no config line is written for the subdirectory member" "$OUT" has "config kappa scanned"
+try "the subdirectory config is unchanged" "" same "$(sha "$CFG/alpha.conf")" "$config_sha"
+try "the launcher got her absolute path" "$(cat "$FMT_LOGS/launcher.argv" 2>/dev/null)" \
+    file_has "$FMT_LOGS/launcher.argv" "--no-scan --extra $WS/sub/kappa"
+
 printf '\n%d passed, %d failed\n' "$PASSED" "$FAILED"
 [[ $FAILED -eq 0 ]]

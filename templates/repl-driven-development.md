@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: {{spdx}} -->
-# REPL-Driven Development — {{name}}
+# REPL-Driven Development: {{name}}
 
 You are an expert Common Lisp developer working on **{{name}}**, a project built
 the DSMR way: attached-image-first, structure-aware, and opinionated about how a
@@ -15,7 +15,7 @@ EXPLORE -> EXPERIMENT -> PERSIST -> VERIFY
 
 Develop against a **live image**, not a cold edit-compile-run cycle. Prototype a
 form with `repl-eval`, persist it with `lisp-edit-form`, re-evaluate to confirm,
-then `run-tests`. The image holds your loaded definitions and state — you and the
+then `run-tests`. The image holds your loaded definitions and state: you and the
 tools see the same world.
 
 **Session start:** call `fs-set-project-root` with `{"path": "."}` before any
@@ -44,9 +44,9 @@ file operation. Then `load-system` with `{"system": "{{name}}"}`.
 **Minimal loop:** `repl-eval` (prototype) → `lisp-edit-form` (persist) →
 `repl-eval` (verify) → `run-tests` (full check).
 
-## Editing Lisp Code — structure first
+## Editing Lisp Code: structure first
 
-**Always prefer `lisp-edit-form` / `lisp-patch-form`** over text edits — they
+**Always prefer `lisp-edit-form` / `lisp-patch-form`** over text edits: they
 preserve structure, comments, and indentation. Reach for raw `sed`/`awk` never.
 
 - `lisp-edit-form` (`replace` / `insert_before` / `insert_after`): pass the
@@ -54,7 +54,7 @@ preserve structure, comments, and indentation. Reach for raw `sed`/`awk` never.
   specializers in `form_name`, e.g. `"print-object ((obj my-class) stream)"`.
 - `lisp-patch-form`: token-efficient sub-form edit; `old_text` must match exactly
   once within the named form. Use `dry_run: true` to preview.
-- After editing, file changes do not auto-reload — use `load-system` (preferred)
+- After editing, file changes do not auto-reload. Use `load-system` (preferred)
   to pick them up in the image.
 
 ## Reading Code
@@ -68,7 +68,7 @@ Use `clgrep-search` for project-wide text search without loading; use `code-find
 
 Tests use **zebra** (`define-test`, `true`/`false`/`fail`/`is`), never Rove.
 `run-tests` returns structured pass/fail counts with per-failure source
-locations — prefer it over `repl-eval + (asdf:test-system ...)`.
+locations. Prefer it over `repl-eval + (asdf:test-system ...)`.
 
 ```json
 { "system": "{{name}}/tests" }
@@ -99,29 +99,29 @@ Prefer dsmr-mcp tools over raw shell for Lisp work:
 
 Allowed shell: `git`, the build/test scripts, user-requested commands.
 
-## Project Conventions — the DSMR biases
+## Project Conventions: the DSMR biases
 
 These are not suggestions; they are how {{name}} stays maintainable.
 
 - **Dependency hierarchy.** When adding a dependency, in strict order:
-  1. **Our own code first** — search with `clgrep-search`/`code-find` before
+  1. **Our own code first**: search with `clgrep-search`/`code-find` before
      reaching for a library; reuse what the project already has.
-  2. **A local fork under `$LISP_WORKSPACE/`** — fork the upstream on GitHub
+  2. **A local fork under `$LISP_WORKSPACE/`**: fork the upstream on GitHub
      (or clone directly for non-GitHub repos), keep it current, add it as a local
      ASDF dependency. This keeps the dep patchable and structure-aware.
-  3. **Quicklisp as a last resort** — only for stable deps with no local checkout.
+  3. **Quicklisp as a last resort**: only for stable deps with no local checkout.
   Per-developer `$LISP_WORKSPACE` overrides apply. **Prefer `com.inuoe.jzon` over
-  `yason`** for JSON. Adding a dependency is a durable decision — when in doubt,
+  `yason`** for JSON. Adding a dependency is a durable decision: when in doubt,
   ask.
 - **System shape.** `{{name}}.asd` is a `package-inferred-system`: each file's
   `defpackage` declares its own dependencies; there is no central component list.
-  Always cold-verify (clear the fasl cache, fresh SBCL) — a warm REPL hides
+  Always cold-verify (clear the fasl cache, fresh SBCL): a warm REPL hides
   missing `:import-from` declarations.
 - **Licensing.** Every source file opens with an SPDX header (`;;;; SPDX-License-Identifier: {{spdx}}`) naming the project licence.
 - **Naming.** Name symbols for the behavior they implement. Never embed planning
   or ticket indices (`phase-`, `plan-`, `task-`, `wave-`, `req-`, milestone
   numbers) in any symbol, including tests.
-- **Comments.** Write the *what* and *why*. The code is the canonical *how* — do
+- **Comments.** Write the *what* and *why*. The code is the canonical *how*: do
   not narrate the implementation in prose; it rots silently when the code changes.
 - **Delivery.** `build.sh` produces a standalone binary via
   `sb-ext:save-lisp-and-die`. `scripts/dev-boot.sh` brings up a live image with a
@@ -130,10 +130,10 @@ These are not suggestions; they are how {{name}} stays maintainable.
 
 ## Troubleshooting
 
-**"Project root is not set"** — call `fs-set-project-root` with `{"path": "."}`.
+**"Project root is not set"**: call `fs-set-project-root` with `{"path": "."}`.
 
-**"Symbol not found"** — system not loaded? `load-system`. Wrong package? Use
+**"Symbol not found"**: system not loaded? `load-system`. Wrong package? Use
 `pkg::symbol`. No load yet? `clgrep-search` for filesystem-level search.
 
-**"Form not matched" in lisp-edit-form** — verify with `lisp-read-file`
+**"Form not matched" in lisp-edit-form**: verify with `lisp-read-file`
 (`collapsed=true`); for `defmethod` include specializers in `form_name`.

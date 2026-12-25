@@ -746,7 +746,7 @@ sister's =RESUMED= announcement has arrived on the bus *and* its liveness probe
 reads live, heard, not parked, and with its bus verbs present. Anything less is
 reported as =started, not announced=, with the probe line. =--new= scaffolds
 =PATH= first, and =--github= creates a private GitHub repository for a
-repository of ours.
+repository of ours, under the fleet's =owner= when its config names one.
 
 A tab that opened proves nothing. A new session can stop at Claude Code's
 folder-trust question or at the =.envrc= question, or come up with no MCP server
@@ -762,15 +762,22 @@ fleet-member.sh add my-fleet alpha
 script prints one line per step:
 
 1. =config=: writes the sister's member line in the fleet's config, or
-   uncomments a =#alpha= line.
+   uncomments a =#alpha= line. For a repository the fleet's scan starts, it
+   writes nothing and prints =config alpha scanned: ...=.
 2. =map=: adds a row for the sister to the Members table of the fleet's map,
    when the config has a =map= line.
 3. =bus=: sets the bus tag in the sister's =.envrc= through =assign-bus.sh=.
    This is the only write into the sister's repository, and it leaves an
    =.envrc.bak.*= file beside the =.envrc=.
-4. =hostcheck=: runs the host check.
-5. =launch=: opens the sister's tab, alone. The launcher opens the tab in the
-   kitty OS window the command runs from.
+4. =hostcheck=: runs the host check, =preflight.sh=, found beside
+   =fleet-member.sh=, else in the dsmr-mcp checkout under =$LISP_WORKSPACE=.
+   =DSMR_PREFLIGHT= names another. When no host check is found, =add= stops
+   before writing anything, unless =DSMR_SKIP_PREFLIGHT=1= is set. With
+   =--no-launch= no host check is looked for or run.
+5. =launch=: opens the sister's tab, alone. The launcher, =start-sisters.sh=,
+   is found the same way (=DSMR_START_SISTERS= names another). It opens the tab
+   in the kitty OS window the command runs from, and skips a sister whose tab
+   is already open.
 
 A run that launched ends with:
 
@@ -782,11 +789,14 @@ The sister is in the fleet once its =RESUMED alpha= message arrives on the
 fleet's bus.
 
 =add= refuses a repository that lacks =.git= or =.planning= (adopt it first),
-and one that the fleet's scan already starts or excludes. Two failures stop it
-before the launch, with the config and the map already holding the sister:
+and one that the fleet's scan excludes, unless =remove= wrote that exclude:
+then =add= deletes the exclude and =# member= lines, opens no tab, and the
+fleet's next scan starts the sister. Two failures stop it before the launch,
+after the =config= and =map= steps have run:
 
 - A =bus alpha SKIP ...= line: the bus tag was not set. Fix the cause and run
-  =add= again; its =config= line then reads =already active=.
+  =add= again; its =config= line then reads =already active=, or =scanned=
+  for a repository the scan starts.
 - A failed host check. Clear what it lists, or set =DSMR_SKIP_PREFLIGHT=1= to
   launch past it.
 
@@ -990,7 +1000,7 @@ also writes the local exclude that =link= and =first-commit= require.
 | =trust [--claude-config F]=               | ours, forked        | Sets the repository's folder-trust flag in the Claude Code config (default =~/.claude.json=) after a mode 600 backup. Changes that one value and prints no content. Nothing locks the file, so a write by a running session between the last comparison and the rename is still lost |
 | =gitignore --lines-from F [--branch NAME]= | ours, forked       | On a new branch (default =local-ignores=), removes the given lines from the tracked =.gitignore=, or removes the file when only comments remain, as one commit. Each line must already be in the local exclude. Returns to the starting branch and never pushes |
 | =first-commit [--subject S]=              | ours, forked        | Commits the working tree of a repository with no commit, under the subject =chore: initial commit= unless =--subject= names another. Refuses when a staged path matches an ignore rule, or when an untracked path matches the git template's exclude file (or =DSMR_GIT_EXCLUDE_TEMPLATE=) or one of the apparatus paths =.envrc= and =.dsmr-slynk.port=, and is not yet ignored. The exclude record is not read |
-| =github=                                  | ours                | Creates a private GitHub repository with =gh= and pushes to it. Needs a commit and no =origin= remote. Runs =gh= once and never retries                        |
+| =github [--owner NAME] [--fleet LEADER]=  | ours                | Creates a private GitHub repository with =gh= and pushes to it. The owner is =--owner=, else the =owner= line of =LEADER.conf=, else the account =gh= is signed in to, and is printed before =gh= runs. Needs a commit and no =origin= remote. Runs =gh= once and never retries |
 
 =check= prints =planning= as =tracked=, =link=, =wrong-target=,
 =real-directory=, or =missing=; =hooks NAME= as =installed=, =missing=, or
