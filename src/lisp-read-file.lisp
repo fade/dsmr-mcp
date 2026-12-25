@@ -20,7 +20,13 @@
                 #:cst-node-start
                 #:cst-node-end
                 #:cst-node-start-line
-                #:cst-node-end-line)
+                #:cst-node-end-line
+                #:parse-stop-line
+                #:parse-stop-column
+                #:parse-stop-reason
+                #:foreign-syntax-sub-char
+                #:foreign-syntax-line
+                #:reader-note)
   (:import-from #:dsmr-mcp/src/fs
                 #:read-file-string)
   (:import-from #:dsmr-mcp/src/project-root
@@ -291,41 +297,66 @@ matches the form text, or the form is an in-package."
           (when pkg
             (setf *package* pkg)))))))
 
+(defun %add-reader-facts (meta stop assumed-reads)
+  "Record in META where the parse stopped and which undefined # syntax it assumed.
+A key is set only when there is something to report."
+  (when stop
+    (setf (gethash "parse_stopped" meta) t
+          (gethash "parse_stopped_line" meta) (parse-stop-line stop)
+          (gethash "parse_stopped_column" meta) (parse-stop-column stop)
+          (gethash "parse_stopped_reason" meta) (parse-stop-reason stop)))
+  (when assumed-reads
+    (setf (gethash "assumed_reads" meta)
+          (map 'vector
+               (lambda (read)
+                 (let ((entry (make-hash-table :test #'equal)))
+                   (setf (gethash "sub_character" entry)
+                         (string (foreign-syntax-sub-char read))
+                         (gethash "line" entry) (foreign-syntax-line read))
+                   entry))
+               assumed-reads))))
+
 (defun %format-lisp-file (text name-scanner content-scanner &key readtable source-path)
   "Parse TEXT as Lisp source and return (values display meta).
-name-scanner and content-scanner are compiled cl-ppcre scanners or NIL."
+name-scanner and content-scanner are compiled cl-ppcre scanners or NIL.
+The display ends with a bracketed line when the parse stopped early or read
+undefined # syntax by assumption."
   (multiple-value-bind (source-lines comment-lines blank-lines)
       (%line-stats text)
-    (let* ((nodes (parse-top-level-forms text
-                                         :readtable readtable
-                                         :source-path source-path))
-           (line-width (%line-number-width source-lines))
-           (expanded 0)
-           (total-forms 0)
-           (*package* *package*))
-      (let ((display
-             (with-output-to-string (out)
-               (dolist (node nodes)
-                 (cond
-                   ((%comment-node-p node)
-                    ;; Omit comment nodes from collapsed view.
-                    nil)
-                   ((and (typep node 'cst-node)
-                         (eq (cst-node-kind node) :expr))
-                    (incf total-forms)
-                    (multiple-value-bind (rendered expanded-p)
-                        (%format-one-node node name-scanner content-scanner line-width)
-                      (when expanded-p (incf expanded))
-                      (write-string (%ensure-trailing-newline rendered) out))
-                    ;; Track in-package for correct symbol printing.
-                    (%update-package-from-form (cst-node-value node))))))))
-        (let ((meta (make-hash-table :test #'equal)))
-          (setf (gethash "total_forms" meta) total-forms
-                (gethash "expanded_forms" meta) expanded
-                (gethash "comment_lines" meta) comment-lines
-                (gethash "blank_lines" meta) blank-lines
-                (gethash "source_lines" meta) source-lines)
-          (values display meta))))))
+    (multiple-value-bind (nodes unparsed-from stop assumed-reads)
+        (parse-top-level-forms text
+                               :readtable readtable
+                               :source-path source-path)
+      (declare (ignore unparsed-from))
+      (let* ((line-width (%line-number-width source-lines))
+             (expanded 0)
+             (total-forms 0)
+             (*package* *package*)
+             (display
+               (with-output-to-string (out)
+                 (dolist (node nodes)
+                   (cond
+                     ((%comment-node-p node)
+                      ;; Omit comment nodes from collapsed view.
+                      nil)
+                     ((and (typep node 'cst-node)
+                           (eq (cst-node-kind node) :expr))
+                      (incf total-forms)
+                      (multiple-value-bind (rendered expanded-p)
+                          (%format-one-node node name-scanner content-scanner line-width)
+                        (when expanded-p (incf expanded))
+                        (write-string (%ensure-trailing-newline rendered) out))
+                      ;; Track in-package for correct symbol printing.
+                      (%update-package-from-form (cst-node-value node)))))
+                 (format out "~@[[~A]~%~]" (reader-note stop assumed-reads))))
+             (meta (make-hash-table :test #'equal)))
+        (setf (gethash "total_forms" meta) total-forms
+              (gethash "expanded_forms" meta) expanded
+              (gethash "comment_lines" meta) comment-lines
+              (gethash "blank_lines" meta) blank-lines
+              (gethash "source_lines" meta) source-lines)
+        (%add-reader-facts meta stop assumed-reads)
+        (values display meta)))))
 
 ;;;; -------------------------------------------------------------------------
 ;;;; Raw mode (collapsed=false) -- line slicing
@@ -371,6 +402,11 @@ When COLLAPSED is T and SOURCE-PATH has a Lisp extension:
   shown in full.  NAME-PATTERN / CONTENT-PATTERN (cl-ppcre) expand matching forms.
   mode is \"lisp-collapsed\" or \"lisp-snippet\" (when a pattern matched).
   meta keys: total_forms, expanded_forms, comment_lines, blank_lines, source_lines.
+  When the reader could not get past something, the text ends with a line saying
+  where and why, and meta also has parse_stopped, parse_stopped_line,
+  parse_stopped_column, and parse_stopped_reason.  When an undefined #
+  sub-character was read with one string by assumption, the same line says so, and
+  meta has assumed_reads: a vector of tables with sub_character and line.
 
 When COLLAPSED is NIL:
   Lines are sliced by OFFSET (0-based, default 0) and LIMIT (default 500).
