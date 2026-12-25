@@ -22,8 +22,7 @@
   (:import-from #:dsmr-mcp/src/cst
                 #:cst-node-start
                 #:cst-node-end
-                #:cst-node-value
-                #:reader-note)
+                #:cst-node-value)
   (:import-from #:dsmr-mcp/src/fs
                 #:write-file-string-atomically)
   (:import-from #:dsmr-mcp/src/project-root
@@ -31,6 +30,8 @@
   (:import-from #:dsmr-mcp/src/lisp-edit-form-core
                 #:%locate-target-form
                 #:%check-forms-below-still-read
+                #:%read-one-form
+                #:%edit-note
                 #:%normalize-paths
                 #:%whitespace-char-p)
   (:import-from #:dsmr-mcp/src/package-context
@@ -125,8 +126,9 @@ provide more surrounding context to match exactly once"
 ;;;; Post-patch structural validation (fail-hard, no repair)
 ;;;; -------------------------------------------------------------------------
 
-(defun %validate-form-parseable (form-text)
-  "Validate that FORM-TEXT parses as a single complete Lisp form.
+(defun %validate-with-standard-reader (form-text)
+  "Validate that FORM-TEXT reads as a single complete form with the standard reader.
+Used when the file is read through a named readtable.
 Does NOT attempt parinfer repair (D-08: fail hard, write nothing).
 Signals PATCH-OPERATION-ERROR when the text does not parse correctly.
 A #. form reads as an inert READ-TIME-EVAL object and is never evaluated."
@@ -155,6 +157,35 @@ A #. form reads as an inert READ-TIME-EVAL object and is never evaluated."
 The form could not be parsed after replacement. No changes were written to disk."
                                e))))))
 
+(defun %validate-form-parseable (form-text readtable)
+  "Validate that FORM-TEXT is a single complete form.
+The source reader checks it and the FOREIGN-SYNTAX objects in it are returned.
+When READTABLE is given, naming the readtable the file is read through, the
+standard reader checks it instead and NIL is returned.
+Does NOT attempt parinfer repair (D-08: fail hard, write nothing).
+
+Signals PATCH-OPERATION-ERROR otherwise, with the place in FORM-TEXT where the
+source reader stopped.  No place is given when READTABLE is, when FORM-TEXT holds
+no form, or when what follows the form is readable: another form or a comment."
+  (if readtable
+      (progn (%validate-with-standard-reader form-text) nil)
+      (multiple-value-bind (problem kind assumed-reads end) (%read-one-form form-text "the patched form")
+        (cond
+          ((eq kind :empty)
+           (error 'patch-operation-error :reason "patch produced an empty form"))
+          ((or (member kind '(:multiple-forms :trailing-text))
+               (and end (find-if-not #'%whitespace-char-p form-text :start end)))
+           (error 'patch-operation-error
+                  :reason (format nil "patch produced malformed form text ~
+(trailing content after the form~@[, at ~A~])"
+                                  (and (eq kind :trailing-text) problem))))
+          (problem
+           (error 'patch-operation-error
+                  :reason (format nil "patch produced invalid Lisp, at ~A. ~
+The form could not be parsed after replacement. No changes were written to disk."
+                                  problem)))
+          (t assumed-reads)))))
+
 ;;;; -------------------------------------------------------------------------
 ;;;; Public API
 ;;;; -------------------------------------------------------------------------
@@ -179,7 +210,8 @@ Notification failures never propagate to the caller.
 Returns:
   On dry-run: a hash-table with would_change/original/preview/path/operation,
               and optionally reader_note, which says where the parse of the file
-              stopped early or what unknown # syntax it read by assumption.
+              stopped early or what undefined # syntax was read by assumption, in
+              the file or in the patched form.
   On apply:   (values updated-text changed-p)"
   (multiple-value-bind (abs rel original nodes target target-snippet file-package-name
                         unparsed-from stop assumed-reads)
@@ -190,10 +222,11 @@ Returns:
     (declare (ignore file-package-name unparsed-from))
     (multiple-value-bind (updated modified-form)
         (%apply-patch-operation original target old-text new-text)
-      (let ((would-change (not (string= original updated))))
+      (let ((would-change (not (string= original updated)))
+            (patched-reads nil))
         ;; Structural validation: only when the content actually changes.
         (when would-change
-          (%validate-form-parseable modified-form)
+          (setf patched-reads (%validate-form-parseable modified-form readtable))
           (handler-case
               (%check-forms-below-still-read original updated nodes
                                              (cst-node-end target)
@@ -212,7 +245,8 @@ Returns:
                    (gethash "preview"      ht) modified-form
                    (gethash "path"         ht) (namestring abs)
                    (gethash "operation"    ht) "patch")
-             (let ((note (reader-note stop assumed-reads)))
+             (let ((note (%edit-note stop assumed-reads
+                                     "the patched form" patched-reads)))
                (when note
                  (setf (gethash "reader_note" ht) note)))
              ht))

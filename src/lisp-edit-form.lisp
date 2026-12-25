@@ -20,8 +20,7 @@
   (:use #:cl)
   (:import-from #:dsmr-mcp/src/cst
                 #:cst-node-start
-                #:cst-node-end
-                #:reader-note)
+                #:cst-node-end)
   (:import-from #:dsmr-mcp/src/fs
                 #:write-file-string-atomically)
   (:import-from #:dsmr-mcp/src/project-root
@@ -31,6 +30,8 @@
   (:import-from #:dsmr-mcp/src/lisp-edit-form-core
                 #:%locate-target-form
                 #:%check-forms-below-still-read
+                #:%read-one-form
+                #:%edit-note
                 #:%normalize-paths
                 #:%whitespace-char-p)
   (:import-from #:dsmr-mcp/src/package-context
@@ -118,11 +119,13 @@ A #. form reads as an inert READ-TIME-EVAL object and is never evaluated."
        (or (find #\; text)
            (search "#|" text))))
 
-(defun %try-parse-content (text)
-  "Try to read TEXT as a single top-level form under lenient package handling.
+(defun %try-standard-parse-content (text)
+  "Try to read TEXT as a single top-level form with the standard reader.
+Used when the file is read through a named readtable.
 Returns TEXT on success, or (values nil error kind) on failure.
 
-KIND is :multiple-forms when TEXT holds more than one top-level form, and
+KIND is :multiple-forms when TEXT holds more than one top-level form,
+:trailing-text when the text after the first form cannot be read, and
 :unreadable for every other failure. It lets the caller tell a missing
 delimiter, which a parinfer repair can fix, from a payload that is simply not
 one form, which it cannot.
@@ -138,7 +141,7 @@ A #. form reads as an inert READ-TIME-EVAL object and is never evaluated."
                (read-from-string text nil :eof)
              (when (eq form :eof)
                (if (%comment-only-p text)
-                   (return-from %try-parse-content text)
+                   (return-from %try-standard-parse-content text)
                    (error "content is empty")))
              ;; Check for trailing content after the first form.
              (let* ((len (length text))
@@ -146,32 +149,52 @@ A #. form reads as an inert READ-TIME-EVAL object and is never evaluated."
                                                      text :start pos)
                                     len)))
                (when (< rest-start len)
-                 ;; Multiple forms: try reading the rest to confirm.
-                 (handler-case
-                     (multiple-value-bind (form2 ignored)
-                         (read-from-string text nil :eof :start rest-start :end len)
-                       (declare (ignore ignored))
-                       (unless (eq form2 :eof)
-                         (setf kind :multiple-forms)
-                         (error "content must contain exactly one top-level form")))
-                   (end-of-file () nil)
-                   (reader-error () nil))))
+                 (let ((form2 (handler-case
+                                  (read-from-string text nil :eof :start rest-start)
+                                ((or end-of-file reader-error) (e)
+                                  (setf kind :trailing-text)
+                                  (error e)))))
+                   (unless (eq form2 :eof)
+                     (setf kind :multiple-forms)
+                     (error "content must contain exactly one top-level form")))))
              text)))
       (error (e)
         (values nil e kind)))))
 
-(defun validate-and-repair-content (content &optional package-name source-path)
+(defun %try-parse-content (text readtable &optional (text-name "the new text"))
+  "Try to read TEXT as a single top-level form.
+The source reader reads it, or the standard reader when READTABLE is given.
+TEXT-NAME is what a message calls TEXT.
+
+Returns (values TEXT nil nil assumed-reads) on success, or (values nil error
+kind) on failure.  KIND is as %READ-ONE-FORM gives it, or as
+%TRY-STANDARD-PARSE-CONTENT does when READTABLE is given.  ASSUMED-READS is then
+always NIL, since the standard reader assumes nothing."
+  (if readtable
+      (%try-standard-parse-content text)
+      (multiple-value-bind (problem kind assumed-reads) (%read-one-form text text-name)
+        (if problem
+            (values nil problem kind)
+            (values text nil nil assumed-reads)))))
+
+(defun validate-and-repair-content (content &optional package-name source-path readtable)
   "Ensure CONTENT is a single valid top-level form.
 
-If it parses cleanly, return (values content nil).
+The source reader checks CONTENT.  When READTABLE is given, naming the readtable
+the file is read through, the standard reader checks it instead, and CONTENT that
+needs that readtable's own syntax is refused.
+
+If it parses cleanly, return (values content nil assumed-reads).
 If it fails due to missing closing parens, attempt repair via apply-indent-mode
-and return (values repaired-content parinfer-warning-string) when repair succeeds.
+and return (values repaired-content parinfer-warning-string assumed-reads) when
+repair succeeds.  ASSUMED-READS lists the FOREIGN-SYNTAX objects in the
+content, and is always NIL when READTABLE is given.
 Signals an error when both the original and the repaired content fail to parse.
 
-Content holding more than one top-level form is refused outright rather than
-handed to parinfer. Parinfer closes forms from indentation, so on a multi-form
-payload it answers confidently and wrongly, and the caller gets a corrupted
-write reported as a success instead of a refusal.
+Content holding more than one top-level form, or unreadable text after its form,
+is refused outright rather than handed to parinfer. Parinfer closes forms from
+indentation, so on a multi-form payload it answers confidently and wrongly, and
+the caller gets a corrupted write reported as a success instead of a refusal.
 
 Comment-only content (no readable form, has ';' or '#|') is accepted verbatim
 with a nil second value.
@@ -181,18 +204,21 @@ a 'parinfer_warning' field in the result, so the agent sees what was auto-repair
   (declare (ignore package-name source-path))
   (when (%comment-only-p content)
     (return-from validate-and-repair-content (values content nil)))
-  (multiple-value-bind (result err kind)
-      (%try-parse-content content)
+  (multiple-value-bind (result err kind assumed-reads)
+      (%try-parse-content content readtable)
     (cond
-      (result (values result nil))
+      (result (values result nil assumed-reads))
       ((eq kind :multiple-forms)
        (error "content parse error: ~A. Send one form per call; use a second ~
 call, or insert_after, to add the next one." err))
+      ((eq kind :trailing-text)
+       (error "content parse error: the text after the form cannot be read: ~A" err))
       (t
        ;; Attempt parinfer repair.
        (let ((repaired (apply-indent-mode content)))
-         (multiple-value-bind (repaired-result repaired-err)
-             (%try-parse-content repaired)
+         (multiple-value-bind (repaired-result repaired-err repaired-kind repaired-reads)
+             (%try-parse-content repaired readtable "the repaired text")
+           (declare (ignore repaired-kind))
            (cond
              (repaired-result
               (log-event :info "lisp.edit.form" "auto-repair" "success"
@@ -201,7 +227,8 @@ call, or insert_after, to add the next one." err))
                 (values repaired-result
                         (format nil "~D closing delimiter~:P ~
 ~[were~;was~:;were~] added by parinfer"
-                                added-count added-count))))
+                                added-count added-count)
+                        repaired-reads)))
              (t
               (error "content parse error: ~A (repair also failed: ~A)"
                      err repaired-err)))))))))
@@ -349,8 +376,8 @@ Notification failures never propagate to the caller.
 Returns:
   On dry-run: a hash-table with would_change/original/preview/path/operation
               and optionally parinfer_warning, and reader_note, which says
-              where the parse of the file stopped early or what unknown # syntax
-              it read by assumption.
+              where the parse of the file stopped early or what undefined # syntax
+              was read by assumption, in the file or in CONTENT.
   On apply:   (values updated-text parinfer-warning-or-nil changed-p)"
   (let* ((op-str (string-downcase (if (symbolp operation)
                                       (symbol-name operation)
@@ -387,7 +414,7 @@ Returns:
                        (gethash "preview"      ht) updated
                        (gethash "path"         ht) (namestring abs)
                        (gethash "operation"    ht) "delete")
-                 (let ((note (reader-note stop assumed-reads)))
+                 (let ((note (%edit-note stop assumed-reads nil nil)))
                    (when note
                      (setf (gethash "reader_note" ht) note)))
                  ht))
@@ -406,8 +433,8 @@ Returns:
                (values updated nil t))
               (t (values updated nil nil))))
           ;; Non-delete: validate and repair content.
-          (multiple-value-bind (validated-content parinfer-warning)
-              (validate-and-repair-content content)
+          (multiple-value-bind (validated-content parinfer-warning content-reads)
+              (validate-and-repair-content content nil nil readtable)
             (let* ((updated (%apply-checked-operation original nodes target op-key
                                                       validated-content
                                                       normalize-blank-lines
@@ -427,7 +454,8 @@ Returns:
                          (gethash "operation"    ht) op-str)
                    (when parinfer-warning
                      (setf (gethash "parinfer_warning" ht) parinfer-warning))
-                   (let ((note (reader-note stop assumed-reads)))
+                   (let ((note (%edit-note stop assumed-reads
+                                           "the new text" content-reads)))
                      (when note
                        (setf (gethash "reader_note" ht) note)))
                    ht))

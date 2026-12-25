@@ -338,26 +338,89 @@ A file read to its end gets the plain message."
 
 (define-test edit-that-hides-forms-below-is-refused
   "An edit after which the file reads less far than before is refused, in a dry
-run and for real, and the file keeps its text."
+run and for real, and the file keeps its text.  New text with something
+unreadable after its form is refused before that."
   (with-temp-project-root (session root)
-    (loop for (tail content normalize)
-            in '(("(defun beta () 2)" "(defun alpha () 1))" t)
-                 ("(defun beta () 2)" "(defun alpha () 1) (oops" t)
-                 ;; The unclosed form below already stops the parse at the end.
-                 ("(defun beta () 2) (open" "(defun alpha () 1) (oops" t)
+    (loop for (tail content normalize expected)
+            in '(("(defun beta () 2)" "(defun alpha () 1))" t "of the new text")
+                 ("(defun beta () 2)" "(defun alpha () 1) (oops" t "of the new text")
+                 ("(defun beta () 2) (open" "(defun alpha () 1) (oops" t "of the new text")
+                 ("#<unreadable>" "(defun alpha () 1))" t "of the new text")
                  ;; The comment swallows the form on the same line.
-                 ("(defun beta () 2)" "(defun alpha () 1) ; done" nil)
-                 ("#-sbcl (defun beta () 2)" "(defun alpha () 1) ; done" nil)
-                 ("#+sbcl (defun beta () 2)" "(defun alpha () 1) ; done" nil)
-                 ("#<unreadable>" "(defun alpha () 1))" t))
+                 ("(defun beta () 2)" "(defun alpha () 1) ; done" nil "hiding 1 form below")
+                 ("#-sbcl (defun beta () 2)" "(defun alpha () 1) ; done" nil
+                  "hiding 1 form below")
+                 ("#+sbcl (defun beta () 2)" "(defun alpha () 1) ; done" nil
+                  "hiding 1 form below"))
           do (let* ((source (format nil "(defun alpha () 0) ~A~%" tail))
                     (pn (write-fixture-file root "shorten.lisp" source)))
                (dolist (dry-run '(t nil))
-                 (fail (edit-form (namestring root) (namestring pn)
-                                  "defun" "alpha" "replace" content
-                                  :normalize-blank-lines normalize
-                                  :dry-run dry-run)))
+                 (handler-case
+                     (progn (edit-form (namestring root) (namestring pn)
+                                       "defun" "alpha" "replace" content
+                                       :normalize-blank-lines normalize
+                                       :dry-run dry-run)
+                            (true nil (format nil "~S must be refused" content)))
+                   (error (e)
+                     (true (search expected (princ-to-string e))
+                           (format nil "~S gave: ~A" content e)))))
                (is string= source (uiop:read-file-string pn))))))
+
+(define-test definitions-a-misread-would-merge-survive-every-edit
+  "Undefined # syntax with a quote of its own can make the reader run on into the
+definitions below.  The form that holds it cannot then be edited, and an edit
+above it keeps everything below."
+  (with-temp-project-root (session root)
+    (loop for (type name first-form last-form)
+            in '(("defparameter" "*a*" "(defparameter *a* #?r\"\\\")"
+                  "(defparameter *b* #?r\"\\\")")
+                 ("defun" "q" "(defun q (x) (scan #/\"/ x))" "(defun r (x) (scan #/\"/ x))")
+                 ("defun" "q" "(defun q (x) (scan #/a \"/ x))"
+                  "#+sbcl (defun r (x) (scan #/a \"/ x))")
+                 ("defun" "q" "(defun q (x) (scan #/\" /))"
+                  " (defun r (x) (scan #/\" /))")
+                 ("defun" "q" "(defun q (x) (scan #/\" / \" x\"))"
+                  "'(defun r (x) (scan #/\" / \" x\"))"))
+          do (let* ((below (format nil "~A~2%(defun hidden () 1)~2%~A~2%(defun below () 2)~%"
+                                   first-form last-form))
+                    (source (format nil "(defun above () 1)~2%~A" below))
+                    (pn (write-fixture-file root "merge.lisp" source)))
+               (loop for (operation content) in '(("delete" nil)
+                                                  ("replace" "(defvar *new* 1)")
+                                                  ("insert_before" "(defvar *new* 1)")
+                                                  ("insert_after" "(defvar *new* 1)"))
+                     do (handler-case
+                            (progn (edit-form (namestring root) (namestring pn)
+                                              type name operation content)
+                                   (true nil (format nil "~A must be refused" operation)))
+                          (error (e)
+                            (true (search "stopped at line 3" (princ-to-string e)))))
+                        (is string= source (uiop:read-file-string pn)))
+               (edit-form (namestring root) (namestring pn)
+                          "defun" "above" "replace" "(defun above () 2)")
+               (is string= (format nil "(defun above () 2)~2%~A" below)
+                   (uiop:read-file-string pn))))))
+
+(define-test definitions-a-misread-would-merge-survive-in-any-layout
+  "Definitions below a misread survive when they are indented, conditional, quoted,
+or backquoted: the form that holds the misread cannot be edited."
+  (with-temp-project-root (session root)
+    (dolist (literal '("#/\"/" "#/\" /" "#/\" / \" x\"" "#?r\"\\\""))
+      (dolist (prefix '(" " "#+sbcl " "#-sbcl " "'" "`"))
+        (let* ((source (format nil "(defun q (x) (scan ~A))~2%~A(defun hidden () 1)~2%~
+~A(defun r (x) (scan ~A))~%"
+                               literal prefix prefix literal))
+               (pn (write-fixture-file root "layout.lisp" source)))
+          (loop for (operation content) in '(("delete" nil)
+                                             ("replace" "(defvar *new* 1)"))
+                do (handler-case
+                       (progn (edit-form (namestring root) (namestring pn)
+                                         "defun" "q" operation content)
+                              (true nil (format nil "~A of ~S must be refused"
+                                                operation source)))
+                     (error (e)
+                       (true (search "stopped at line 1" (princ-to-string e)))))
+                   (is string= source (uiop:read-file-string pn))))))))
 
 (define-test edit-above-an-existing-stop-is-applied
   "A file that already stops the parse can still be edited above that point,
@@ -375,3 +438,116 @@ with every operation."
                (true (nth-value 2 (edit-form (namestring root) (namestring pn)
                                              "defun" "beta" operation content)))
                (true (search "(foo #<x>)" (uiop:read-file-string pn)))))))
+
+(define-test new-text-may-hold-undefined-dispatch-syntax
+  "Text holding undefined # syntax, or a character name only the
+running Lisp knows, can replace a form or be inserted beside one.  Every other
+byte stays as it was, and a dry run notes how the new text was read."
+  (with-temp-project-root (session root)
+    (let* ((above (format nil ";; Pages.~%(in-package #:cl-user)~2%"))
+           (page "(define-page account #@\"/account\" ()
+  (render \"account\"))")
+           (below (format nil "~2%;; Entry.~%(defun -main ()~%  (start))~%"))
+           (source (concatenate 'string above page below))
+           (new "(define-page profile #@\"/profile;(.*)\" ()
+  (render \"profile\" #\\Escape))"))
+      (loop for (operation expected)
+              in `(("replace" ,(concatenate 'string above new below))
+                   ("insert_before" ,(concatenate 'string above new
+                                                  (format nil "~2%") page below))
+                   ("insert_after" ,(concatenate 'string above page
+                                                 (format nil "~2%") new below)))
+            do (let* ((pn (write-fixture-file root "pages.lisp" source))
+                      (dry (edit-form (namestring root) (namestring pn)
+                                      "define-page" "account" operation new
+                                      :dry-run t)))
+                 (is string= expected (gethash "preview" dry))
+                 (true (search "new text" (gethash "reader_note" dry "")))
+                 (is string= source (uiop:read-file-string pn))
+                 (edit-form (namestring root) (namestring pn)
+                            "define-page" "account" operation new)
+                 (is string= expected (uiop:read-file-string pn)))))))
+
+(define-test page-with-a-docstring-of-several-lines-can-be-replaced
+  "A docstring of plain lines below undefined # syntax does not stop the parse, in
+the file or in the new text."
+  (with-temp-project-root (session root)
+    (let* ((template "(define-page account #@\"/x\" ()
+  \"Show the account.
+
+  The visitor must be signed in (see AUTH), or
+  the page redirects.\"
+  (render \"~A\"))
+
+(defun -main () 1)
+")
+           (pn (write-fixture-file root "pages.lisp" (format nil template "account")))
+           (new (format nil template "profile")))
+      (edit-form (namestring root) (namestring pn) "define-page" "account" "replace"
+                 (subseq new 0 (search (format nil "~2%(defun") new)))
+      (is string= new (uiop:read-file-string pn))
+      (true (gethash "original"
+                     (edit-form (namestring root) (namestring pn)
+                                "defun" "-main" "delete" nil :dry-run t))))))
+
+(define-test new-text-the-source-reader-stops-on-is-refused
+  "New text is refused, with the place and the reason, unless it is one form the
+source reader gets through.  The file keeps its text."
+  (with-temp-project-root (session root)
+    (let* ((source (format nil "(defun alpha () 0)~2%(defun beta () 2)~%"))
+           (pn (write-fixture-file root "refuse.lisp" source)))
+      (loop for (content expected)
+              in '(("(page #@\"/a\" #\\NoSuchName)" "line 1, column 16")
+                   ("(page #@\"/a\" #<x>)" "line 1, column 15")
+                   ("(page #@\"/a\" #;x y)" "line 1, column 15")
+                   ("(page #@ \"/a\")" "line 1, column 8")
+                   ("(page #@\"/a\")
+ (page #@\"/b\")" "exactly one top-level form")
+                   ("(page #@\"/a\"))" "line 1, column 14 of the new text")
+                   ("(page #?r\"a\")" "line 1, column 8 of the new text")
+                   ("(page #/\" /)
+
+(page #/\" /)" "line 1, column 7 of the new text")
+                   ("(page #@\"/a\") (page" "line 1, column 20")
+                   ("(page #@\"/a" "line 1")
+                   ("(page #@\"/a\" #.(error \"evaluated\") #<x>)" "line 1, column 37"))
+            do (handler-case
+                   (progn (edit-form (namestring root) (namestring pn)
+                                     "defun" "alpha" "replace" content)
+                          (true nil (format nil "~S must be refused" content)))
+                 (error (e)
+                   (true (search expected (princ-to-string e))
+                         (format nil "~S gave: ~A" content e))))
+               (is string= source (uiop:read-file-string pn))))))
+
+(define-test parenthesis-repair-leaves-undefined-dispatch-syntax-alone
+  "A missing closing parenthesis is added at the end, and nothing inside or
+after the undefined # syntax changes, even where its string holds a parenthesis,
+a semicolon, or an escaped quote."
+  (dolist (paren-short '("(define-page a #@\"/a;(b)\\\")(\" ()
+  (render \"a\")"
+                         "(define-page a \"Two
+lines)\" #@\"/a/b)\" ()
+  (render #@\"(x\" #@\"y;\")"))
+    (multiple-value-bind (repaired warning)
+        (ignore-errors (validate-and-repair-content paren-short))
+      (is equal (concatenate 'string paren-short ")") repaired)
+      (true (stringp warning)))))
+
+(define-test new-text-for-a-named-readtable-is-one-standard-form
+  "Text for a file read through a named readtable is checked by the standard
+reader.  It must be one form, with nothing unreadable after it."
+  (flet ((check (text)
+           (validate-and-repair-content text nil nil "SITE-SYNTAX")))
+    (loop for (text expected) in '(("(defun a () 1))" "after the form cannot be read")
+                                   ("(defun a () 1) (oops" "after the form cannot be read")
+                                   ("(defun a () 1) #| open" "after the form cannot be read")
+                                   ("(defun a () 1) (b)" "exactly one top-level form")
+                                   ("(page #@\"/a\")" "content parse error"))
+          do (handler-case (progn (check text)
+                                  (true nil (format nil "~S must be refused" text)))
+               (error (e)
+                 (true (search expected (princ-to-string e))
+                       (format nil "~S gave: ~A" text e)))))
+    (is equal "(defun a () 1) ; note" (check "(defun a () 1) ; note"))
+    (is equal "(defun a () 1)" (check "(defun a () 1"))))

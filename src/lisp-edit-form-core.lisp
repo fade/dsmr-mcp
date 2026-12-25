@@ -23,7 +23,9 @@
                 #:cst-node-start
                 #:cst-node-end
                 #:parse-stop-offset
+                #:parse-stop-summary
                 #:describe-parse-stop
+                #:reader-note
                 #:parse-top-level-forms)
   (:import-from #:dsmr-mcp/src/project-root
                 #:allowed-read-path)
@@ -42,6 +44,8 @@
                 #:merge-pathnames*)
   (:export #:%locate-target-form
            #:%check-forms-below-still-read
+           #:%read-one-form
+           #:%edit-note
            #:%find-target
            #:%definition-candidates
            #:%strip-name-prefix
@@ -330,6 +334,33 @@ The error for a form that is not found says so too."
 ;;;; Check of an edited file before it is written
 ;;;; -------------------------------------------------------------------------
 
+(defun %read-one-form (text text-name)
+  "Check that TEXT holds one top-level form, with the source reader.
+Nothing in TEXT is evaluated.  Comments may stand before and after the form.
+TEXT-NAME is what a message calls TEXT, since positions count within it.
+
+Returns (values problem kind assumed-reads end).  When TEXT is one form, PROBLEM
+and KIND are NIL, ASSUMED-READS lists its FOREIGN-SYNTAX objects, and END is the
+offset just past the form.  Otherwise PROBLEM is a string, with the place in
+TEXT where the reader stopped if it did, and KIND is one of:
+  :EMPTY          -- no form
+  :MULTIPLE-FORMS -- more than one form
+  :TRAILING-TEXT  -- one form, then text the reader cannot get past
+  :UNREADABLE     -- the reader stopped before the first form was complete"
+  (multiple-value-bind (nodes unparsed-from stop assumed-reads)
+      (handler-case (parse-top-level-forms text)
+        (error (e)
+          (return-from %read-one-form (values (princ-to-string e) :unreadable))))
+    (declare (ignore unparsed-from))
+    (let ((forms (remove :expr nodes :key #'cst-node-kind :test-not #'eq)))
+      (cond ((rest forms)
+             (values "content must contain exactly one top-level form" :multiple-forms))
+            (stop
+             (values (parse-stop-summary stop text-name)
+                     (if forms :trailing-text :unreadable)))
+            ((null forms) (values "content is empty" :empty))
+            (t (values nil nil assumed-reads (cst-node-end (first forms))))))))
+
 (defun %code-node-p (node)
   "Return true unless NODE is comment text.
 A form that a false reader conditional skips on this Lisp counts as code."
@@ -367,3 +398,15 @@ and the parse must not stop earlier than it did."
                  (and lost (length lost))
                  (and new-stop (describe-parse-stop
                                     new-stop "the edited text, not the file on disk"))))))))
+
+(defun %edit-note (stop assumed-reads new-text-name new-assumed-reads)
+  "Return the reader note for an edit, or NIL when there is nothing to say.
+STOP and ASSUMED-READS come from the parse of the file before the edit.
+NEW-ASSUMED-READS come from the text the caller sent, called NEW-TEXT-NAME, and
+carry its own line numbers."
+  (let ((file-note (reader-note stop assumed-reads))
+        (new-note (reader-note nil new-assumed-reads)))
+    (when (or file-note new-note)
+      (format nil "~@[~A~]~:[~; ~]~@[In ~A: ~A~]"
+              file-note (and file-note new-note)
+              (and new-note new-text-name) new-note))))
