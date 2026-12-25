@@ -20,7 +20,8 @@
   (:use #:cl)
   (:import-from #:dsmr-mcp/src/cst
                 #:cst-node-start
-                #:cst-node-end)
+                #:cst-node-end
+                #:reader-note)
   (:import-from #:dsmr-mcp/src/fs
                 #:write-file-string-atomically)
   (:import-from #:dsmr-mcp/src/project-root
@@ -29,6 +30,7 @@
                 #:apply-indent-mode)
   (:import-from #:dsmr-mcp/src/lisp-edit-form-core
                 #:%locate-target-form
+                #:%check-forms-below-still-read
                 #:%normalize-paths
                 #:%whitespace-char-p)
   (:import-from #:dsmr-mcp/src/package-context
@@ -307,6 +309,21 @@ normalized; otherwise surrounding whitespace and comments are preserved."
       (%apply-operation-normalized text node operation content)
       (%apply-operation-preserve-spacing text node operation content)))
 
+(defun %apply-checked-operation (text nodes target operation content
+                                 normalize-blank-lines stop readtable source-path)
+  "Apply OPERATION to TARGET within TEXT and return the edited text.
+NODES and STOP come from the parse of TEXT.  Signal an error when the edited
+text would read less far than TEXT does."
+  (let ((updated (%apply-operation text target operation content
+                                   normalize-blank-lines)))
+    (unless (string= text updated)
+      (%check-forms-below-still-read text updated nodes
+                                     (if (eq operation :insert-before)
+                                         (cst-node-start target)
+                                         (cst-node-end target))
+                                     stop readtable source-path))
+    updated))
+
 ;;;; -------------------------------------------------------------------------
 ;;;; Public API
 ;;;; -------------------------------------------------------------------------
@@ -322,13 +339,18 @@ CONTENT is the replacement form text (required for non-delete operations).
 When DRY-RUN is non-nil, returns a result hash-table with original/preview
 without writing; otherwise writes atomically through the write jail (D-13).
 
+An edit after which the file would read less far than before signals an error,
+in a dry run too, and nothing is written.
+
 After a successful write, fires a fire-and-forget textDocument/didChange
 notification to the project's alive-lsp instance when one is registered (D-10).
 Notification failures never propagate to the caller.
 
 Returns:
   On dry-run: a hash-table with would_change/original/preview/path/operation
-              and optionally parinfer_warning.
+              and optionally parinfer_warning, and reader_note, which says
+              where the parse of the file stopped early or what unknown # syntax
+              it read by assumption.
   On apply:   (values updated-text parinfer-warning-or-nil changed-p)"
   (let* ((op-str (string-downcase (if (symbolp operation)
                                       (symbol-name operation)
@@ -343,12 +365,15 @@ Returns:
                  (t (error "Unsupported operation: ~A" operation)))))
     (unless (or (eq op-key :delete) (stringp content))
       (error "content is required for ~A operation" operation))
-    (multiple-value-bind (abs rel original nodes target target-snippet file-package-name)
+    (multiple-value-bind (abs rel original nodes target target-snippet file-package-name
+                          unparsed-from stop assumed-reads)
         (%locate-target-form file-path form-type form-name readtable session-root)
-      (declare (ignore nodes file-package-name))
+      (declare (ignore file-package-name unparsed-from))
       (if (eq op-key :delete)
           ;; Delete: no content validation.
-          (let* ((updated (%apply-operation original target op-key nil normalize-blank-lines))
+          (let* ((updated (%apply-checked-operation original nodes target op-key nil
+                                                    normalize-blank-lines
+                                                    stop readtable abs))
                  (would-change (not (string= original updated))))
             (log-event :debug "lisp.edit.form"
                        "path" (namestring abs) "operation" "delete"
@@ -362,6 +387,9 @@ Returns:
                        (gethash "preview"      ht) updated
                        (gethash "path"         ht) (namestring abs)
                        (gethash "operation"    ht) "delete")
+                 (let ((note (reader-note stop assumed-reads)))
+                   (when note
+                     (setf (gethash "reader_note" ht) note)))
                  ht))
               (would-change
                (let ((abs-write (ensure-write-path rel session-root)))
@@ -380,8 +408,10 @@ Returns:
           ;; Non-delete: validate and repair content.
           (multiple-value-bind (validated-content parinfer-warning)
               (validate-and-repair-content content)
-            (let* ((updated (%apply-operation original target op-key
-                                              validated-content normalize-blank-lines))
+            (let* ((updated (%apply-checked-operation original nodes target op-key
+                                                      validated-content
+                                                      normalize-blank-lines
+                                                      stop readtable abs))
                    (would-change (not (string= original updated))))
               (log-event :debug "lisp.edit.form"
                          "path" (namestring abs) "operation" op-str
@@ -397,6 +427,9 @@ Returns:
                          (gethash "operation"    ht) op-str)
                    (when parinfer-warning
                      (setf (gethash "parinfer_warning" ht) parinfer-warning))
+                   (let ((note (reader-note stop assumed-reads)))
+                     (when note
+                       (setf (gethash "reader_note" ht) note)))
                    ht))
                 (would-change
                  (let ((abs-write (ensure-write-path rel session-root)))

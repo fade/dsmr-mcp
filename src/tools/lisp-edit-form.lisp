@@ -141,10 +141,11 @@ replace, insert_before, insert_after, delete (got ~A)." operation))))))
                        (original-text   (gethash "original" preview-ht))
                        (preview-text    (gethash "preview" preview-ht))
                        (parinfer-warn   (gethash "parinfer_warning" preview-ht))
+                       (reader-note     (gethash "reader_note" preview-ht))
                        (summary         (format nil "Dry-run ~A on ~A ~A in ~A (~:[no change~;would change~])~
-~@[~%WARNING: ~A~]~@[~%~%--- original ---~%~A~]~@[~%~%--- preview ---~%~A~]"
+~@[~%WARNING: ~A~]~@[~%NOTE: ~A~]~@[~%~%--- original ---~%~A~]~@[~%~%--- preview ---~%~A~]"
                                                 operation form-type form-name file-path
-                                                would-change parinfer-warn
+                                                would-change parinfer-warn reader-note
                                                 original-text preview-text))
                        (ht              (make-ht "path"         file-path
                                                  "operation"    operation
@@ -154,6 +155,8 @@ replace, insert_before, insert_after, delete (got ~A)." operation))))))
                                                  "original"     original-text
                                                  "preview"      preview-text
                                                  "content"      (text-content summary))))
+                  (when reader-note
+                    (setf (gethash "reader_note" ht) reader-note))
                   (when parinfer-warn
                     (setf (gethash "parinfer_warning" ht) parinfer-warn))
                   (result id ht)))

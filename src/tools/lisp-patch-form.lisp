@@ -126,19 +126,23 @@ Call fs-set-project-root first.")))))
                 (let* ((would-change  (gethash "would_change" preview-ht))
                        (original-text (gethash "original" preview-ht))
                        (preview-text  (gethash "preview" preview-ht))
+                       (reader-note   (gethash "reader_note" preview-ht))
                        (summary       (format nil "Dry-run patch on ~A ~A in ~A (~:[no change~;would change~])~
-~@[~%~%--- original ---~%~A~]~@[~%~%--- preview ---~%~A~]"
+~@[~%NOTE: ~A~]~@[~%~%--- original ---~%~A~]~@[~%~%--- preview ---~%~A~]"
                                               form-type form-name file-path
-                                              would-change original-text preview-text)))
-                  (result id
-                          (make-ht "path"         file-path
-                                   "operation"    "patch"
-                                   "form_type"    form-type
-                                   "form_name"    form-name
-                                   "would_change" would-change
-                                   "original"     original-text
-                                   "preview"      preview-text
-                                   "content"      (text-content summary)))))
+                                              would-change reader-note
+                                              original-text preview-text))
+                       (ht            (make-ht "path"         file-path
+                                               "operation"    "patch"
+                                               "form_type"    form-type
+                                               "form_name"    form-name
+                                               "would_change" would-change
+                                               "original"     original-text
+                                               "preview"      preview-text
+                                               "content"      (text-content summary))))
+                  (when reader-note
+                    (setf (gethash "reader_note" ht) reader-note))
+                  (result id ht)))
               (multiple-value-bind (updated changed-p)
                   (patch-form root file-path form-type form-name
                               old-text new-text

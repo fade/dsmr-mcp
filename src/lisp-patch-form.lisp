@@ -22,13 +22,15 @@
   (:import-from #:dsmr-mcp/src/cst
                 #:cst-node-start
                 #:cst-node-end
-                #:cst-node-value)
+                #:cst-node-value
+                #:reader-note)
   (:import-from #:dsmr-mcp/src/fs
                 #:write-file-string-atomically)
   (:import-from #:dsmr-mcp/src/project-root
                 #:ensure-write-path)
   (:import-from #:dsmr-mcp/src/lisp-edit-form-core
                 #:%locate-target-form
+                #:%check-forms-below-still-read
                 #:%normalize-paths
                 #:%whitespace-char-p)
   (:import-from #:dsmr-mcp/src/package-context
@@ -163,8 +165,9 @@ The form could not be parsed after replacement. No changes were written to disk.
 FORM-TYPE and FORM-NAME in FILE-PATH under SESSION-ROOT (D-03).
 
 OLD-TEXT must match exactly once within the form (whitespace-sensitive, D-08).
-If the patch would break form structure, signals PATCH-OPERATION-ERROR immediately
-and writes nothing to disk (fail-hard, no parinfer repair).
+If the patch would break form structure, or leave the file reading less far than
+before, signals PATCH-OPERATION-ERROR immediately and writes nothing to disk
+(fail-hard, no parinfer repair).
 
 When DRY-RUN is non-nil, returns a hash-table with original/preview without
 writing. Otherwise writes atomically through the write jail (D-13).
@@ -174,20 +177,29 @@ notification to the project's alive-lsp instance when one is registered (D-10).
 Notification failures never propagate to the caller.
 
 Returns:
-  On dry-run: a hash-table with would_change/original/preview/path/operation.
+  On dry-run: a hash-table with would_change/original/preview/path/operation,
+              and optionally reader_note, which says where the parse of the file
+              stopped early or what unknown # syntax it read by assumption.
   On apply:   (values updated-text changed-p)"
-  (multiple-value-bind (abs rel original nodes target target-snippet file-package-name)
+  (multiple-value-bind (abs rel original nodes target target-snippet file-package-name
+                        unparsed-from stop assumed-reads)
       (handler-case
           (%locate-target-form file-path form-type form-name readtable session-root)
         (error (e)
           (error 'patch-operation-error :reason (format nil "~A" e))))
-    (declare (ignore nodes file-package-name))
+    (declare (ignore file-package-name unparsed-from))
     (multiple-value-bind (updated modified-form)
         (%apply-patch-operation original target old-text new-text)
       (let ((would-change (not (string= original updated))))
         ;; Structural validation: only when the content actually changes.
         (when would-change
-          (%validate-form-parseable modified-form))
+          (%validate-form-parseable modified-form)
+          (handler-case
+              (%check-forms-below-still-read original updated nodes
+                                             (cst-node-end target)
+                                             stop readtable abs)
+            (error (e)
+              (error 'patch-operation-error :reason (princ-to-string e)))))
         (log-event :debug "lisp.patch.form"
                    "path" (namestring abs)
                    "form_type" form-type "form_name" form-name
@@ -200,6 +212,9 @@ Returns:
                    (gethash "preview"      ht) modified-form
                    (gethash "path"         ht) (namestring abs)
                    (gethash "operation"    ht) "patch")
+             (let ((note (reader-note stop assumed-reads)))
+               (when note
+                 (setf (gethash "reader_note" ht) note)))
              ht))
           (would-change
            (let ((abs-write (ensure-write-path rel session-root)))

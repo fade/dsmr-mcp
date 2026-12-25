@@ -198,3 +198,36 @@ a false patch-operation-error."
       ;; symbols are read without signalling.
       (false error-signalled
              "patch validation must not reject a form with absent-package qualified symbols"))))
+
+(define-test patch-reads-past-unknown-syntax-and-reports-a-stop
+  "A form below undefined # syntax can be patched, a dry run notes how that syntax
+was read, and a missing form's error says where the parse stopped."
+  (with-temp-project-root (session root)
+    (let ((pn (write-fixture-file
+               root "pages.lisp"
+               (format nil "(define-page home #@\"/\" ())~2%(defun below () 1)~2%~
+(foo #<x>)~2%(defun hidden () 1)~%"))))
+      (let ((note (gethash "reader_note"
+                           (patch-form (namestring root) (namestring pn)
+                                       "defun" "below" "1" "2" :dry-run t)
+                           "")))
+        (true (search "#@" note))
+        (true (search "line 5, column 7" note)))
+      (handler-case
+          (progn (patch-form (namestring root) (namestring pn)
+                             "defun" "hidden" "1" "2" :dry-run t)
+                 (true nil "a form below the stop must not be found"))
+        (patch-operation-error (e)
+          (true (search "line 5, column 7" (patch-operation-reason e))))))))
+
+#+sbcl
+(define-test patch-that-hides-forms-below-is-refused
+  "A patch only SBCL's own reader accepts would stop the source parse at the
+patched form, so it is refused and the file keeps its text."
+  (with-temp-project-root (session root)
+    (let* ((source (format nil "(defun foo (x) (list x))~2%(defun below () 1)~%"))
+           (pn (write-fixture-file root "shorten.lisp" source)))
+      (fail (patch-form (namestring root) (namestring pn)
+                        "defun" "foo" "(list x)" "cl-user::(list x)")
+            patch-operation-error)
+      (is string= source (uiop:read-file-string pn)))))

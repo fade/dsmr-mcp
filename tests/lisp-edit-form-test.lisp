@@ -287,3 +287,91 @@ Third line.\"
     (false (search "docstring.)" repaired))
     ;; The repair is exactly one appended delimiter, nothing else moved.
     (is string= (concatenate 'string paren-short ")") repaired)))
+
+(define-test forms-around-undefined-dispatch-syntax-are-selectable
+  "A form holding undefined # syntax, and the forms below it, can be selected
+with their exact text.  A dry run writes nothing and notes the assumption made
+about that syntax."
+  (with-temp-project-root (session root)
+    (let* ((page "(define-page account #@\"/account\" ()
+  (render \"account\"))")
+           (keys "(define-test escape-is-refused
+  (is eql #\\Escape (first-key)))")
+           (main "(defun -main ()
+  (start))")
+           (source (format nil "(in-package #:cl-user)~2%~A~2%~A~2%~A~%" page keys main))
+           (pn (write-fixture-file root "pages.lisp" source)))
+      (loop for (type name text) in `(("define-page" "account" ,page)
+                                      ("define-test" "escape-is-refused" ,keys)
+                                      ("defun" "-main" ,main))
+            do (let ((result (edit-form (namestring root) (namestring pn)
+                                        type name "delete" nil :dry-run t)))
+                 (is string= text (gethash "original" result))
+                 (true (search "line 3" (gethash "reader_note" result "")))))
+      (let* ((args (make-args "file_path" (namestring pn)
+                              "form_type" "defun" "form_name" "-main"
+                              "operation" "delete" "dry_run" t))
+             (res (gethash "result"
+                           (tool-handle (get-tool-instance session "lisp-edit-form")
+                                        1 args))))
+        (true (search "#@ on line 3" (gethash "reader_note" res "")))
+        (true (search "NOTE: " (gethash "text" (elt (gethash "content" res) 0)))))
+      (is string= source (uiop:read-file-string pn)))))
+
+(define-test missing-form-error-says-where-the-parse-stopped
+  "When the parse stopped early, failing to find a form says so and says where.
+A file read to its end gets the plain message."
+  (with-temp-project-root (session root)
+    (flet ((message (source name)
+             (let ((pn (write-fixture-file root "stops.lisp" source)))
+               (handler-case
+                   (progn (edit-form (namestring root) (namestring pn)
+                                     "defun" name "delete" nil :dry-run t)
+                          "")
+                 (error (e) (princ-to-string e))))))
+      (let ((stopped (format nil "(defun above () 1)~2%(foo #<x>)~2%(defun below () 1)~%")))
+        (true (search "line 3, column 7" (message stopped "below")))
+        (true (search "line 3, column 7" (message stopped "above[1]"))))
+      (let ((whole (message (format nil "(defun above () 1)~%") "below")))
+        (true (search "not found" whole))
+        (false (search "stopped" whole))))))
+
+(define-test edit-that-hides-forms-below-is-refused
+  "An edit after which the file reads less far than before is refused, in a dry
+run and for real, and the file keeps its text."
+  (with-temp-project-root (session root)
+    (loop for (tail content normalize)
+            in '(("(defun beta () 2)" "(defun alpha () 1))" t)
+                 ("(defun beta () 2)" "(defun alpha () 1) (oops" t)
+                 ;; The unclosed form below already stops the parse at the end.
+                 ("(defun beta () 2) (open" "(defun alpha () 1) (oops" t)
+                 ;; The comment swallows the form on the same line.
+                 ("(defun beta () 2)" "(defun alpha () 1) ; done" nil)
+                 ("#-sbcl (defun beta () 2)" "(defun alpha () 1) ; done" nil)
+                 ("#+sbcl (defun beta () 2)" "(defun alpha () 1) ; done" nil)
+                 ("#<unreadable>" "(defun alpha () 1))" t))
+          do (let* ((source (format nil "(defun alpha () 0) ~A~%" tail))
+                    (pn (write-fixture-file root "shorten.lisp" source)))
+               (dolist (dry-run '(t nil))
+                 (fail (edit-form (namestring root) (namestring pn)
+                                  "defun" "alpha" "replace" content
+                                  :normalize-blank-lines normalize
+                                  :dry-run dry-run)))
+               (is string= source (uiop:read-file-string pn))))))
+
+(define-test edit-above-an-existing-stop-is-applied
+  "A file that already stops the parse can still be edited above that point,
+with every operation."
+  (with-temp-project-root (session root)
+    (loop for (operation content) in '(("replace" "(defun beta () (list 1 2 3))")
+                                       ("replace" "; beta is gone")
+                                       ("insert_before" "(defun new () 1)")
+                                       ("insert_after" "(defun new () 1)")
+                                       ("delete" nil))
+          do (let ((pn (write-fixture-file
+                        root "stops.lisp"
+                        (format nil "(defun alpha () 1)~%; note~%(defun beta () 2)~%~
+; more~%(foo #<x>)~%"))))
+               (true (nth-value 2 (edit-form (namestring root) (namestring pn)
+                                             "defun" "beta" operation content)))
+               (true (search "(foo #<x>)" (uiop:read-file-string pn)))))))
