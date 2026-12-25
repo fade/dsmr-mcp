@@ -375,10 +375,12 @@ Notification failures never propagate to the caller.
 
 Returns:
   On dry-run: a hash-table with would_change/original/preview/path/operation
-              and optionally parinfer_warning, and reader_note, which says
-              where the parse of the file stopped early or what undefined # syntax
-              was read by assumption, in the file or in CONTENT.
-  On apply:   (values updated-text parinfer-warning-or-nil changed-p)"
+              and optionally parinfer_warning and reader_note
+  On apply:   (values updated-text parinfer-warning-or-nil changed-p
+              reader-note-or-nil)
+
+The reader note says where the parse of the file stopped early before the edit,
+and what undefined # syntax was read by assumption, in the file or in CONTENT."
   (let* ((op-str (string-downcase (if (symbolp operation)
                                       (symbol-name operation)
                                       operation)))
@@ -401,7 +403,8 @@ Returns:
           (let* ((updated (%apply-checked-operation original nodes target op-key nil
                                                     normalize-blank-lines
                                                     stop readtable abs))
-                 (would-change (not (string= original updated))))
+                 (would-change (not (string= original updated)))
+                 (note (%edit-note stop assumed-reads nil nil)))
             (log-event :debug "lisp.edit.form"
                        "path" (namestring abs) "operation" "delete"
                        "form_type" form-type "form_name" form-name
@@ -414,9 +417,8 @@ Returns:
                        (gethash "preview"      ht) updated
                        (gethash "path"         ht) (namestring abs)
                        (gethash "operation"    ht) "delete")
-                 (let ((note (%edit-note stop assumed-reads nil nil)))
-                   (when note
-                     (setf (gethash "reader_note" ht) note)))
+                 (when note
+                   (setf (gethash "reader_note" ht) note))
                  ht))
               (would-change
                (let ((abs-write (ensure-write-path rel session-root)))
@@ -430,8 +432,8 @@ Returns:
                        (notify-did-change
                         lsp-client abs-write updated
                         (bump-uri-version lsp-client (namestring abs-write)))))))
-               (values updated nil t))
-              (t (values updated nil nil))))
+               (values updated nil t note))
+              (t (values updated nil nil note))))
           ;; Non-delete: validate and repair content.
           (multiple-value-bind (validated-content parinfer-warning content-reads)
               (validate-and-repair-content content nil nil readtable)
@@ -439,7 +441,8 @@ Returns:
                                                       validated-content
                                                       normalize-blank-lines
                                                       stop readtable abs))
-                   (would-change (not (string= original updated))))
+                   (would-change (not (string= original updated)))
+                   (note (%edit-note stop assumed-reads "the new text" content-reads)))
               (log-event :debug "lisp.edit.form"
                          "path" (namestring abs) "operation" op-str
                          "form_type" form-type "form_name" form-name
@@ -454,10 +457,8 @@ Returns:
                          (gethash "operation"    ht) op-str)
                    (when parinfer-warning
                      (setf (gethash "parinfer_warning" ht) parinfer-warning))
-                   (let ((note (%edit-note stop assumed-reads
-                                           "the new text" content-reads)))
-                     (when note
-                       (setf (gethash "reader_note" ht) note)))
+                   (when note
+                     (setf (gethash "reader_note" ht) note))
                    ht))
                 (would-change
                  (let ((abs-write (ensure-write-path rel session-root)))
@@ -471,5 +472,5 @@ Returns:
                          (notify-did-change
                           lsp-client abs-write updated
                           (bump-uri-version lsp-client (namestring abs-write)))))))
-                 (values updated parinfer-warning t))
-                (t (values updated parinfer-warning nil)))))))))
+                 (values updated parinfer-warning t note))
+                (t (values updated parinfer-warning nil note)))))))))

@@ -277,6 +277,36 @@ can still be patched afterwards."
 Signed in only.\"~%  (render 2))~%")
             (uiop:read-file-string pn))))))
 
+(define-test applied-patch-reports-how-the-file-was-read
+  "The reply to an applied patch says where the parse of the file stopped and what
+was read by assumption, as a dry run does.  A patch in a file read whole and
+without assumption carries no note."
+  (with-temp-project-root (session root)
+    (flet ((reply (source old new)
+             (let ((pn (write-fixture-file root "noted.lisp" source)))
+               (gethash "result"
+                        (tool-handle
+                         (get-tool-instance session "lisp-patch-form") 1
+                         (make-args "file_path" (namestring pn)
+                                    "form_type" "defun" "form_name" "alpha"
+                                    "old_text" old "new_text" new)))))
+           (text (reply)
+             (gethash "text" (elt (gethash "content" reply) 0))))
+      (let ((source (format nil "(page #@\"/a\")~2%(defun alpha () 1)~2%(foo #<x>)~%")))
+        (loop for (new facts)
+                in '(("1" ("line 5, column 7" "#@ on line 1"))
+                     ("#@\"/b\"" ("line 5, column 7" "#@ on line 1" "In the patched form: ")))
+              do (let ((reply (reply source "1" new)))
+                   (false (gethash "isError" reply))
+                   (true (search "NOTE: " (text reply)))
+                   (dolist (fact facts)
+                     (true (search fact (gethash "reader_note" reply "")))
+                     (true (search fact (text reply)))))))
+      (let ((reply (reply (format nil "(defun alpha () 1)~%") "1" "2")))
+        (false (gethash "isError" reply))
+        (false (nth-value 1 (gethash "reader_note" reply)))
+        (false (search "NOTE" (text reply)))))))
+
 (define-test patch-that-hides-forms-below-is-refused
   "A patched form can be sound to the standard reader and still run on in a file
 read through a named readtable.  The patch is refused and the file keeps its text."

@@ -160,19 +160,20 @@ replace, insert_before, insert_after, delete (got ~A)." operation))))))
                   (when parinfer-warn
                     (setf (gethash "parinfer_warning" ht) parinfer-warn))
                   (result id ht)))
-              ;; Apply: edit-form returns (values updated-text parinfer-warning changed-p).
-              (multiple-value-bind (updated parinfer-warn changed-p)
+              ;; Apply: edit-form returns the same facts as multiple values.
+              (multiple-value-bind (updated parinfer-warn changed-p reader-note)
                   (edit-form root file-path form-type form-name
                              operation content
                              :dry-run nil
                              :normalize-blank-lines norm-blank
                              :readtable readtable)
                 (let* ((summary  (if changed-p
-                                     (format nil "Applied ~A to ~A ~A in ~A (~D chars)~@[~%WARNING: ~A~]"
+                                     (format nil "Applied ~A to ~A ~A in ~A (~D chars)~@[~%WARNING: ~A~]~@[~%NOTE: ~A~]"
                                              operation form-type form-name file-path
-                                             (length updated) parinfer-warn)
-                                     (format nil "No change to ~A ~A in ~A (content matches existing form)~@[~%WARNING: ~A~]"
-                                             form-type form-name file-path parinfer-warn)))
+                                             (length updated) parinfer-warn reader-note)
+                                     (format nil "No change to ~A ~A in ~A (content matches existing form)~@[~%WARNING: ~A~]~@[~%NOTE: ~A~]"
+                                             form-type form-name file-path parinfer-warn
+                                             reader-note)))
                        (ht       (make-ht "path"         file-path
                                           "operation"    operation
                                           "form_type"    form-type
@@ -180,6 +181,8 @@ replace, insert_before, insert_after, delete (got ~A)." operation))))))
                                           "would_change" changed-p
                                           "bytes"        (length updated)
                                           "content"      (text-content summary))))
+                  (when reader-note
+                    (setf (gethash "reader_note" ht) reader-note))
                   (when parinfer-warn
                     (setf (gethash "parinfer_warning" ht) parinfer-warn))
                   (result id ht))))

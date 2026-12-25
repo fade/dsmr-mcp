@@ -209,10 +209,12 @@ Notification failures never propagate to the caller.
 
 Returns:
   On dry-run: a hash-table with would_change/original/preview/path/operation,
-              and optionally reader_note, which says where the parse of the file
-              stopped early or what undefined # syntax was read by assumption, in
-              the file or in the patched form.
-  On apply:   (values updated-text changed-p)"
+              and optionally reader_note
+  On apply:   (values updated-text changed-p reader-note-or-nil)
+
+The reader note says where the parse of the file stopped early before the patch,
+and what undefined # syntax was read by assumption, in the file or in the patched
+form."
   (multiple-value-bind (abs rel original nodes target target-snippet file-package-name
                         unparsed-from stop assumed-reads)
       (handler-case
@@ -223,10 +225,12 @@ Returns:
     (multiple-value-bind (updated modified-form)
         (%apply-patch-operation original target old-text new-text)
       (let ((would-change (not (string= original updated)))
-            (patched-reads nil))
+            (note nil))
         ;; Structural validation: only when the content actually changes.
+        (setf note (%edit-note stop assumed-reads "the patched form"
+                               (when would-change
+                                 (%validate-form-parseable modified-form readtable))))
         (when would-change
-          (setf patched-reads (%validate-form-parseable modified-form readtable))
           (handler-case
               (%check-forms-below-still-read original updated nodes
                                              (cst-node-end target)
@@ -245,10 +249,8 @@ Returns:
                    (gethash "preview"      ht) modified-form
                    (gethash "path"         ht) (namestring abs)
                    (gethash "operation"    ht) "patch")
-             (let ((note (%edit-note stop assumed-reads
-                                     "the patched form" patched-reads)))
-               (when note
-                 (setf (gethash "reader_note" ht) note)))
+             (when note
+               (setf (gethash "reader_note" ht) note))
              ht))
           (would-change
            (let ((abs-write (ensure-write-path rel session-root)))
@@ -262,6 +264,6 @@ Returns:
                    (notify-did-change
                     lsp-client abs-write updated
                     (bump-uri-version lsp-client (namestring abs-write)))))))
-           (values updated t))
+           (values updated t note))
           (t
-           (values updated nil)))))))
+           (values updated nil note)))))))
