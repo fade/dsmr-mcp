@@ -210,7 +210,7 @@ the read allow-list." path-str))))))
                    "include_form" include-form
                    "form_pattern" (or form-pattern ""))
         (handler-case
-            (multiple-value-bind (raw-results limited)
+            (multiple-value-bind (raw-results limited incomplete-files assumed-files)
                 (semantic-grep search-root effective-pattern
                                :recursive recursive
                                :case-insensitive case-insensitive
@@ -233,12 +233,30 @@ the read allow-list." path-str))))))
                                                  (or (gethash "form_type" m) "?")
                                                  (or (gethash "signature" m)
                                                      (gethash "form_name" m)
-                                                     ""))))))
-                (result id
-                        (make-ht "content" (text-content summary)
-                                 "matches" deduped
-                                 "count"   count
-                                 "limited" limited))))
+                                                     "")))
+                                (loop for (file . reason) in incomplete-files
+                                      do (format s "  Not searched whole: ~A. ~A~%"
+                                                 file reason))
+                                (loop for (file . note) in assumed-files
+                                      do (format s "  Read by assumption: ~A. ~A~%"
+                                                 file note))))
+                     (ht (make-ht "content" (text-content summary)
+                                  "matches" deduped
+                                  "count"   count
+                                  "limited" limited)))
+                (when incomplete-files
+                  (setf (gethash "incomplete_files" ht)
+                        (map 'vector
+                             (lambda (entry)
+                               (make-ht "file" (car entry) "reason" (cdr entry)))
+                             incomplete-files)))
+                (when assumed-files
+                  (setf (gethash "assumed_files" ht)
+                        (map 'vector
+                             (lambda (entry)
+                               (make-ht "file" (car entry) "note" (cdr entry)))
+                             assumed-files)))
+                (result id ht)))
           (error (e)
             (result id (make-ht "isError" t
                                  "error_type" "search-error"

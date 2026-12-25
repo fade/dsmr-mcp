@@ -200,6 +200,33 @@
       (dolist (r results)
         (is equal "defvar" (cdr (assoc :form-type r)))))))
 
+(define-test structural-search-names-files-it-could-not-read-whole
+  "A structural search reads past undefined # syntax.  It names each file whose
+parse stopped early, and each where that syntax was read by assumption, with the
+line, so missing matches are not taken as absent."
+  (with-temp-project-root (session root)
+    (write-fixture-file root "whole.lisp"
+                        (format nil "(route #@\"/\")~2%(defun seen () 1)~%"))
+    (write-fixture-file root "stops.lisp"
+                        (format nil "(route x)~2%(foo #<x>)~2%(defun hidden () 1)~%"))
+    (write-fixture-file root "plain.lisp" "(defvar *plain* 1)")
+    (let* ((args (make-ht "pattern" "" "form_pattern" "(defun _ ...)"))
+           (res (gethash "result"
+                         (tool-handle (get-tool-instance session "clgrep-search")
+                                      1 args)))
+           (text (gethash "text" (elt (gethash "content" res) 0))))
+      (is = 1 (gethash "count" res))
+      (loop for (key file fact-key fact)
+              in '(("incomplete_files" "stops.lisp" "reason" "line 3")
+                   ("assumed_files" "whole.lisp" "note" "#@ on line 1"))
+            do (let ((entries (gethash key res)))
+                 (is = 1 (length entries))
+                 (when (plusp (length entries))
+                   (true (search file (gethash "file" (elt entries 0))))
+                   (true (search fact (gethash fact-key (elt entries 0)))))
+                 (true (search file text))
+                 (true (search fact text)))))))
+
 ;;;; ---------------------------------------------------------------------------
 ;;;; Test: clgrep-search-tool is registered and works end-to-end
 ;;;; ---------------------------------------------------------------------------
