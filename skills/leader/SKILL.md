@@ -217,12 +217,12 @@ Per bus (yours, `leaders`), once per session, launch or adopt the detached watch
 Then the listener, a background Bash command (`run_in_background: true`):
 
 ```
-~/.local/bin/dsmr-bus-watch --wake --all-buses --agent <your-name> --namespace <absolute-project-root>/
+~/.local/bin/dsmr-bus-watch --wake --wake-seconds 3300 --all-buses --agent <your-name> --namespace <absolute-project-root>/
 ```
 
 `timeout: 7200000`. Use these lines verbatim. On any wake: drain **every** bus, re-arm, one catch-up `bus-receive`; routine wakes get no text. `nowatcher`: `--detach`, re-arm. **The watch is permanent.**
 
-⭐ **With the Stop hook installed** (`grep -c -- '--wake --hook' ~/.claude/settings.json` > 0), drain on "Stop hook feedback" and keep one `~/.local/bin/dsmr-bus-watch --wake --wait-for-arm --all-buses --agent <your-name> --namespace <absolute-project-root>/` armed beside it, re-armed after each fire.
+⭐ **With the Stop hook installed** (`grep -c -- '--wake --hook' ~/.claude/settings.json` > 0), drain on "Stop hook feedback" and keep one `~/.local/bin/dsmr-bus-watch --wake --wait-for-arm --wake-seconds 3300 --all-buses --agent <your-name> --namespace <absolute-project-root>/` armed beside it, re-armed after each fire.
 
 ⚠ **Never the Monitor as listener: its re-arm meets the classifier.**
 
@@ -261,7 +261,7 @@ If the host bus service is installed (it logs to `~/.local/state/dsmr-mcp/host/f
 Keep **one background fleet-log listener** (`timeout: 7200000`):
 
 ```
-~/.local/bin/dsmr-bus-watch --wake --fleet-log --agent <your-name> --namespace <absolute-project-root>/
+~/.local/bin/dsmr-bus-watch --wake --wake-seconds 3300 --fleet-log --agent <your-name> --namespace <absolute-project-root>/
 ```
 
 It exits on WARN/ERROR: read, `--host-status`, act or carry, re-arm. `service-failed` and `memory-pressure` stay in the footer until resolved; `memory-pressure-unrelieved` or memory `breaker-tripped`: operator at once; `worker-resume-failed id=<session>`: tell that sister her image state is gone.

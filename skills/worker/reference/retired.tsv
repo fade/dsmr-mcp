@@ -1,0 +1,6 @@
+# SKILL.md text retired on purpose: listener lines that gained a wait window.
+# Format: <old line number> or <first>-<last> TAB <the SKILL.md line that now does the job>.
+# Numbers are lines of SKILL.md at b32fa70. Checked by scripts/skill-coverage.sh.
+582	~/.local/bin/dsmr-bus-watch --wake --wake-seconds 3300 --all-buses --agent <your-name> --namespace /absolute/path/to/this/repo/
+591	~/.local/bin/dsmr-bus-watch --wake --wake-seconds 3300 --all-buses --agent <your-name> --namespace /absolute/path/to/this/repo/
+600	⭐ **With the Stop hook installed** (`grep -c -- '--wake --hook' ~/.claude/settings.json` > 0), keep one `~/.local/bin/dsmr-bus-watch --wake --wait-for-arm --wake-seconds 3300 --all-buses --agent <your-name> --namespace /absolute/path/to/this/repo/` armed; never re-arm after a hook wake.

@@ -295,12 +295,12 @@ Per bus, once per session, launch or adopt (`running`: yours; it clears your par
 Then the listener, a background Bash command (`run_in_background: true`):
 
 ```
-~/.local/bin/dsmr-bus-watch --wake --all-buses --agent <your-name> --namespace /absolute/path/to/this/repo/
+~/.local/bin/dsmr-bus-watch --wake --wake-seconds 3300 --all-buses --agent <your-name> --namespace /absolute/path/to/this/repo/
 ```
 
 `timeout: 7200000`. On any wake: drain **every** bus, re-arm, one catch-up `bus-receive`. `nowatcher`: `--detach`, re-arm. **The watch is permanent.**
 
-⭐ **With the Stop hook installed** (`grep -c -- '--wake --hook' ~/.claude/settings.json` > 0), keep one `~/.local/bin/dsmr-bus-watch --wake --wait-for-arm --all-buses --agent <your-name> --namespace /absolute/path/to/this/repo/` armed; never re-arm after a hook wake.
+⭐ **With the Stop hook installed** (`grep -c -- '--wake --hook' ~/.claude/settings.json` > 0), keep one `~/.local/bin/dsmr-bus-watch --wake --wait-for-arm --wake-seconds 3300 --all-buses --agent <your-name> --namespace /absolute/path/to/this/repo/` armed; never re-arm after a hook wake.
 
 Literal path and name, never `"$DSMR_BUS_AGENT"`; never the Monitor. Pre-clear `--detach`, `--wake` and `--check-live`.
 

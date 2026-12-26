@@ -170,7 +170,7 @@ re-announces.
    and `--unpark --all-buses` with the same identity flags is the explicit form), then the
    background Bash (`run_in_background`,
    `timeout: 7200000`) wake,
-   `~/.local/bin/dsmr-bus-watch --wake --all-buses --agent <your-name> --namespace
+   `~/.local/bin/dsmr-bus-watch --wake --wake-seconds 3300 --all-buses --agent <your-name> --namespace
    <absolute-project-root>/`, re-armed only after each wake (drain, re-arm; see **bus-watch**).
    When the session Stop hook is installed (`grep -c -- '--wake --hook' ~/.claude/settings.json`
    prints 1 or more), add `--wait-for-arm` after `--wake` in that line and keep exactly one armed
@@ -245,7 +245,7 @@ not summarise last session — it is in your files.
 - Watch: `~/.local/bin/dsmr-bus-watch --detach --bus <TAG> --agent <name> --namespace
   <absolute-project-root>/` once per session per bus (answers `detached` or `running`), then the
   standing listener is a background Bash (`run_in_background`, `timeout: 7200000`) command,
-  `~/.local/bin/dsmr-bus-watch --wake --all-buses --agent <name> --namespace
+  `~/.local/bin/dsmr-bus-watch --wake --wake-seconds 3300 --all-buses --agent <name> --namespace
   <absolute-project-root>/`, which exits on the next message; drain every bus, then re-arm the
   same line. On `nowatcher` (exit 1) re-run `--detach`, then re-arm. The literal path matches the
   narrow Bash allow rule, which resolves before the classifier. ⛔ **Not the Monitor:** Monitor

@@ -74,7 +74,7 @@ beside it.** The hook is installed when
 naming what arrived; drain every joined bus, act, end the turn, and do not re-arm
 for it: that turn end arms the next listener. An interrupted turn runs no Stop
 hook, so with the hook installed run the background line above as
-`~/.local/bin/dsmr-bus-watch --wake --wait-for-arm --all-buses --agent <your-name> --namespace <absolute-project-root>/`,
+`~/.local/bin/dsmr-bus-watch --wake --wait-for-arm --wake-seconds 3300 --all-buses --agent <your-name> --namespace <absolute-project-root>/`,
 keep exactly one armed at all times, and re-arm it after each time it fires
 (drain, re-arm). It waits silently while the hook's listener holds your identity
 and takes over when that listener has fired; `already-armed` is no longer an
