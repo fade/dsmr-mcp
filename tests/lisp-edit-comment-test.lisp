@@ -761,6 +761,25 @@ single replace covers both styles at once."
 ;; One line replaces both styles.~%~%(defun after () 2)~%")
             result)))))
 
+(define-test string-line-a-misread-shows-as-a-comment-is-not-edited
+  "When undefined # syntax has a quote of its own, the reader can take the text of
+a later string for code.  A line starting with ; in that string is not a comment."
+  (with-temp-project-root (session root)
+    (true session)
+    (let* ((source "(defparameter *a* #?r\"\\\")
+(defvar *text* \"x)
+
+; not a comment
+
+(y \")
+(defparameter *b* #?r\"\\\")
+")
+           (path (write-fixture-file root "misread.lisp" source)))
+      (fail (edit-comment (namestring root) (namestring path) "region" "replace"
+                          :substring "not a comment"
+                          :content (format nil "; rewritten~%")))
+      (is string= source (uiop:read-file-string path)))))
+
 ;;;; -------------------------------------------------------------------------
 ;;;; Editing the comment attached to a form, and what counts as attached
 ;;;; -------------------------------------------------------------------------

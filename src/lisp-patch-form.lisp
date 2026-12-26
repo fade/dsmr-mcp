@@ -29,6 +29,9 @@
                 #:ensure-write-path)
   (:import-from #:dsmr-mcp/src/lisp-edit-form-core
                 #:%locate-target-form
+                #:%check-forms-below-still-read
+                #:%read-one-form
+                #:%edit-note
                 #:%normalize-paths
                 #:%whitespace-char-p)
   (:import-from #:dsmr-mcp/src/package-context
@@ -123,8 +126,9 @@ provide more surrounding context to match exactly once"
 ;;;; Post-patch structural validation (fail-hard, no repair)
 ;;;; -------------------------------------------------------------------------
 
-(defun %validate-form-parseable (form-text)
-  "Validate that FORM-TEXT parses as a single complete Lisp form.
+(defun %validate-with-standard-reader (form-text)
+  "Validate that FORM-TEXT reads as a single complete form with the standard reader.
+Used when the file is read through a named readtable.
 Does NOT attempt parinfer repair (D-08: fail hard, write nothing).
 Signals PATCH-OPERATION-ERROR when the text does not parse correctly.
 A #. form reads as an inert READ-TIME-EVAL object and is never evaluated."
@@ -153,6 +157,35 @@ A #. form reads as an inert READ-TIME-EVAL object and is never evaluated."
 The form could not be parsed after replacement. No changes were written to disk."
                                e))))))
 
+(defun %validate-form-parseable (form-text readtable)
+  "Validate that FORM-TEXT is a single complete form.
+The source reader checks it and the FOREIGN-SYNTAX objects in it are returned.
+When READTABLE is given, naming the readtable the file is read through, the
+standard reader checks it instead and NIL is returned.
+Does NOT attempt parinfer repair (D-08: fail hard, write nothing).
+
+Signals PATCH-OPERATION-ERROR otherwise, with the place in FORM-TEXT where the
+source reader stopped.  No place is given when READTABLE is, when FORM-TEXT holds
+no form, or when what follows the form is readable: another form or a comment."
+  (if readtable
+      (progn (%validate-with-standard-reader form-text) nil)
+      (multiple-value-bind (problem kind assumed-reads end) (%read-one-form form-text "the patched form")
+        (cond
+          ((eq kind :empty)
+           (error 'patch-operation-error :reason "patch produced an empty form"))
+          ((or (member kind '(:multiple-forms :trailing-text))
+               (and end (find-if-not #'%whitespace-char-p form-text :start end)))
+           (error 'patch-operation-error
+                  :reason (format nil "patch produced malformed form text ~
+(trailing content after the form~@[, at ~A~])"
+                                  (and (eq kind :trailing-text) problem))))
+          (problem
+           (error 'patch-operation-error
+                  :reason (format nil "patch produced invalid Lisp, at ~A. ~
+The form could not be parsed after replacement. No changes were written to disk."
+                                  problem)))
+          (t assumed-reads)))))
+
 ;;;; -------------------------------------------------------------------------
 ;;;; Public API
 ;;;; -------------------------------------------------------------------------
@@ -163,8 +196,9 @@ The form could not be parsed after replacement. No changes were written to disk.
 FORM-TYPE and FORM-NAME in FILE-PATH under SESSION-ROOT (D-03).
 
 OLD-TEXT must match exactly once within the form (whitespace-sensitive, D-08).
-If the patch would break form structure, signals PATCH-OPERATION-ERROR immediately
-and writes nothing to disk (fail-hard, no parinfer repair).
+If the patch would break form structure, or leave the file reading less far than
+before, signals PATCH-OPERATION-ERROR immediately and writes nothing to disk
+(fail-hard, no parinfer repair).
 
 When DRY-RUN is non-nil, returns a hash-table with original/preview without
 writing. Otherwise writes atomically through the write jail (D-13).
@@ -174,20 +208,35 @@ notification to the project's alive-lsp instance when one is registered (D-10).
 Notification failures never propagate to the caller.
 
 Returns:
-  On dry-run: a hash-table with would_change/original/preview/path/operation.
-  On apply:   (values updated-text changed-p)"
-  (multiple-value-bind (abs rel original nodes target target-snippet file-package-name)
+  On dry-run: a hash-table with would_change/original/preview/path/operation,
+              and optionally reader_note
+  On apply:   (values updated-text changed-p reader-note-or-nil)
+
+The reader note says where the parse of the file stopped early before the patch,
+and what undefined # syntax was read by assumption, in the file or in the patched
+form."
+  (multiple-value-bind (abs rel original nodes target target-snippet file-package-name
+                        unparsed-from stop assumed-reads)
       (handler-case
           (%locate-target-form file-path form-type form-name readtable session-root)
         (error (e)
           (error 'patch-operation-error :reason (format nil "~A" e))))
-    (declare (ignore nodes file-package-name))
+    (declare (ignore file-package-name unparsed-from))
     (multiple-value-bind (updated modified-form)
         (%apply-patch-operation original target old-text new-text)
-      (let ((would-change (not (string= original updated))))
+      (let ((would-change (not (string= original updated)))
+            (note nil))
         ;; Structural validation: only when the content actually changes.
+        (setf note (%edit-note stop assumed-reads "the patched form"
+                               (when would-change
+                                 (%validate-form-parseable modified-form readtable))))
         (when would-change
-          (%validate-form-parseable modified-form))
+          (handler-case
+              (%check-forms-below-still-read original updated nodes
+                                             (cst-node-end target)
+                                             stop readtable abs)
+            (error (e)
+              (error 'patch-operation-error :reason (princ-to-string e)))))
         (log-event :debug "lisp.patch.form"
                    "path" (namestring abs)
                    "form_type" form-type "form_name" form-name
@@ -200,6 +249,8 @@ Returns:
                    (gethash "preview"      ht) modified-form
                    (gethash "path"         ht) (namestring abs)
                    (gethash "operation"    ht) "patch")
+             (when note
+               (setf (gethash "reader_note" ht) note))
              ht))
           (would-change
            (let ((abs-write (ensure-write-path rel session-root)))
@@ -213,6 +264,6 @@ Returns:
                    (notify-did-change
                     lsp-client abs-write updated
                     (bump-uri-version lsp-client (namestring abs-write)))))))
-           (values updated t))
+           (values updated t note))
           (t
-           (values updated nil)))))))
+           (values updated nil note)))))))

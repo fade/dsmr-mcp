@@ -141,10 +141,11 @@ replace, insert_before, insert_after, delete (got ~A)." operation))))))
                        (original-text   (gethash "original" preview-ht))
                        (preview-text    (gethash "preview" preview-ht))
                        (parinfer-warn   (gethash "parinfer_warning" preview-ht))
+                       (reader-note     (gethash "reader_note" preview-ht))
                        (summary         (format nil "Dry-run ~A on ~A ~A in ~A (~:[no change~;would change~])~
-~@[~%WARNING: ~A~]~@[~%~%--- original ---~%~A~]~@[~%~%--- preview ---~%~A~]"
+~@[~%WARNING: ~A~]~@[~%NOTE: ~A~]~@[~%~%--- original ---~%~A~]~@[~%~%--- preview ---~%~A~]"
                                                 operation form-type form-name file-path
-                                                would-change parinfer-warn
+                                                would-change parinfer-warn reader-note
                                                 original-text preview-text))
                        (ht              (make-ht "path"         file-path
                                                  "operation"    operation
@@ -154,22 +155,25 @@ replace, insert_before, insert_after, delete (got ~A)." operation))))))
                                                  "original"     original-text
                                                  "preview"      preview-text
                                                  "content"      (text-content summary))))
+                  (when reader-note
+                    (setf (gethash "reader_note" ht) reader-note))
                   (when parinfer-warn
                     (setf (gethash "parinfer_warning" ht) parinfer-warn))
                   (result id ht)))
-              ;; Apply: edit-form returns (values updated-text parinfer-warning changed-p).
-              (multiple-value-bind (updated parinfer-warn changed-p)
+              ;; Apply: edit-form returns the same facts as multiple values.
+              (multiple-value-bind (updated parinfer-warn changed-p reader-note)
                   (edit-form root file-path form-type form-name
                              operation content
                              :dry-run nil
                              :normalize-blank-lines norm-blank
                              :readtable readtable)
                 (let* ((summary  (if changed-p
-                                     (format nil "Applied ~A to ~A ~A in ~A (~D chars)~@[~%WARNING: ~A~]"
+                                     (format nil "Applied ~A to ~A ~A in ~A (~D chars)~@[~%WARNING: ~A~]~@[~%NOTE: ~A~]"
                                              operation form-type form-name file-path
-                                             (length updated) parinfer-warn)
-                                     (format nil "No change to ~A ~A in ~A (content matches existing form)~@[~%WARNING: ~A~]"
-                                             form-type form-name file-path parinfer-warn)))
+                                             (length updated) parinfer-warn reader-note)
+                                     (format nil "No change to ~A ~A in ~A (content matches existing form)~@[~%WARNING: ~A~]~@[~%NOTE: ~A~]"
+                                             form-type form-name file-path parinfer-warn
+                                             reader-note)))
                        (ht       (make-ht "path"         file-path
                                           "operation"    operation
                                           "form_type"    form-type
@@ -177,6 +181,8 @@ replace, insert_before, insert_after, delete (got ~A)." operation))))))
                                           "would_change" changed-p
                                           "bytes"        (length updated)
                                           "content"      (text-content summary))))
+                  (when reader-note
+                    (setf (gethash "reader_note" ht) reader-note))
                   (when parinfer-warn
                     (setf (gethash "parinfer_warning" ht) parinfer-warn))
                   (result id ht))))

@@ -43,7 +43,9 @@
                 #:cst-node-start
                 #:cst-node-end
                 #:cst-node-start-line
-                #:cst-node-end-line)
+                #:cst-node-end-line
+                #:describe-parse-stop
+                #:reader-note)
   (:import-from #:dsmr-mcp/src/log
                 #:log-event)
   (:export #:semantic-grep
@@ -625,15 +627,29 @@ No full unification, no predicate guards (D-11 bounded)."
                                  session-root)
   "Scan CONTENT (from FILEPATH) for structural pattern matches.
 Uses parse-top-level-forms (Eclector CST) to parse top-level forms, then
-tests each :EXPR form against PATTERN-TREE via match-form-pattern."
-  (let ((nodes (handler-case
-                   (parse-top-level-forms content :source-path filepath)
-                 (error (e)
-                   (log-event :warn "clgrep.structural.parse-error"
-                              "file" (namestring filepath)
-                              "error" (princ-to-string e))
-                   nil)))
-        (results nil))
+tests each :EXPR form against PATTERN-TREE via match-form-pattern.
+
+Returns (values results incomplete assumed).  INCOMPLETE is NIL when all of
+CONTENT was parsed, and otherwise a string saying where and why the parse ended
+early.  ASSUMED is NIL, or a string naming the undefined # syntax that was read by
+assumption."
+  (let* ((incomplete nil)
+         (assumed nil)
+         (nodes (handler-case
+                    (multiple-value-bind (nodes unparsed-from stop assumed-reads)
+                        (parse-top-level-forms content :source-path filepath)
+                      (declare (ignore unparsed-from))
+                      (when stop
+                        (setf incomplete (describe-parse-stop stop)))
+                      (setf assumed (reader-note nil assumed-reads))
+                      nodes)
+                  (error (e)
+                    (log-event :warn "clgrep.structural.parse-error"
+                               "file" (namestring filepath)
+                               "error" (princ-to-string e))
+                    (setf incomplete (princ-to-string e))
+                    nil)))
+         (results nil))
     (dolist (node nodes)
       (when (eq (cst-node-kind node) :expr)
         (multiple-value-bind (ok captures)
@@ -668,7 +684,7 @@ tests each :EXPR form against PATTERN-TREE via match-form-pattern."
                 (when (and include-form full-form-text)
                   (setf entry (append entry (list (cons :form full-form-text)))))
                 (push entry results))))))))
-    (nreverse results)))
+    (values (nreverse results) incomplete assumed)))
 
 ;;;; -------------------------------------------------------------------------
 ;;;; Main entry point: semantic-grep
@@ -690,8 +706,15 @@ Keyword arguments:
                       Must be non-NIL; passing NIL signals an error so the sandbox
                       cannot be bypassed by omitting this argument.
 
-Returns (values results limited-p) where RESULTS is a list of alists and
-LIMITED-P is T when the result set was truncated by LIMIT."
+Returns (values results limited-p incomplete-files assumed-files) where RESULTS
+is a list of alists and LIMITED-P is T when the result set was truncated by LIMIT.
+INCOMPLETE-FILES is a list of (file . reason) string pairs, one for each file in
+which a structural search's parse stopped early.  It does not list a file cut
+short by the read cap, a file that could not be read, or a file the search did
+not reach because of LIMIT.
+ASSUMED-FILES is a list of (file . note) string pairs, one for each parsed file
+that holds undefined # syntax read by assumption, where definitions may be missing.
+Both lists are always NIL in regex mode, which does not parse."
   ;; SAFETY-02: session-root is mandatory — fail closed rather than open.
   ;; An absent session-root would allow reading any file in ROOT without sandbox
   ;; validation.  Callers that legitimately need an unrestricted scan should
@@ -713,6 +736,8 @@ Pass the scan root as session-root for an unrestricted scan."))
         (files (collect-target-files root :recursive recursive))
         (all-results nil)
         (count 0)
+        (incomplete-files nil)
+        (assumed-files nil)
         (limited nil))
     (block walk
       (dolist (file files)
@@ -736,14 +761,20 @@ Pass the scan root as session-root for an unrestricted scan."))
                     (log-event :warn "clgrep.file-truncated"
                                "file" (namestring allowed-pn)
                                "cap" *fs-read-max-bytes*))
-                  (let ((file-results
-                          (if form-pattern
-                              ;; Structural mode (D-11): parse CST, match pattern
-                              (%search-file-structural allowed-pn content pattern-tree
-                                                       form-types include-form session-root)
-                              ;; Regex fast path (D-09)
-                              (%search-file-regex allowed-pn content scanner
-                                                  form-types include-form))))
+                  (multiple-value-bind (file-results incomplete assumed)
+                      (if form-pattern
+                          ;; Structural mode (D-11): parse CST, match pattern
+                          (%search-file-structural allowed-pn content pattern-tree
+                                                   form-types include-form session-root)
+                          ;; Regex fast path (D-09)
+                          (%search-file-regex allowed-pn content scanner
+                                              form-types include-form))
+                    (when incomplete
+                      (push (cons (namestring allowed-pn) incomplete)
+                            incomplete-files))
+                    (when assumed
+                      (push (cons (namestring allowed-pn) assumed)
+                            assumed-files))
                     (dolist (r file-results)
                       (when (and limit (>= count limit))
                         (setf limited t)
@@ -757,4 +788,5 @@ Pass the scan root as session-root for an unrestricted scan."))
           (unless allowed-pn
             (log-event :warn "clgrep.sandbox-skip"
                        "file" (namestring file))))))
-    (values (nreverse all-results) limited)))
+    (values (nreverse all-results) limited
+            (nreverse incomplete-files) (nreverse assumed-files))))

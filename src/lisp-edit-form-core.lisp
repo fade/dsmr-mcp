@@ -22,6 +22,10 @@
                 #:cst-node-value
                 #:cst-node-start
                 #:cst-node-end
+                #:parse-stop-offset
+                #:parse-stop-summary
+                #:describe-parse-stop
+                #:reader-note
                 #:parse-top-level-forms)
   (:import-from #:dsmr-mcp/src/project-root
                 #:allowed-read-path)
@@ -39,6 +43,9 @@
                 #:absolute-pathname-p
                 #:merge-pathnames*)
   (:export #:%locate-target-form
+           #:%check-forms-below-still-read
+           #:%read-one-form
+           #:%edit-note
            #:%find-target
            #:%definition-candidates
            #:%strip-name-prefix
@@ -196,11 +203,13 @@ candidate so the Lisp-side name is matchable."
 ;;;; Target form search
 ;;;; -------------------------------------------------------------------------
 
-(defun %find-target (nodes form-type form-name)
+(defun %find-target (nodes form-type form-name &optional stop)
   "Find a target CST node matching FORM-TYPE and FORM-NAME in NODES.
 
 If FORM-NAME ends with [N] (e.g., 'resize[1]'), select the Nth match (0-indexed).
 If multiple matches exist without an index, signals an error with candidate info.
+STOP is the PARSE-STOP when NODES cover only part of the file; an index past the
+last match then says so.
 Returns a single CST node, or NIL when no match is found."
   (multiple-value-bind (base-name index)
       (let ((match (nth-value 1 (scan-to-strings "^(.+?)\\[(\\d+)\\]$" form-name))))
@@ -231,8 +240,9 @@ provide a non-empty name (e.g. \"my-pkg\" instead of \"#:\" alone)"))
         ((and index (< index (length matches)))
          (nth index matches))
         (index
-         (error "Index [~D] out of range; only ~D match~:P found for ~A ~A"
-                index (length matches) form-type form-name))
+         (error "Index [~D] out of range; only ~D match~:P found for ~A ~A~@[. ~A~]"
+                index (length matches) form-type form-name
+                (and stop (describe-parse-stop stop))))
         ((= (length matches) 1)
          (first matches))
         (t
@@ -278,7 +288,7 @@ Reads FILE-PATH (checking that it is allowed under SESSION-ROOT), parses it
 into CST nodes, locates the target form matching FORM-TYPE and FORM-NAME, and
 returns the matched node together with the file text and related data.
 
-Returns eight values:
+Returns ten values:
   ABS          -- absolute pathname of the file
   REL          -- project-relative namestring (for writes via ensure-write-path)
   ORIGINAL     -- full file text string
@@ -288,10 +298,13 @@ Returns eight values:
   FILE-PACKAGE-NAME -- package name named by the file's first IN-PACKAGE form
   UNPARSED-FROM -- offset past which NODES describe nothing, or NIL for a parse
                    that reached the end of the file
+  STOP         -- PARSE-STOP saying where and why the parse ended early, or NIL
+  ASSUMED-READS -- FOREIGN-SYNTAX objects for undefined # sub-characters
 
-The last value is carried because NODES are a prefix of the file whenever it
-is non-nil, and a caller that goes on to make a claim about the file rather
-than about the forms it found needs to know which of the two it has."
+UNPARSED-FROM and STOP are carried because NODES are a prefix of the file
+whenever they are non-nil, and a caller that goes on to make a claim about the
+file rather than about the forms it found needs to know which of the two it has.
+The error for a form that is not found says so too."
   (let ((form-type-str (string-downcase form-type)))
     (multiple-value-bind (abs rel)
         (%normalize-paths file-path session-root)
@@ -300,17 +313,100 @@ than about the forms it found needs to know which of the two it has."
           (error "~A is outside the read allow-list (root: ~A)"
                  file-path session-root))
         (multiple-value-bind (original) (read-file-string pn)
-          (multiple-value-bind (nodes unparsed-from)
+          (multiple-value-bind (nodes unparsed-from stop assumed-reads)
               (parse-top-level-forms original
                                      :readtable readtable
                                      :source-path pn)
-            (let ((target (%find-target nodes form-type-str form-name)))
+            (let ((target (%find-target nodes form-type-str form-name stop)))
               (unless target
-                (error "Form ~A ~A not found in ~A"
-                       form-type form-name (namestring pn)))
+                (error "Form ~A ~A not found in ~A~@[. ~A~]"
+                       form-type form-name (namestring pn)
+                       (and stop (describe-parse-stop stop))))
               (let ((target-snippet (subseq original
                                             (cst-node-start target)
                                             (cst-node-end target)))
                     (file-package-name (extract-in-package-name-from-text original)))
                 (values pn rel original nodes target target-snippet
-                        file-package-name unparsed-from)))))))))
+                        file-package-name unparsed-from stop
+                        assumed-reads)))))))))
+
+;;;; -------------------------------------------------------------------------
+;;;; Check of an edited file before it is written
+;;;; -------------------------------------------------------------------------
+
+(defun %read-one-form (text text-name)
+  "Check that TEXT holds one top-level form, with the source reader.
+Nothing in TEXT is evaluated.  Comments may stand before and after the form.
+TEXT-NAME is what a message calls TEXT, since positions count within it.
+
+Returns (values problem kind assumed-reads end).  When TEXT is one form, PROBLEM
+and KIND are NIL, ASSUMED-READS lists its FOREIGN-SYNTAX objects, and END is the
+offset just past the form.  Otherwise PROBLEM is a string, with the place in
+TEXT where the reader stopped if it did, and KIND is one of:
+  :EMPTY          -- no form
+  :MULTIPLE-FORMS -- more than one form
+  :TRAILING-TEXT  -- one form, then text the reader cannot get past
+  :UNREADABLE     -- the reader stopped before the first form was complete"
+  (multiple-value-bind (nodes unparsed-from stop assumed-reads)
+      (handler-case (parse-top-level-forms text)
+        (error (e)
+          (return-from %read-one-form (values (princ-to-string e) :unreadable))))
+    (declare (ignore unparsed-from))
+    (let ((forms (remove :expr nodes :key #'cst-node-kind :test-not #'eq)))
+      (cond ((rest forms)
+             (values "content must contain exactly one top-level form" :multiple-forms))
+            (stop
+             (values (parse-stop-summary stop text-name)
+                     (if forms :trailing-text :unreadable)))
+            ((null forms) (values "content is empty" :empty))
+            (t (values nil nil assumed-reads (cst-node-end (first forms))))))))
+
+(defun %code-node-p (node)
+  "Return true unless NODE is comment text.
+A form that a false reader conditional skips on this Lisp counts as code."
+  (let ((reason (cst-node-value node)))
+    (or (eq (cst-node-kind node) :expr)
+        (not (or (member reason '(:block-comment :s-expression-comment))
+                 (and (consp reason) (eq (car reason) :line-comment)))))))
+
+(defun %check-forms-below-still-read (original updated nodes boundary stop
+                                      readtable source-path)
+  "Signal an error when UPDATED reads less far than ORIGINAL did.
+NODES and STOP come from the parse of ORIGINAL.  BOUNDARY is the offset in
+ORIGINAL below which the edit left the text alone.
+
+The text below the edit is the same in both, so a form there ends at the same
+distance from the end of the file.  Each, one that #+ or #- skips included, must still be found at that distance,
+and the parse must not stop earlier than it did."
+  (multiple-value-bind (new-nodes unparsed-from new-stop)
+      (parse-top-level-forms updated :readtable readtable :source-path source-path)
+    (declare (ignore unparsed-from))
+    (flet ((distances (nodes text start)
+             (loop for node in nodes
+                   when (and (%code-node-p node)
+                             (>= (cst-node-start node) start))
+                     collect (- (length text) (cst-node-end node)))))
+      (let ((lost (set-difference (distances nodes original boundary)
+                                  (distances new-nodes updated 0))))
+        (when (or lost
+                  (and new-stop
+                       (or (null stop)
+                           (> (- (length updated) (parse-stop-offset new-stop))
+                              (- (length original) (parse-stop-offset stop))))))
+          (error "the edit would leave the file reading less far than before~
+~@[, hiding ~D form~:P below it~]. ~@[~A ~]Nothing was written."
+                 (and lost (length lost))
+                 (and new-stop (describe-parse-stop
+                                    new-stop "the edited text, not the file on disk"))))))))
+
+(defun %edit-note (stop assumed-reads new-text-name new-assumed-reads)
+  "Return the reader note for an edit, or NIL when there is nothing to say.
+STOP and ASSUMED-READS come from the parse of the file before the edit.
+NEW-ASSUMED-READS come from the text the caller sent, called NEW-TEXT-NAME, and
+carry its own line numbers."
+  (let ((file-note (reader-note stop assumed-reads))
+        (new-note (reader-note nil new-assumed-reads)))
+    (when (or file-note new-note)
+      (format nil "~@[~A~]~:[~; ~]~@[In ~A: ~A~]"
+              file-note (and file-note new-note)
+              (and new-note new-text-name) new-note))))

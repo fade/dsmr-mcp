@@ -126,37 +126,44 @@ Call fs-set-project-root first.")))))
                 (let* ((would-change  (gethash "would_change" preview-ht))
                        (original-text (gethash "original" preview-ht))
                        (preview-text  (gethash "preview" preview-ht))
+                       (reader-note   (gethash "reader_note" preview-ht))
                        (summary       (format nil "Dry-run patch on ~A ~A in ~A (~:[no change~;would change~])~
-~@[~%~%--- original ---~%~A~]~@[~%~%--- preview ---~%~A~]"
+~@[~%NOTE: ~A~]~@[~%~%--- original ---~%~A~]~@[~%~%--- preview ---~%~A~]"
                                               form-type form-name file-path
-                                              would-change original-text preview-text)))
-                  (result id
-                          (make-ht "path"         file-path
-                                   "operation"    "patch"
-                                   "form_type"    form-type
-                                   "form_name"    form-name
-                                   "would_change" would-change
-                                   "original"     original-text
-                                   "preview"      preview-text
-                                   "content"      (text-content summary)))))
-              (multiple-value-bind (updated changed-p)
+                                              would-change reader-note
+                                              original-text preview-text))
+                       (ht            (make-ht "path"         file-path
+                                               "operation"    "patch"
+                                               "form_type"    form-type
+                                               "form_name"    form-name
+                                               "would_change" would-change
+                                               "original"     original-text
+                                               "preview"      preview-text
+                                               "content"      (text-content summary))))
+                  (when reader-note
+                    (setf (gethash "reader_note" ht) reader-note))
+                  (result id ht)))
+              (multiple-value-bind (updated changed-p reader-note)
                   (patch-form root file-path form-type form-name
                               old-text new-text
                               :dry-run nil
                               :readtable readtable)
-                (let ((summary (if changed-p
-                                   (format nil "Applied patch to ~A ~A in ~A (~D chars → ~D chars)"
-                                           form-type form-name file-path
-                                           (length old-text) (length new-text))
-                                   (format nil "No change to ~A ~A in ~A (old_text already matches new_text)"
-                                           form-type form-name file-path))))
-                  (result id
-                          (make-ht "path"         file-path
-                                   "form_type"    form-type
-                                   "form_name"    form-name
-                                   "would_change" changed-p
-                                   "bytes"        (length updated)
-                                   "content"      (text-content summary))))))
+                (let* ((summary (if changed-p
+                                    (format nil "Applied patch to ~A ~A in ~A (~D chars → ~D chars)~@[~%NOTE: ~A~]"
+                                            form-type form-name file-path
+                                            (length old-text) (length new-text)
+                                            reader-note)
+                                    (format nil "No change to ~A ~A in ~A (old_text already matches new_text)~@[~%NOTE: ~A~]"
+                                            form-type form-name file-path reader-note)))
+                       (ht (make-ht "path"         file-path
+                                    "form_type"    form-type
+                                    "form_name"    form-name
+                                    "would_change" changed-p
+                                    "bytes"        (length updated)
+                                    "content"      (text-content summary))))
+                  (when reader-note
+                    (setf (gethash "reader_note" ht) reader-note))
+                  (result id ht))))
         (patch-operation-error (e)
           ;; Typed error envelope: the write did NOT happen (D-08).
           (result id (make-ht "isError"    t
