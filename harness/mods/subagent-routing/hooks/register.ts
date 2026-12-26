@@ -41,6 +41,13 @@
 // goes out, and the release clears the hold. Every
 // other publish, and any publish whose recall fails or runs out of time,
 // goes out on the first call. Each gated publish writes one `hold` line.
+//
+// In every session, a subagent's queued foreground Bash call is refused when
+// it reaches its turn QUEUED_WAIT_LIMIT_MS or more after its message ended
+// (queued-wait.ts), so the agent's next request still finds its prompt cache.
+// From CACHE_LIFE_MS on the cache is gone, and the call runs. The main loop,
+// the first call of a message, a run_in_background call, and a call whose age
+// cannot be told are never refused. Each refusal writes one `queued-wait` line.
 
 import type { AgentSpawnInput, AgentSpawnResult, EngineInterface, HookFailure, Register } from 'claude-code'
 import {
@@ -57,6 +64,7 @@ import {
   type RecallOutcome,
   type RecallResult,
 } from './recall'
+import { queuedWait, queuedWaitRefusal, type Message, type QueuedWait } from './queued-wait'
 import { callEffort, decide, definitionEffort, ioDirs, permissionRuleAgainst, type Action, type Decision, type Effort, type RouteIo } from './route'
 
 const VERSION = '0.7.1'
@@ -747,6 +755,57 @@ async function recordHold($: EngineInterface, toolUseId: string, to: unknown, ve
   }
 }
 
+/** One line of the log for a refused queued Bash call. It never carries the command. */
+export type QueuedWaitLogLine = {
+  ts: string
+  session: string
+  toolUseId: string
+  agentId: string
+  event: 'queued-wait'
+  /** Time from the end of the call's message to its turn. */
+  waitedMs: number
+  /** The call's place among the calls of its message, from 1. */
+  position: number
+  /** How many calls the message made. */
+  calls: number
+  version: string
+}
+
+// Each subagent's last finished message, by agent id.
+const messages = new Map<string, Message>()
+
+/** The engine's time in milliseconds, or undefined when it cannot be read. Never rejects. */
+function clockNow($: EngineInterface): Promise<number | undefined> {
+  return $.clock.now().catch(() => undefined)
+}
+
+/** Writes the queued-wait line for one refused call. Never rejects. */
+async function recordQueuedWait($: EngineInterface, toolUseId: string, agentId: string, wait: QueuedWait): Promise<void> {
+  try {
+    const session = await $.session.id()
+    if (!SAFE_NAME.test(session)) return
+    const { config, home } = await configDirOf($, [])
+    const { configDir } = ioDirs(config, home, await $.session.cwd())
+    const line: QueuedWaitLogLine = {
+      ts: new Date().toISOString(),
+      session,
+      toolUseId,
+      agentId,
+      event: 'queued-wait',
+      waitedMs: wait.waitedMs,
+      position: wait.position,
+      calls: wait.calls,
+      version: VERSION,
+    }
+    const appended = await appendLine($, logPath(configDir, session), line)
+    if (appended.failure !== undefined) {
+      toastOnce($, `${session}\tqueued-wait-log`, `subagent-routing could not write its log, so a refused queued wait goes unrecorded: ${appended.failure}`)
+    }
+  } catch {
+    // The refusal stands whether or not the line was written.
+  }
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const result = await next(e)
@@ -821,6 +880,33 @@ export const register: Register = on => {
     const verdict = await holdVerdict($, e.bus, e.to, e.message)
     await recordHold($, e.tool_use_id, e.to, verdict)
     return verdict.deny === undefined ? next(e) : { deny: verdict.deny }
+  })
+
+  // The queued-wait guard: the step hook keeps each subagent's last finished
+  // message, and the Bash hook reads it. The step's result lists its tool calls
+  // without ids, so the ids come from the chunks. A call can start while its
+  // message is still streaming; it is then in no finished message, and runs.
+  // No .catch on either: Claude Code skips a hook that fails, and the call runs.
+  on('turn.step', { agentId: /./ }, async function* ($, e, next) {
+    const ids: string[] = []
+    const stream = next(e)
+    for await (const chunk of stream) {
+      if (chunk.kind === 'tool') ids.push(chunk.id)
+      yield chunk
+    }
+    const result = await stream.result
+    const endedAt = await clockNow($)
+    if (e.agentId !== undefined && endedAt !== undefined) messages.set(e.agentId, { ids, endedAt })
+    return result
+  })
+
+  on('tool.call', { tool: 'Bash', agentId: /./ }, async ($, e, next) => {
+    if (e.tool !== 'Bash' || e.agentId === undefined) return next(e)
+    if (e.run_in_background === true) return next(e)
+    const wait = queuedWait(messages.get(e.agentId), e.tool_use_id, await clockNow($))
+    if (wait === null) return next(e)
+    await recordQueuedWait($, e.tool_use_id, e.agentId, wait)
+    return { deny: queuedWaitRefusal(wait) }
   })
 
   on('agent.offer', async ($, e, next) => {
