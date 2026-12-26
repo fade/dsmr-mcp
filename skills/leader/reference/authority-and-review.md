@@ -85,7 +85,8 @@ reproduced or an approach it ruled out.
 
 A resumed agent passes the routing mod unchanged. A fresh `gsd-executor` whose prompt names no
 plan, or two, is refused where the project has its own executor. Give it the original plan's path
-beside the findings, or start the project's developer agent directly, which needs no plan path.
+beside the findings, or start the project's developer agent directly, which needs no plan path. Say that the plan
+is already executed, that only the findings are to be done, and that its SUMMARY.md stays as it is.
 
 ## From SKILL.md: What a leader must not do
 

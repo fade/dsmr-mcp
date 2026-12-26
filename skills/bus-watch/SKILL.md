@@ -316,7 +316,7 @@ on one. Other exits:
 
 - **`idle wake-seconds=<N>` and exit 0**: nothing arrived in N seconds
   (`--wake-seconds`). This is a wake like any other: drain every joined bus,
-  then re-arm. Every line here passes 3300. The program's own default is 6600,
+  then re-arm. Every background line here passes 3300, as the hook does. The program's own default is 6600,
   which outlasts the 1-hour prompt cache of a main session, so each idle renewal
   would rebuild the whole context; 3300 renews it while the cache still holds.
 - **`nowatcher bus=<name>` and exit 1** (`bus=*` under `--all-buses` when you
@@ -494,9 +494,9 @@ arms only the listener.
 
 A wake from the session hook is handled as step 2 says. A background `--wake`
 wakes you by exiting, and the notification carries the line it printed:
-`bus:<SEQ> …`, `error:…`, or `nowatcher bus=<name>`.
+`bus:<SEQ> …`, `idle wake-seconds=<N>`, `error:…`, or `nowatcher bus=<name>`.
 
-On **`bus:<SEQ>`**:
+On **`bus:<SEQ>`** or **`idle`**:
 
 1. **Drain EVERY joined bus with `bus-receive`** under your stable `agent_id`.
    One `--wake --all-buses` returns on the first bus that has traffic, so drain
@@ -642,7 +642,7 @@ bus it uses an `ephemeral` identity, which never advances the main cursor.
 | `--wake` exited with `nowatcher bus=…` | `--detach` again (each bus on `bus=*`), then re-arm the `--wake`. With the host bus service installed it may be mid-restart; the same `--detach` covers that. |
 | `--detach` or `--check-live` names a pid that is not the host service's while the service is up | an old binary armed you with a watcher of its own. The service adopts it within seconds; the leader runs `make deploy REF=<sha>` so the next arm registers instead. |
 | `--wake` exited with `error:…` | the detached watcher hit a fault — `--check-live`; on `dead`/`stale` run `--detach` again; re-arm the `--wake`. |
-| Idle for hours | every 55 minutes the `--wake` exits with `idle wake-seconds=3300`: drain every joined bus, re-arm the same line, end the turn. No timer of your own. |
+| Idle for hours | every 55 minutes the **background** `--wake` exits with `idle wake-seconds=3300`: drain every joined bus, re-arm the same line, end the turn. No timer of your own. The same text under "Stop hook feedback" is the hook's: do nothing. |
 | Parking | last drain, then `--park --all-buses --agent <name> --namespace <root>/`, then stop. **Do NOT reap**: the watcher stays up and `--detach` adopts it and clears the mark at bring-up. |
 | Leaving the fleet / retiring a host | last drain, then `--reap --all-buses --agent <name> --namespace <root>/`; exit 0, or say what survived. |
 | `--help` lacks `--wake` or `--detach` | stale PATH binary. The leader runs `make deploy REF=<sha>`; the bare `--stream` Monitor loop is the fallback only if that is impossible. |
