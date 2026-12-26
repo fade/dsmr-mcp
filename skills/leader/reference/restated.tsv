@@ -31,7 +31,7 @@
 460	⛔ **Classifier against the operator's direct order: it is wrong; retry the SAME call only.**
 466	⚠ **Refused again: say so once, hand him a paste.**
 476	⚠ `bus-status` is a timestamp, not an inventory.
-518	⭐ **With the Stop hook installed** (`grep -c -- '--wake --hook' ~/.claude/settings.json` > 0), drain on "Stop hook feedback" and keep one `~/.local/bin/dsmr-bus-watch --wake --wait-for-arm --all-buses --agent <your-name> --namespace <absolute-project-root>/` armed beside it, re-armed after each fire.
+518	⭐ **With the Stop hook installed** (`grep -c -- '--wake --hook' ~/.claude/settings.json` > 0), drain on "Stop hook feedback" and keep one `~/.local/bin/dsmr-bus-watch --wake --wait-for-arm --wake-seconds 3300 --all-buses --agent <your-name> --namespace <absolute-project-root>/` armed beside it, re-armed after each fire.
 532	⚠ **Never the Monitor as listener: its re-arm meets the classifier.**
 542	⛔ **Never a bare `--stream`: it goes deaf at the first idle mark.**
 553	⛔ **Never a bare `--stream`: it goes deaf at the first idle mark.**

@@ -43,7 +43,7 @@
 523	⚠ **Do this at Step 0.**
 537	⚠ **A shell tag your MCP server lacks means you are split: `direnv allow`, then restart or `/mcp`.**
 560	⭐ **Under the host bus service it registers you instead; a pid not the service's means a stale binary: report it.**
-597	⭐ **With the Stop hook installed** (`grep -c -- '--wake --hook' ~/.claude/settings.json` > 0), keep one `~/.local/bin/dsmr-bus-watch --wake --wait-for-arm --all-buses --agent <your-name> --namespace /absolute/path/to/this/repo/` armed; never re-arm after a hook wake.
+597	⭐ **With the Stop hook installed** (`grep -c -- '--wake --hook' ~/.claude/settings.json` > 0), keep one `~/.local/bin/dsmr-bus-watch --wake --wait-for-arm --wake-seconds 3300 --all-buses --agent <your-name> --namespace /absolute/path/to/this/repo/` armed; never re-arm after a hook wake.
 618	⛔ **`--namespace` is the ABSOLUTE ROOT from `pwd -P`, trailing separator.**
 623	⚠ **A same-wrong probe answers `live`; this control must answer `dead`:**
 638	⛔ **Never arm a bare watcher or background `--stream`**; if `--help` lacks `--wake`/`--detach`, tell the leader.

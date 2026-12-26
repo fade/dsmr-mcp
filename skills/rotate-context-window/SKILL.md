@@ -142,14 +142,15 @@ moment it does and siblings may be waiting.
   `~/.local/bin/dsmr-bus-watch --detach <arm flags from probe>` (idempotent;
   **omit `--after`**; expect `running`), then the standing listener as a
   **background Bash** command (`run_in_background`, `timeout: 7200000`, NOT the Monitor tool):
-  `~/.local/bin/dsmr-bus-watch --wake --all-buses --agent <agent> --namespace <root>/`,
+  `~/.local/bin/dsmr-bus-watch --wake --wake-seconds 3300 --all-buses --agent <agent> --namespace <root>/`,
   then a catch-up `bus-receive`. Confirm with `--check-live` (`live`, the
   right `bus=`, and `readers=1` or more; `readers=0` means deaf, re-arm
   the `--wake`). See the **bus-watch** skill.
 - Steady-state thereafter: when the `--wake` exits with `bus:<SEQ>`,
   drain every bus → re-arm the same `--wake` line → act → publish. On
-  `nowatcher` (exit 1) re-run `--detach`, then re-arm. No timer re-arm:
-  the `--wake` has no expiry. Only surface on a real `bus:<SEQ>` message.
+  `nowatcher` (exit 1) re-run `--detach`, then re-arm. On its
+  `idle` line, every 55 minutes, drain and re-arm the same way; no timer of
+  your own. Only surface on a real `bus:<SEQ>` message.
 - **Host bus service:** where it is installed, `--detach` registers the
   identity with the service instead of adopting a watcher, and names the
   service's pid. The registration follows the session, so after a rotation

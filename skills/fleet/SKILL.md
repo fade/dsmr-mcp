@@ -160,7 +160,7 @@ it arms on:
 
 # the standing listener: a BACKGROUND Bash command (run_in_background, timeout 7200000),
 # re-armed after each wake, an `idle` line included
-~/.local/bin/dsmr-bus-watch --wake --all-buses --agent <sister-name> --namespace <absolute-project-root>/
+~/.local/bin/dsmr-bus-watch --wake --wake-seconds 3300 --all-buses --agent <sister-name> --namespace <absolute-project-root>/
 ```
 
 ⛔ **Print both steps, and never a bare `--stream` watcher or a Monitor tail.**

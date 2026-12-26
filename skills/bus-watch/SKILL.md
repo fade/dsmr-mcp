@@ -20,9 +20,9 @@ has fired and nothing else is armed, which is exactly what an interrupt leaves
 behind.
 
 Launch the watcher once per session (it is adopted if already running). Re-arm
-the background `--wake` only after it fires, so an idle agent never re-arms at
-all. A park marks the watcher and does **not** reap it; only leaving the fleet
-does.
+the background `--wake` only after it fires; an idle agent re-arms once every 55
+minutes, when the wait runs out. A park marks the watcher and does **not** reap
+it; only leaving the fleet does.
 
 ## Read this first: two mistakes that made watches go deaf
 
@@ -266,7 +266,7 @@ takes the lock and reports the next line from where the hook stopped reading.
 run without `--wait-for-arm`.
 
 With the hook installed, **keep one background
-`~/.local/bin/dsmr-bus-watch --wake --wait-for-arm --all-buses --agent <name> --namespace <root>/`
+`~/.local/bin/dsmr-bus-watch --wake --wait-for-arm --wake-seconds 3300 --all-buses --agent <name> --namespace <root>/`
 armed at all times**, and re-arm it after each time it fires: drain, then
 re-arm. Arm it at bring-up, before your first turn ends, and pass the reader
 check. A background command outlives an interrupted turn, so this is the
@@ -293,7 +293,7 @@ your only listener, and the plain form below is enough:
 
 ```
 Bash(
-  command: '~/.local/bin/dsmr-bus-watch --wake --all-buses --agent <name> --namespace <absolute-project-root>/',
+  command: '~/.local/bin/dsmr-bus-watch --wake --wake-seconds 3300 --all-buses --agent <name> --namespace <absolute-project-root>/',
   description: 'bus wake for <name>',
   run_in_background: true,
   timeout: 7200000
@@ -301,7 +301,7 @@ Bash(
 ```
 
 ⛔ **`timeout: 7200000` is required.** The background default is 30 minutes, under
-the 110-minute idle return below, so without it the runner kills the wait first
+the 55-minute idle return below, so without it the runner kills the wait first
 and tells you not to restart it. **The watch is permanent (operator ruling,
 2026-10-01): long silence is normal, and nothing about a quiet bus is a reason to
 stop listening.** If a kill ever does arrive, treat it as a wake anyway: drain,
@@ -314,10 +314,11 @@ detached watcher you have a pid file for and returns the first line any of them
 gets, so one `--wake` covers every joined bus; `--bus <tag>` in its place waits
 on one. Other exits:
 
-- **`idle wake-seconds=<N>` and exit 0**: nothing arrived in N seconds (default
-  6600, set with `--wake-seconds`). This is a wake like any other: drain every
-  joined bus, then re-arm. It exists so the wait ends inside the runner's
-  two-hour ceiling and re-arming stays the ordinary path.
+- **`idle wake-seconds=<N>` and exit 0**: nothing arrived in N seconds
+  (`--wake-seconds`). This is a wake like any other: drain every joined bus,
+  then re-arm. Every background line here passes 3300, as the hook does. The program's own default is 6600,
+  which outlasts the 1-hour prompt cache of a main session, so each idle renewal
+  would rebuild the whole context; 3300 renews it while the cache still holds.
 - **`nowatcher bus=<name>` and exit 1** (`bus=*` under `--all-buses` when you
   have none): no live detached watcher to wait on, at the start or while
   waiting. Run step 1 (`--detach`) again, then re-arm the `--wake`.
@@ -336,8 +337,9 @@ Why each piece:
 
 - **A one-shot background Bash, not a Monitor** — background Bash wakes you on
   exit, and `--wake` exits exactly when there is something to read. There is no
-  30-minute expiry, and **you re-arm only after traffic**, so an idle agent
-  makes no re-arm calls at all and has nothing for an outage to refuse.
+  30-minute expiry. **You re-arm only when it exits**, after traffic or when the
+  55-minute wait runs out. The re-arm is the literal line the allow rule
+  matches, so an outage has nothing to refuse.
 - **The literal `~/.local/bin/dsmr-bus-watch` path** — it is what the narrow
   Bash allow rule matches, and a matched rule resolves BEFORE the classifier in
   auto mode. A different spelling (a bare name, `$HOME/...`, a wrapper, a
@@ -492,9 +494,9 @@ arms only the listener.
 
 A wake from the session hook is handled as step 2 says. A background `--wake`
 wakes you by exiting, and the notification carries the line it printed:
-`bus:<SEQ> …`, `error:…`, or `nowatcher bus=<name>`.
+`bus:<SEQ> …`, `idle wake-seconds=<N>`, `error:…`, or `nowatcher bus=<name>`.
 
-On **`bus:<SEQ>`**:
+On **`bus:<SEQ>`** or **`idle`**:
 
 1. **Drain EVERY joined bus with `bus-receive`** under your stable `agent_id`.
    One `--wake --all-buses` returns on the first bus that has traffic, so drain
@@ -517,8 +519,8 @@ On **`bus:<SEQ>`**:
    session hook installed that line carries `--wait-for-arm`, and you re-arm it
    all the same: it is what hears you after an interrupted turn. Then one catch-up
    `bus-receive` per bus closes the gap between the old `--wake` exiting and the
-   new one listening. **This is the only re-arm there is**, and it happens only
-   after traffic: never on a timer, never while idle.
+   new one listening. **This is the only re-arm there is**: one each time the
+   `--wake` exits, on traffic or on its `idle` line, with no timer of your own.
 
 3. **Handle** what you received — confirm a sister's SHA, act on a request, relay
    to the operator. Publish any replies now. The `--detach` watcher is never
@@ -632,7 +634,7 @@ bus it uses an `ephemeral` identity, which never advances the main cursor.
 
 | Situation | Do |
 |---|---|
-| Start listening (whole session) | `--detach` once per joined bus (answers `detached` or `running`), then `~/.local/bin/dsmr-bus-watch --wake --all-buses --agent <name> --namespace <root>/` as a **background Bash** command (`run_in_background`). Never the Monitor. With the session hook installed, add `--wait-for-arm` after `--wake` and keep that one armed at all times. |
+| Start listening (whole session) | `--detach` once per joined bus (answers `detached` or `running`), then `~/.local/bin/dsmr-bus-watch --wake --wake-seconds 3300 --all-buses --agent <name> --namespace <root>/` as a **background Bash** command (`run_in_background`). Never the Monitor. With the session hook installed, add `--wait-for-arm` after `--wake` and keep that one armed at all times. |
 | Session hook wakes you ("Stop hook feedback" from `dsmr-bus-watch`) | mail: drain every joined bus and act; idle: nothing; no watcher: `--detach`. Then end the turn. **Never re-arm** for it: the hook arms the next listener at turn end, and your background `--wait-for-arm` wake is still waiting. |
 | A `--wake` prints `already-armed` | another listener holds the arm and this line ran without `--wait-for-arm` (or on a binary too old to know it). Do not retry the same line; with the hook installed, arm the `--wait-for-arm` form once. |
 | Resumed after an interrupt (Esc) | nothing to do: your background `--wait-for-arm` wake outlives the interrupt and takes over once the hook's listener has fired. |
@@ -640,7 +642,7 @@ bus it uses an `ephemeral` identity, which never advances the main cursor.
 | `--wake` exited with `nowatcher bus=…` | `--detach` again (each bus on `bus=*`), then re-arm the `--wake`. With the host bus service installed it may be mid-restart; the same `--detach` covers that. |
 | `--detach` or `--check-live` names a pid that is not the host service's while the service is up | an old binary armed you with a watcher of its own. The service adopts it within seconds; the leader runs `make deploy REF=<sha>` so the next arm registers instead. |
 | `--wake` exited with `error:…` | the detached watcher hit a fault — `--check-live`; on `dead`/`stale` run `--detach` again; re-arm the `--wake`. |
-| Idle for hours | nothing. No timer, no re-arm; the `--wake` waits indefinitely. |
+| Idle for hours | every 55 minutes the **background** `--wake` exits with `idle wake-seconds=3300`: drain every joined bus, re-arm the same line, end the turn. No timer of your own. The same text under "Stop hook feedback" is the hook's: do nothing. |
 | Parking | last drain, then `--park --all-buses --agent <name> --namespace <root>/`, then stop. **Do NOT reap**: the watcher stays up and `--detach` adopts it and clears the mark at bring-up. |
 | Leaving the fleet / retiring a host | last drain, then `--reap --all-buses --agent <name> --namespace <root>/`; exit 0, or say what survived. |
 | `--help` lacks `--wake` or `--detach` | stale PATH binary. The leader runs `make deploy REF=<sha>`; the bare `--stream` Monitor loop is the fallback only if that is impossible. |

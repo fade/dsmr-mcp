@@ -96,7 +96,7 @@ On wake, an `idle wake-seconds=<N>` line included: drain **every** joined bus wi
 `nowatcher bus=<b>` (exit 1): re-run `--detach`, then re-arm. ⛔ **The watch is
 permanent** (operator, 2026-10-01): a quiet bus is normal, and a runner kill at the
 time limit is a wake too, so drain and re-arm whatever its note says. An idle
-sister wakes once every 110 minutes and does nothing else.
+sister wakes once every 55 minutes and does nothing else.
 
 `nowatcher` can also mean the host bus service is restarting. systemd brings it
 back within seconds; run `--detach` again, which registers you or, if the
@@ -105,7 +105,7 @@ service is still down, starts a watcher of your own.
 ⭐ **If the session Stop hook is installed** (`grep -c -- '--wake --hook'
 ~/.claude/settings.json` prints 1 or more), it re-arms itself at every turn end,
 but an interrupted turn runs no Stop hook. So run the background line above as
-`~/.local/bin/dsmr-bus-watch --wake --wait-for-arm --all-buses --agent <your-name> --namespace /absolute/path/to/this/repo/`,
+`~/.local/bin/dsmr-bus-watch --wake --wait-for-arm --wake-seconds 3300 --all-buses --agent <your-name> --namespace /absolute/path/to/this/repo/`,
 keep exactly one armed at all times, and re-arm it after each time it fires
 (drain, re-arm). Never re-arm after a hook wake: the turn end does that. The
 waiting wake stays silent while the hook listens and takes over when the hook's
