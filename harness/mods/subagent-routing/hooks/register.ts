@@ -67,7 +67,7 @@ import {
 import { queuedWait, queuedWaitRefusal, type Message, type QueuedWait } from './queued-wait'
 import { callEffort, decide, definitionEffort, ioDirs, permissionRuleAgainst, type Action, type Decision, type Effort, type RouteIo } from './route'
 
-const VERSION = '0.7.1'
+const VERSION = '0.8.0'
 /** The MCP server and verb recall searches memory with. */
 const MEMORY_SERVER = 'dsmr-mcp'
 const MEMORY_TOOL = 'memory-search'
