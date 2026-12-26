@@ -1,6 +1,7 @@
 # Authority, review and claims: the leader
 
-Text moved verbatim from SKILL.md. Read it when a step there points here.
+Text moved verbatim from SKILL.md, and the reason for the fresh-agent
+rule. Read it when a step there points here.
 
 ## From SKILL.md: /leader
 
@@ -70,6 +71,21 @@ to whether the right object was measured — sound micrometer readings of an ele
 still sound, and still not a hose.
 
 ⚠ Several workers converging is **not** evidence. It is usually one claim echoing.
+
+## Why a late re-check goes to a fresh agent
+
+The operator ruled this on 2026-12-26.
+
+A subagent's prompt cache lives 5 minutes. An agent resumed after that rebuilds its whole old
+context at full price, and every later call reads that context again. A fresh one reads the
+findings and the diff.
+
+Resume the old one when the work depends on something the diff does not show, such as a failure it
+reproduced or an approach it ruled out.
+
+A resumed agent passes the routing mod unchanged. A fresh `gsd-executor` whose prompt names no
+plan, or two, is refused where the project has its own executor. Give it the original plan's path
+beside the findings, or start the project's developer agent directly, which needs no plan path.
 
 ## From SKILL.md: What a leader must not do
 

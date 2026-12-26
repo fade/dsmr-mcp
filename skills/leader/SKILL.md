@@ -328,6 +328,9 @@ Locus: <systems, packages or files, comma-separated>
 
 The hold recognises a dispatch by that line, and recall reads it first. A dispatch sent without it goes out unchecked.
 
+⛔ **More than 5 minutes after a subagent finished, give a re-check or small fix round to a FRESH one, with the findings and the diff.** Resume the old one only when the work depends on what it learned. A fresh `gsd-executor` must still name its plan by one absolute path ending in `-PLAN.md`, or the routing mod refuses it.
+Why: reference/authority-and-review.md
+
 ---
 
 ## Your relay of fade's word carries his authority. Relay BOTH halves.
