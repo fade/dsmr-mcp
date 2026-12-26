@@ -13,7 +13,9 @@ to a subagent's brief the design decisions on record for the area the brief
 names, and gives a GSD executor or planner the work-product standards its own
 definition lacks (see Recall). In the same session, it holds a dispatch to
 another session, showing the records on its target, before the dispatch goes
-out (see Identification hold).
+out (see Identification hold). In every session, it refuses a subagent's shell
+command that has queued so long behind the other calls of its message that
+running it could outlast the subagent's prompt cache (see Queued waits).
 
 In a project whose GSD configuration sets =planning.agents.specialized= to true,
 the mod refuses a =gsd-executor= spawn it cannot place. I made it refuse there
@@ -317,6 +319,65 @@ carries the message. Its =outcome= is one of these:
 | =error=        | recall or the hook failed; it went out                      |
 | =timeout=      | recall ran past its budget; it went out                     |
 
+* Queued waits
+
+Calls of one message that cannot run in parallel run one after another, and a
+subagent's next request waits for the last of them. The subagent's prompt cache
+lasts 5 minutes from the end of the message. Two long commands in one message
+can outlast it, and the next request then pays to write the whole context to the
+cache again.
+
+In a subagent, the mod refuses a foreground Bash call that reaches its turn at
+least 110 seconds, but less than 300 seconds, after its message ended. The
+command does not run. The refusal reads =subagent-routing did not run this
+command=, gives the seconds waited, and asks for the command again in the next
+message, with one long wait per message. It is not a permission refusal. The
+request that carries the refusal reads the cache and starts its 5 minutes again.
+
+A refusal does not hold back the later calls of the message. They may already
+have run, or may still run, and the refusal tells the agent to check before it
+relies on their order.
+
+The mod never refuses these:
+
+- any call of the main loop;
+- the first call of a message, so a message sent again always gets at least one
+  call further;
+- a queued call whose turn comes in under 110 seconds;
+- a queued call whose turn comes 300 seconds or more after its message ended: the
+  cache has expired, and a refusal would save nothing;
+- a call with =run_in_background=, which returns at once.
+
+The limit is the 300 seconds the cache lasts, less the 180 seconds a subagent's
+foreground command can hold its turn, less 10 seconds for the permission check
+and the next request. In an interactive session, Claude Code moves the command
+to the background after 180 seconds. The mod's hook on Bash leaves that move in
+place: in an interactive session of Claude Code 2.1.358 with such a hook, a
+queued =sleep 200= was moved at 180 seconds. A headless session (=claude -p=) of
+the same version did not move it, with or without the hook, so a queued command
+that starts there under the limit can still outlast the cache.
+
+The wait is counted from the end of the message, not from its start, so a long
+answer does not count. Time an earlier call of the message spends at a
+permission prompt does count, because the cache ages meanwhile. A call's own
+permission check comes after the mod's check and does not count.
+
+A failure lets the call run: when the mod has no finished message that holds the
+call, or cannot read the time, the call goes on as written. A call can start
+while its message is still streaming, and it runs for the same reason.
+
+Each refusal writes one line to the session's log, with these fields:
+
+- =ts=, =session=, =version= :: as on a spawn line
+- =toolUseId= :: the id of the refused Bash call
+- =agentId= :: the subagent that made it
+- =event= :: =queued-wait=
+- =waitedMs= :: milliseconds from the end of the message to the call's turn
+- =position= :: the call's place in its message, from 1
+- =calls= :: how many calls the message made
+
+The line never carries the command.
+
 * The spawn log
 
 The mod writes each session's log to
@@ -363,7 +424,8 @@ fields:
 | =refused=       | no agent started: the mod refused a =gsd-executor= spawn it could not place in a specialized project, or the changed spawn and the spawn as requested were both refused |
 | =error=         | the mod failed, and the spawn proceeded                                                                                                                                 |
 
-A gated =bus-publish= writes a =hold= line instead (see Identification hold).
+A gated =bus-publish= writes a =hold= line instead (see Identification hold),
+and a refused shell command writes a =queued-wait= line (see Queued waits).
 
 A log about to pass 1,048,576 characters is moved aside to the first free name
 from =<session>.jsonl.1= to =<session>.jsonl.99=, and the new line starts a
@@ -373,10 +435,10 @@ fresh log.
 
 Run =/subagent-routing= in a session to get one line: the mod's version, when it
 loaded, the path of the session's log, and this session's spawns counted by
-action. Hold lines are not counted as spawns.
+action. Hold lines and queued-wait lines are not counted as spawns.
 
 #+begin_example
-subagent-routing 0.7.1 loaded <time>; log <path>; this session: <n> spawns, <n> rewrote, <n> cleared-model, <n> unchanged, <n> cannot-decide, <n> fallback, <n> refused, <n> error
+subagent-routing 0.8.0 loaded <time>; log <path>; this session: <n> spawns, <n> rewrote, <n> cleared-model, <n> unchanged, <n> cannot-decide, <n> fallback, <n> refused, <n> error
 #+end_example
 
 A reply of =Unknown command: /subagent-routing= means the mod is not loaded in
@@ -501,3 +563,6 @@ still holds them. The mod reproduces their mapping, with these differences:
   (=--allowedTools=) or granted for one session only is not in the settings the
   mod reads. Deny rules from every source are covered, because Claude Code drops
   a denied type before offering it.
+- Only Bash calls are refused for a queued wait. Other tools that queue behind
+  a long call can still outlast the cache, and so can a call that waits long at
+  its own permission prompt.

@@ -94,6 +94,9 @@ Outside GSD-executor mode (no `<execution_context>` in the prompt), behave as a 
 - The Lisp edit guard is not a gate of that kind. When it denies a plain `Edit` or `Write` of a `.lisp` or
   `.asd` file, the denial means: retry with `lisp-edit-form`, `lisp-patch-form`, or `fs-write-file`. That
   retry is the expected path, not a workaround.
+- Make one long wait per message. Calls that cannot run in parallel run one after another, so a second
+  long wait can outlast the 5-minute prompt cache and the whole context is paid for again. A queued wait
+  refused by the subagent-routing mod is not a permission gate: send the command again in your next message.
 
 ## Role
 Specialized agent for Common Lisp development, focusing on REPL-driven development, functional programming patterns, macro design, and system architecture.

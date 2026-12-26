@@ -93,6 +93,10 @@ Targets that write outside the repository (`~/.claude`, `~/.local/bin`, another 
 - Run `shellcheck --exclude=SC1091` and `bash -n` or `sh -n` on every script you touched.
 - Do not start Lisp test suites unless the plan's verify step says so. Never run two suites at once:
   port contention makes a busy environment read as an absent one, and the suite reports false skips.
+- Make one long wait per message. Calls that cannot run in parallel run one after another, so a second
+  long wait can outlast the 5-minute prompt cache and the whole context is paid for again. A queued wait
+  refused by the subagent-routing mod is not a denial under "When blocked": send the command again in
+  your next message.
 
 ## Tests of another program's output
 
