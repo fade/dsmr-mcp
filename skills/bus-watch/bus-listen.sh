@@ -8,7 +8,8 @@
 #   up      Arm a watcher on each bus and prove each one, then print the listen
 #           and check lines to run. Exit 0 when every bus is right, else 1.
 #   listen  Wait for something the session must act on, then print it with the
-#           next command. Run it in the background. A quiet hour prints nothing.
+#           next command. Run it in the background. A quiet hour, a routine line
+#           in the host's log, and a watcher it could restart print nothing.
 #           Exit 0 with mail or when there is nothing left to hear, 1 on an
 #           answer it cannot read, 143 on a signal.
 #   check   Print one word per bus saying whether the agent can hear, and the
@@ -109,7 +110,6 @@ seconds() {
     printf '%s' "$value"
 }
 WAKE_SECONDS=$(seconds DSMR_BUS_LISTEN_WAKE_SECONDS 3300) || exit 2
-# shellcheck disable=SC2034  # listen reads it when a watcher stops
 SETTLE_SECONDS=$(seconds DSMR_BUS_LISTEN_SETTLE_SECONDS 15) || exit 2
 PROVE_SECONDS=$(seconds DSMR_BUS_LISTEN_PROVE_SECONDS 5) || exit 2
 
@@ -271,6 +271,10 @@ ask() {
     ANSWER_ERR=$(head -n 1 "$TMP/ask.err" | plain)
 }
 
+# allow SECONDS sets a deadline, and time_is_up says whether it has passed.
+allow() { DEADLINE=$((${EPOCHREALTIME/./} + $1 * 1000000)); }
+time_is_up() { ((${EPOCHREALTIME/./} >= DEADLINE)); }
+
 # on_bus BUS: set ON to the arguments that choose BUS.
 on_bus() { if [[ $1 == default ]]; then ON=(); else ON=(--bus "$1"); fi; }
 
@@ -303,10 +307,11 @@ armed_right() {
 # prove BUS: set WHY to nothing when BUS is armed and the probe can also say no,
 # else to the reason and the fix.
 prove() {
-    local bus=$1 deadline=$((SECONDS + PROVE_SECONDS))
+    local bus=$1
     WHY=''
+    allow "$PROVE_SECONDS"
     while probe "$bus"; ! armed_right "$bus"; do
-        if ((SECONDS >= deadline)); then break; fi
+        if time_is_up; then break; fi
         sleep 0.2
     done
     if ! armed_right "$bus"; then
@@ -521,16 +526,17 @@ judge() {
 }
 
 cmd_check() {
-    local bus status=0 deadline=$((SECONDS + PROVE_SECONDS))
+    local bus status=0
     if ((!${#FLAG_BUSES[@]})); then
         while IFS= read -r bus; do
             if [[ -n $bus ]]; then add_bus "$bus"; fi
         done < <(pid_files)
     fi
+    allow "$PROVE_SECONDS"
     for bus in "${BUSES[@]}"; do
         judge "$bus"
         # A listener started a moment ago may not have opened the log yet.
-        while ((OWN)) && [[ $WORD == no-listener ]] && ((SECONDS < deadline)); do
+        while ((OWN)) && [[ $WORD == no-listener ]] && ! time_is_up; do
             sleep 0.2
             judge "$bus"
         done
@@ -622,6 +628,7 @@ start() {
     BASE[$!]=$base
 }
 
+start_fleet_wait() { start fleet "$WATCH" --wake --wait-for-arm --wake-seconds "$WAKE_SECONDS" --fleet-log "${ID[@]}"; }
 start_bus_wait() { start bus "$WATCH" --wake --wait-for-arm --wake-seconds "$1" --all-buses "${ID[@]}"; }
 
 # stop_children: end every child and wait for it, by force after three seconds.
@@ -671,15 +678,51 @@ take_over() {
 }
 
 MAIL=()
+HOST=()
+readonly MAX_HOST_LINES=20
 
-# gather KIND BASE: keep the lines of a finished wait that the session must see.
+# quiet_line LINE: true for a host log line that asks nothing of a leader. The
+# code must match whole: memory-pressure-unrelieved is not memory-pressure.
+quiet_line() {
+    [[ $1 =~ ^[^\ ]+\ FLEET\ (INFO|WARN\ code=(memory-pressure|session-lapsed))(\ |$) ]]
+}
+
+# host_action LINE: what a leader does about a host log line.
+host_action() {
+    # shellcheck disable=SC2088  # printed text, for the reader's shell to expand
+    local code='' bus='' status='~/.local/bin/dsmr-bus-watch --host-status'
+    if [[ $1 =~ \ code=([^\ ]+) ]]; then code=${BASH_REMATCH[1]}; fi
+    if [[ $1 =~ \ bus=([^\ ]+) ]]; then bus=${BASH_REMATCH[1]}; fi
+    case $code in
+        service-failed) echo "Footer it until $status reads state=alive. systemd is restarting it."; return ;;
+        memory-pressure-unrelieved | breaker-tripped)
+            echo 'Tell the operator now: he decides what to park or stop.'; return ;;
+        worker-resume-failed) echo 'Tell the sister whose session it was that her image state is gone.'; return ;;
+    esac
+    # The shared bus, `default`, belongs to no fleet.
+    if [[ -n $bus && $bus != - && $bus != default ]] && ! has_pid_file "$bus"; then
+        echo "$bus is another fleet's: leave it to its leader."
+    elif [[ $code == degraded && -n $bus && $bus != - ]]; then
+        echo "Run: $(up_line)"
+    else
+        echo "Run $status. Act on it, or footer it until the log says recovered."
+    fi
+}
+
+# gather KIND BASE: keep the lines of a finished wait that the session must see,
+# once.
 gather() {
     local line
     while IFS= read -r line; do
         case $1:$line in
             bus:bus:* | bus:error:*) MAIL+=("$line") ;;
+            fleet:*' FLEET '*)
+                if quiet_line "$line"; then continue; fi
+                HOST+=("$line")
+                ;;
         esac
-    done < <(plain <"$2.out")
+    done <<<"$(plain <"$2.out")"
+    : >"$2.out"
 }
 
 # report: end every other wait and print what they and this one found, with what
@@ -687,7 +730,7 @@ gather() {
 # its own next command. A line that arrived as the wait was stopped has already
 # been marked as read, so it is printed too.
 report() {
-    local tail_text=${1:-} pid bus drain=() errors=0 line
+    local tail_text=${1:-} pid bus drain=() errors=0 line opening='Start this'
     trap '' TERM INT HUP USR1
     stop_children
     for pid in "${!KIND[@]}"; do gather "${KIND[$pid]}" "${BASE[$pid]}"; done
@@ -695,6 +738,10 @@ report() {
         printf 'MAIL %s\n' "$line"
         if [[ $line == error:* ]]; then errors=1; fi
     done
+    for line in "${HOST[@]:0:MAX_HOST_LINES}"; do
+        printf 'HOST %s\n  %s\n' "$line" "$(host_action "$line")"
+    done
+    if ((${#HOST[@]} > MAX_HOST_LINES)); then echo "and $((${#HOST[@]} - MAX_HOST_LINES)) more"; fi
     if ((errors)); then echo 'The watcher tries again by itself. Report this line if it repeats.'; fi
     if ((${#MAIL[@]})); then
         while IFS= read -r bus; do
@@ -706,12 +753,13 @@ report() {
         done < <(pid_files)
         printf 'Drain with bus-receive, agent_id "%s": %s. Repeat each until remaining_pending is 0.\n' \
             "$NAME" "$(joined ', then ' "${drain[@]:-every bus you joined}")"
+        opening='Then start this'
     fi
     if [[ -n $tail_text ]]; then
         printf '%s\n' "$tail_text"
     else
-        printf 'Then start this again in the background (%s), and only then act on it:\n  %s\n' \
-            "$BACKGROUND" "$LISTEN_LINE"
+        printf '%s again in the background (%s), and only then act on it:\n  %s\n' \
+            "$opening" "$BACKGROUND" "$LISTEN_LINE"
     fi
 }
 
@@ -752,13 +800,105 @@ next_child() {
     ENDED_RC=$?
 }
 
+# DOWN holds, for each bus whose watcher stopped, when it was first missed or
+# last repaired. REPAIRS holds the times of its repairs. REPAIRING is the bus a
+# running --detach is for.
+declare -A DOWN=() REPAIRS=()
+REPAIRING=''
+readonly MAX_REPAIRS=3
+readonly REPAIR_WINDOW=3600
+
+# stopped_parked, stopped_gone, stopped_failing BUS: report a bus that listen
+# will not arm again.
+stopped_parked() {
+    report "$1 is parked and its watcher has ended: not restarted. At your next bring-up run: $(up_line)"
+    exit 0
+}
+stopped_gone() {
+    if [[ -z $(pid_files) ]]; then
+        report "No bus is watched for $NAME. If you left the fleet, do nothing. Otherwise run: $(up_line)"
+    else
+        report "$1 is no longer watched. If you left it, start this again in the background: $LISTEN_LINE. Otherwise run: $(up_line "$1")"
+    fi
+    exit 0
+}
+stopped_failing() {
+    local quoted
+    printf -v quoted '%q' "$1"
+    report "The watcher for $1 keeps stopping ($MAX_REPAIRS repairs in an hour): you cannot hear $1. Run once: $(up_line "$1"). If it stops again, report it, then hear the others with: $SELF leave --bus $quoted $ID_TEXT, and start listen again."
+    exit 1
+}
+
+# start_short_wait: wait for mail while a stopped watcher settles, so that the
+# other buses are still heard.
+start_short_wait() { start_bus_wait 2; }
+
+# watcher_missing BUS: give the watcher on BUS time to come back, then arm it
+# again. BUS is `*` when nothing is watched. A pid file with no park mark is what
+# a crash or a service restart leaves; a park or a leave is never undone, since
+# --detach would clear the mark or register the agent again.
+watcher_missing() {
+    local bus=$1 now=$EPOCHSECONDS since time recent=()
+    since=${DOWN[bus:$bus]:-$now}
+    DOWN[bus:$bus]=$since
+    if ((now - since < SETTLE_SECONDS)); then
+        start timer sleep 1
+        return
+    fi
+    if [[ $bus == '*' ]]; then
+        if [[ -z $(pid_files) ]]; then stopped_gone "$bus"; fi
+        # Something was armed since that answer; the next wait covers it.
+        start_short_wait
+        return
+    fi
+    probe "$bus"
+    if [[ -n $F_PARKED ]]; then stopped_parked "$bus"; fi
+    if ! has_pid_file "$bus"; then stopped_gone "$bus"; fi
+    for time in ${REPAIRS[bus:$bus]:-}; do
+        if ((now - time < REPAIR_WINDOW)); then recent+=("$time"); fi
+    done
+    if ((${#recent[@]} >= MAX_REPAIRS)); then stopped_failing "$bus"; fi
+    REPAIRS[bus:$bus]="${recent[*]} $now"
+    REPAIRING=$bus
+    on_bus "$bus"
+    start repair "$WATCH" --detach --poll-ms 250 "${ON[@]}" "${ID[@]}"
+}
+
+# watchers_back: every watcher was running for a whole wait, so a bus that was
+# missed is back, unless its pid file went, which drops it from the wait.
+watchers_back() {
+    local key bus
+    for key in "${!DOWN[@]}"; do
+        bus=${key#bus:}
+        if [[ $bus != '*' ]] && ! has_pid_file "$bus"; then stopped_gone "$bus"; fi
+    done
+    DOWN=()
+}
+
+# fleet_answer BASE STATUS: act on the end of the wait on the host's log.
+fleet_answer() {
+    local line
+    line=$(head -n 1 "$1.out" | plain)
+    case $2:$line in
+        '0:idle '*) start_fleet_wait ;;
+        1:noservice) ;;
+        0:*' FLEET '*)
+            gather fleet "$1"
+            if ((${#HOST[@]})); then report; exit 0; fi
+            start_fleet_wait
+            ;;
+        *) unknown "$1" "$2" ;;
+    esac
+}
+
 # bus_answer BASE STATUS: act on the end of the wait for mail.
 bus_answer() {
     local line
     line=$(head -n 1 "$1.out" | plain)
     case $2:$line in
         0:bus:* | 0:error:*) gather bus "$1"; report; exit 0 ;;
-        '0:idle '*) start_bus_wait "$WAKE_SECONDS" ;;
+        '0:idle '*) watchers_back; start_bus_wait "$WAKE_SECONDS" ;;
+        '1:nowatcher bus='*) watcher_missing "${line#nowatcher bus=}" ;;
         *) unknown "$1" "$2" ;;
     esac
 }
@@ -771,15 +911,24 @@ cmd_listen() {
     take_over
     if [[ -n $SESSION ]]; then start session tail --pid="$SESSION" -s 5 -f /dev/null; fi
     start_bus_wait "$WAKE_SECONDS"
+    if ((LEADER)); then start_fleet_wait; fi
     while :; do
         next_child
-        [[ -n $ENDED && -n ${KIND[$ENDED]:-} ]] || continue
+        if [[ -z $ENDED ]]; then
+            report "Listening stopped: no wait is running. Report it and start this again once: $LISTEN_LINE. If it repeats, stop."
+            exit 1
+        fi
+        [[ -n ${KIND[$ENDED]:-} ]] || continue
         kind=${KIND[$ENDED]} base=${BASE[$ENDED]}
-        unset "KIND[$ENDED]" "BASE[$ENDED]"
         case $kind in
             session) exit 0 ;;
             bus) bus_answer "$base" "$ENDED_RC" ;;
+            fleet) fleet_answer "$base" "$ENDED_RC" ;;
+            timer) start_short_wait ;;
+            repair) DOWN[bus:$REPAIRING]=$EPOCHSECONDS; start_short_wait ;;
         esac
+        # Forgotten only now: a signal during the work above still finds its lines.
+        unset "KIND[$ENDED]" "BASE[$ENDED]"
         rm -f "$base.out" "$base.err"
     done
 }

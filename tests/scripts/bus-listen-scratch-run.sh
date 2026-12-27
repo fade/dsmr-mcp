@@ -171,5 +171,51 @@ try "it exits 0" "$(cat "$WORK/listen.out")" same "$?" 0
 try "it prints nothing" "$(cat "$WORK/listen.out")" test ! -s "$WORK/listen.out"
 try "no child of it is left" "$(started_here | tr '\n' ' ')" until_true 3 only_watchers_and_session
 
+note "a watcher that dies"
+new_session
+FIRST_PID=$(watcher_pid)
+listen_as "$LISTEN_LINE --leader"
+try "a leader's listener opens the log" "$(cat "$WORK/listen.out")" until_true 10 listening
+kill -KILL "$FIRST_PID"
+new_watcher() {
+    local pid
+    pid=$(watcher_pid)
+    [[ -n $pid && $pid != "$FIRST_PID" ]] && kill -0 "$pid" 2>/dev/null && listening
+}
+try "a new watcher is live and read" "$(cat "$WORK/listen.out")" until_true 20 new_watcher
+sleep 3
+try "with no host service and a repair, it still runs" "$(cat "$WORK/listen.out")" kill -0 "$LISTEN"
+try "with no host service and a repair, it prints nothing" "$(cat "$WORK/listen.out")" test ! -s "$WORK/listen.out"
+
+note "a park is not undone"
+"$SCRIPT" park >"$WORK/park.out" 2>&1
+try "park names the bus" "$(cat "$WORK/park.out")" same "$(head -n 1 "$WORK/park.out")" "parked: probe"
+PARKED_PID=$(watcher_pid)
+kill -KILL "$PARKED_PID"
+try "the listener ends" "still running" until_true 20 gone "$LISTEN"
+wait "$LISTEN"
+try "it exits 0" "$(cat "$WORK/listen.out")" same "$?" 0
+try "it says the bus is parked" "$(cat "$WORK/listen.out")" \
+    contains "$(cat "$WORK/listen.out")" "probe is parked and its watcher has ended: not restarted."
+sleep 1
+try "no watcher was started" "$(started_here | tr '\n' ' ')" same "$(started_here)" "$SESSION"
+"$SCRIPT" check >"$WORK/check.out" 2>&1
+try "check reads parked" "$(cat "$WORK/check.out")" same "$(head -n 1 "$WORK/check.out")" "probe: parked"
+
+note "a leave is not undone"
+"$SCRIPT" up >"$WORK/up.out" 2>&1
+try "up ends the park" "$(cat "$WORK/up.out")" same "$?" 0
+listen_as "$LISTEN_LINE"
+try "a fresh listener opens the log" "$(cat "$WORK/listen.out")" until_true 10 listening
+"$SCRIPT" leave >"$WORK/leave.out" 2>&1
+try "leave names the bus" "$(cat "$WORK/leave.out")" same "$(cat "$WORK/leave.out")" "left: probe"
+try "the listener ends" "still running" until_true 20 gone "$LISTEN"
+wait "$LISTEN"
+try "it exits 0" "$(cat "$WORK/listen.out")" same "$?" 0
+try "it says that nothing is watched" "$(cat "$WORK/listen.out")" \
+    contains "$(cat "$WORK/listen.out")" "No bus is watched for bus-listen-probe."
+sleep 1
+try "no watcher was started" "$(started_here | tr '\n' ' ')" same "$(started_here)" "$SESSION"
+
 printf '\n%d passed, %d failed\n' "$PASSED" "$FAILED"
 ((FAILED == 0))

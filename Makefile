@@ -51,7 +51,7 @@ WORKER_CORE_IMAGE ?= $(WORKER_CORE)
         test-worktree-sister install-worktree-sister check-worktree-sister test-lisp-edit-guard test-notification-filter \
         install-worktree-permissions check-worktree-permissions install-fleet-member check-fleet-member \
         test-adopt-repo install-adopt-repo check-adopt-repo test-leader-bringup-summary test-agent-standards \
-        test-bus-listen-scratch
+        test-bus-listen test-bus-listen-scratch
 
 PREFIX ?= $(HOME)/.local
 BINDIR ?= $(PREFIX)/bin
@@ -594,6 +594,16 @@ test-leader-bringup-summary:
 ##   identity, budget, dash, and leak checks can fail. Reads only this tree.
 test-agent-standards:
 	@$(TEST_UNSET_DSMR) bash tests/scripts/agent-standards-test.sh
+
+## test-bus-listen: drive bus-listen.sh against recorded answers of the bus watcher.
+##
+##   The watcher is a stub that replays recorded answers, git runs for real in
+##   scratch repositories, and a sleep stands in for the session. Nothing
+##   reaches a live bus or listener. Five cases also run on a copy of the script
+##   with one guard removed, and must fail there. Fixture provenance is in
+##   tests/scripts/fixtures/bus-listen/SOURCE.
+test-bus-listen:
+	@$(TEST_UNSET_DSMR) bash tests/scripts/bus-listen-test.sh
 
 ## test-bus-listen-scratch: run bus-listen.sh with the real watcher binary on a scratch bus.
 ##
