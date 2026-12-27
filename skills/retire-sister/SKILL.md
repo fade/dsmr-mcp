@@ -48,21 +48,20 @@ is on a remote, keeps her branch, and moves her records to `sisters-retired` in 
    full-repo sister. For a worktree sister, MAIN is the parent of
    `git -C PATH rev-parse --path-format=absolute --git-common-dir`, the main checkout holding her
    registration (`sisters/<name>/WORKTREE` in its bucket).
-4. Probe her:
+4. Check her:
 
    ```
-   ~/.local/bin/dsmr-bus-watch --check-live --bus TAG --agent AGENT --namespace ROOT
+   ~/.claude/skills/bus-watch/bus-listen.sh check --bus TAG --agent AGENT --namespace ROOT
    ```
 
-   Read the fields as fields, never by position.
-   - `live` with none of `parked=1`, `deaf=` or `verbs=absent`: she is **running**. Step 1 sends her
-     the instruction.
-   - `dead`, `stale`, or `parked=1`: she is **not running**. Say so with the line and skip Step 1.
-   - `verbs=absent`: her session has no bus verbs, so it can neither read an instruction nor reply.
-     Treat her as not running and say so.
-   - `deaf=`: she cannot hear an instruction. Under REMOVE, treat her as not running and say so.
+   - `hearing` or `no-listener`: she is **running**. Step 1 sends her the instruction.
+   - `dead` or `parked`: she is **not running**. Say so with the line and skip Step 1.
+   - `no-verbs`: her session can neither read an instruction nor reply. Treat her as not running and
+     say so.
+   - `deaf`: she cannot hear an instruction. Under REMOVE, treat her as not running and say so.
      Under RETIRE, stop and report: the operator types in her terminal, since she must commit and
      park before her watcher goes.
+   - Any other word: stop and report it, with the fix it prints.
 
 ## REMOVE (the default)
 
@@ -75,12 +74,12 @@ bus-publish {"message": "PARK", "to": "AGENT", "bus": "TAG"}
 ```
 
 She parks by the **fleet-restart** park procedure (see **worker**, "Parking on the leader's
-instruction"): a park record with exactly one `sha:` line, `--park --all-buses` with her watcher
+instruction"): a park record with exactly one `sha:` line, her watch marked parked with her watcher
 left running, the reply `PARKED <name> @<short-sha>`, then she stops. Wait at most 10 minutes for
 that reply, then confirm it from the file, not the message: the `PARK.md` in her `.planning` names
 the sha `git -C PATH rev-parse HEAD` prints.
 
-No reply within the bound: report it with her probe line and the output of
+No reply within the bound: report it with what `check` printed and the output of
 `~/.local/bin/sister-stall-check.sh PATH`, and stop. Going on would mark her watch parked under a
 session that is still working; the operator decides.
 

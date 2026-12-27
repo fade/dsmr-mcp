@@ -108,9 +108,7 @@ watcher answers dead, so the order below matters. On `LEAVE`, in order:
    as history, its `sha:` lines are demoted in the same write (to `previous-sha:`, for example).
    Then she checks, and treats a failure as a block:
    `test "$(grep -c '^sha:' "$S/PARK.md")" -eq 1`
-4. Stop her watcher:
-   `~/.local/bin/dsmr-bus-watch --reap --all-buses --agent <name> --namespace <absolute-worktree-root>/`
-   with her literal name and the worktree's own path. Note its exit status.
+4. Stop her watcher with `~/.claude/skills/bus-watch/bus-listen.sh leave`, and note its exit status.
 5. Reply to her leader by name: `LEAVING <name> @<short-sha>`, or
    `LEAVING <name> @<short-sha> (reap exit 1: <what it printed>)` when the reap failed. This is the
    last thing she publishes.
@@ -118,8 +116,8 @@ watcher answers dead, so the order below matters. On `LEAVE`, in order:
 7. When the reap exited 0, write `LEFT`, then stop. When it did not, write `$S/BLOCKED.md` instead,
    leave `LEFT` unwritten, and stop.
 
-After `LEFT` exists, the Stop hook may wake her with "no detached watcher is running". That wake is
-expected. ⛔ **Do not run `--detach`:** a running watcher makes `LEFT` false and teardown refuses
+After `LEFT` exists, `listen` or the Stop hook may wake her to say that no watcher is running. That
+wake is expected. ⛔ **Do not run `up`:** a running watcher makes `LEFT` false and teardown refuses
 it. End the turn.
 
 ⛔ **`LEFT` before the reap is a defect.** `LEFT` is her statement that she has gone; written while
@@ -138,9 +136,7 @@ order:
    one `sha:` at column 0: demote an earlier block's `sha:` lines in the same write, as in the
    worktree block, then check, and treat a failure as a block:
    `test "$(grep -c '^sha:' "$S/PARK.md")" -eq 1`
-4. Stop her watcher:
-   `~/.local/bin/dsmr-bus-watch --reap --all-buses --agent <name> --namespace <absolute-project-root>/`
-   with her literal name and her repository's own path. Note its exit status.
+4. Stop her watcher with `~/.claude/skills/bus-watch/bus-listen.sh leave`, and note its exit status.
 5. Reply to her leader by name: `LEAVING <name> @<short-sha>`, or
    `LEAVING <name> @<short-sha> (reap exit 1: <what it printed>)` when the reap failed. This is the
    last thing she publishes.
@@ -149,7 +145,7 @@ order:
    did not, write `$S/BLOCKED.md` instead, leave `LEFT` unwritten, and stop.
 
 The worktree block's two warnings apply unchanged: `LEFT` before the reap is a defect, and after
-`LEFT` she does not run `--detach`, whatever a Stop hook wake says.
+`LEFT` she does not run `up`, whatever a Stop hook wake says.
 
 ## From SKILL.md: Parking on the leader's instruction
 
@@ -161,8 +157,8 @@ running. She parks by the **fleet-restart** Phase 1 procedure and nothing else:
 2. Write `$S/PARK.md` (her own directory for a worktree sister, `.planning` otherwise) in the
    fleet-restart schema, with exactly one `sha:` at column 0, demoted and checked as in the leave
    blocks above.
-3. Mark the park and leave the detached watcher running, since a park does not reap:
-   `~/.local/bin/dsmr-bus-watch --park --all-buses --agent <name> --namespace <absolute-project-root>/`
+3. Mark the park with `~/.claude/skills/bus-watch/bus-listen.sh park`, which leaves the watcher running,
+   since a park does not reap.
 4. Reply to her leader by name: `PARKED <name> @<short-sha>`. Then stop.
 
 She stays enrolled and joined, runs no `bus-leave`, and writes no `LEFT`. She comes back through

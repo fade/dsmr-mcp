@@ -29,7 +29,7 @@ from the roster still reaches the bus, publishes on it, and receives from it.
 Enrollment records intent; it enforces nothing and proves nothing about who is
 connected. **Never conclude a sister is up because it is on the roster, and never
 conclude it is unreachable because it is not.** Liveness is
-`~/.local/bin/dsmr-bus-watch --check-live`, run per bus, and nothing else.
+the `check` verb of **bus-watch**, run per bus, and nothing else.
 
 ## What isolation actually is
 
@@ -100,7 +100,7 @@ session**, where a bare name is qualified with that session's namespace by
 construction.
 
 ⇒ A mismatched entry breaks nothing, because the roster enforces nothing. That is
-why it fails silently, and why reachability is always `--check-live` and never the
+why it fails silently, and why reachability is always `check` and never the
 roster.
 - `list` returns every entry with its status, role, enrollment time and departure
   time, plus whether the gate is open and who leads.
@@ -149,73 +149,26 @@ a line. The script enforces that distinction; you do not have to.
 
 ## Step 4 - Print the arm line each sister will use
 
-Show it with `--bus` spelled out, even though the environment would supply the
-same value. The flag exists precisely so the line an operator reads names the bus
-it arms on:
+Print this for each sister, with `--bus` spelled out even though her environment would supply the same
+value, so that the line an operator reads names the bus it arms on. She runs it in her own session, from
+her own repository:
 
 ```
-# once per session per bus: launch (or adopt) the detached watcher (idempotent)
-~/.local/bin/dsmr-bus-watch --detach --poll-ms 250 \
-  --bus <tag> --agent <sister-name> --namespace <absolute-project-root>/
-
-# the standing listener: a BACKGROUND Bash command (run_in_background, timeout 7200000),
-# re-armed after each wake, an `idle` line included
-~/.local/bin/dsmr-bus-watch --wake --wake-seconds 3300 --all-buses --agent <sister-name> --namespace <absolute-project-root>/
+~/.claude/skills/bus-watch/bus-listen.sh up --bus <tag>
 ```
 
-⛔ **Print both steps, and never a bare `--stream` watcher or a Monitor tail.**
-`--stream` exits 0 on its idle window deliberately, because that exit is the
-self-heal that re-arms a watch which has gone silently deaf. `--detach` carries
-that recycle itself: the detached watcher re-arms in place and outlives the
-session. `--wake` is one-shot: it exits on the next message, the harness wakes
-the sister on that exit, and she drains every bus and re-arms the same line
-(`nowatcher`, exit 1, means re-run `--detach` first). Keep the literal
-`~/.local/bin/...` path: it matches the narrow Bash allow rule, which resolves
-before the classifier in auto mode. The Monitor tail this step used to print is
-retired: Monitor allow rules are dropped in auto mode (it runs through the
-shell) and it expires every 30 minutes, so each re-arm faced the classifier, and
-during an outage agents went deaf with their watcher still live (six sightings
-across five sessions on 2026-09-29, cause established 2026-09-30). A sister
-handed a bare `~/.local/bin/dsmr-bus-watch --stream` still goes deaf at the
-first idle mark while believing it is armed. The old `while true` loop around
-`--stream` is a last-resort fallback only for a binary whose `--help` lacks
-`--wake`; the fix for that is `make deploy REF=<sha>`, which you run. See the **bus-watch**
-skill for the fallback form.
+`up` prints her listener line and her check line, and she goes silent once `check` reads `hearing` on
+`<tag>`. ⛔ **Print this line and no other: never a hand-written `dsmr-bus-watch` line, and never a
+Monitor.** See **bus-watch**.
 
-Each sister arms that in **its own session**; a background command wakes only
-the session that started it. Then it confirms:
+Before you dispatch to her, check from your own session that she can hear:
 
 ```
-~/.local/bin/dsmr-bus-watch --check-live --bus <tag> --agent <sister-name> --namespace <absolute-project-root>/
+~/.claude/skills/bus-watch/bus-listen.sh check --bus <tag> --agent <sister-name> --namespace <absolute-project-root>/
 ```
 
-and must see `live`, `bus=<tag>` **and** `readers=1` or more before going
-silent: that is the positive proof she can hear right now. Deafness is a
-different field: `deaf=<epoch>` means mail has waited unread on her log for ten
-minutes with nothing following it, and `parked=1` means she marked a park, so
-her silence is intended. `readers=0` alone is not deafness: between a wake and
-the next listener arming, nothing reads the log for a moment by design. The
-leader can run the same probe with the sister's name and root to check she can
-hear before dispatching (see **leader**).
-
-The detached watcher outlives the session, and **a park does not reap it**
-(operator ruling, 2026-09-30): at the next bring-up `--detach` adopts it. A
-participant **leaving the fleet** reaps it: `~/.local/bin/dsmr-bus-watch --reap
---all-buses --agent <sister-name> --namespace <absolute-project-root>/`, exit 0.
-An unreaped watcher for an agent that has left is a listener nobody reads, and
-it keeps answering `live`.
-
-Where the host bus service is installed, the same arm line registers the sister
-with the service instead: one process on the host runs every bus's broker and
-watches every registered agent, writing the same lines to the same logs, so the
-listener and the probe above are unchanged. `--detach` starts a watcher of her
-own only while the service is down, and the service takes it over when it
-returns. Her registration ends when a parked session ends (mail waits at her
-cursor, and `--check-live` reads `dead ... parked=1`), and `--reap` deregisters
-her. `nowatcher` can also mean the service is restarting: `--detach` again. A
-`--detached-child` watcher for her while the service is up means an old binary
-armed her; the service adopts it, and `make deploy REF=<sha>` stops it
-recurring. The leader checks the service with `--host-status` (see **leader**).
+Her watch outlives a park and ends when she leaves the fleet (`leave`). A watch left behind by an agent
+that has gone is a listener nobody reads.
 
 ## Step 5 - Close enrollment, and know what that means
 
@@ -239,7 +192,7 @@ Adding a sister to a fleet that is already running goes through **/launch-sister
 (`/launch-sister LEADER PATH`). It runs the doctor and the adoption steps her
 disposition allows, writes her config line, sets her tag, enrolls her as Step 2
 describes, starts her tab, and reports her done only when her announcement has
-arrived and `--check-live` shows she can hear.
+arrived and `check` shows she can hear.
 
 ## Removing a participant
 
@@ -270,8 +223,8 @@ findings to a project it is not a member of.
   else.
 - **It reads that fleet's traffic**, which is a cost it chose by joining. That is
   the one thing segmentation buys, and joining spends it deliberately.
-- **Every joined bus needs its own armed watcher**, with its own `--bus` and its
-  own liveness answer. One watcher does not cover two buses.
+- **Every joined bus needs its own armed watcher**: `up` takes one `--bus` per bus, and
+  `check` answers for each. One watcher does not cover two buses.
 
 ## Quick reference
 
@@ -279,11 +232,11 @@ findings to a project it is not a member of.
 |---|---|
 | Assemble a fleet | validate names, `declare-leader`, `enroll` per sister, print the `.envrc` value and the arm line, `close-enrollment` |
 | A name is refused | fix the name. Never shorten it to fit; a truncated socket path is a different bus |
-| Add a sister to a running fleet | **/launch-sister**; by hand: `open-enrollment` if shut, `enroll`, hand it the tag, have it arm and confirm `bus=<tag>` |
-| Remove one | **/retire-sister** (parks her) or `--retire`; by hand: the sister runs `bus-leave` and `--reap`s her watcher; the leader records it with `disenroll` |
-| "Is this sister connected?" | `--check-live --bus <tag> --agent <sister> --namespace <sister-root>/`, wanting `live` and `readers=1`+ (`deaf=` = deaf: the operator types in her terminal; `parked=1` = parked). **Not** the roster |
+| Add a sister to a running fleet | **/launch-sister**; by hand: `open-enrollment` if shut, `enroll`, hand it the tag, have it run `up --bus <tag>` until `check` reads `hearing` |
+| Remove one | **/retire-sister** (parks her) or `--retire`; by hand: the sister runs `bus-leave` and then `leave`; the leader records it with `disenroll` |
+| "Is this sister connected?" | `check --bus <tag> --agent <sister> --namespace <sister-root>/` (**bus-watch**), which prints the fix when she cannot hear. **Not** the roster |
 | Enroll came back `enrolled: false` | the gate is shut. That agent still uses the bus; nothing failed |
-| Sister says `live` with no `bus=` field | its `dsmr-bus-watch` binary predates named buses and armed on the shared bus. You run `make deploy REF=<sha>`; she re-arms |
+| `check` says `stale-binary` | her `dsmr-bus-watch` is too old to know the bus you named. You run `make deploy REF=<sha>`; she runs `up` again |
 | Two fleets on one machine | two tags, two declared leaders, two closed gates. There is no further guard and none is coming |
 
 Companion skills: **bus-watch** (how a watch is armed and proved), **worker** (how

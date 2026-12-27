@@ -1,6 +1,7 @@
 # Rule heads restated rather than kept verbatim in SKILL.md.
 # Format: <line number in SKILL.md at b32fa70> TAB <the SKILL.md line restating it>.
 # Checked by scripts/skill-coverage.sh; the original text is in reference/*.md.
+19	⛔ **Arm now, before you read on** (after `/worker <tag>`, add `--bus <tag>`):
 26	⚠ **Until armed you are unreachable and nothing says so: arm first, answer second.**
 80	⛔ **First, the registration must name this checkout:**
 106	⛔ **Mismatch ⇒ STOP; report it, do no work.**
@@ -30,7 +31,7 @@
 379	⚠ **Prove each checker fires on a seeded scratch copy.**
 386	⛔ **None of that parses YAML:**
 406	⚠ **Never hand-roll or "improve" it.**
-418	⛔ **Announce only when armed, controls dead, and `--check-live` shows the right `bus=` and `readers=1`+.**
+418	⛔ **Announce only when `check` reads `hearing` on every bus.**
 446	⛔ **That is the entire announcement.**
 456	⭐ **Your leader's relay of fade's direction is his authority; never re-ask him or park on it.**
 460	⛔ **It binds for INTERNAL acts however irreversible; object technically, never as a permissions question.** Doubt about coverage: one line to your leader; keep working.
@@ -41,13 +42,13 @@
 511	⚠ **Broadcast only what the whole fleet must act on.**
 514	⛔ **A refused bare name lists candidates: READ IT; never broadcast instead.**
 523	⚠ **Do this at Step 0.**
-537	⚠ **A shell tag your MCP server lacks means you are split: `direnv allow`, then restart or `/mcp`.**
-560	⭐ **Under the host bus service it registers you instead; a pid not the service's means a stale binary: report it.**
-597	⭐ **With the Stop hook installed** (`grep -c -- '--wake --hook' ~/.claude/settings.json` > 0), keep one `~/.local/bin/dsmr-bus-watch --wake --wait-for-arm --wake-seconds 3300 --all-buses --agent <your-name> --namespace /absolute/path/to/this/repo/` armed; never re-arm after a hook wake.
-618	⛔ **`--namespace` is the ABSOLUTE ROOT from `pwd -P`, trailing separator.**
-623	⚠ **A same-wrong probe answers `live`; this control must answer `dead`:**
-638	⛔ **Never arm a bare watcher or background `--stream`**; if `--help` lacks `--wake`/`--detach`, tell the leader.
-657	⛔ **Read `bus=`, `readers=` and `deaf=`, not just `live`:**
+537	⚠ **A `note:` that your session speaks on another bus means you are split: `direnv allow`, then restart or `/mcp`.**
+560	`up` arms every bus, clears the mark your last park left, and proves each arm against a control. `listen` waits on all of them at once and returns only with something for you: do what it prints (drain the buses it names, start the same line again, then act).
+597	⭐ "Stop hook feedback" comes from the session hook's own listener, which arms only while `listen` is not running: drain if it names mail, then start `listen`; if it finds no watcher, run `up`.
+618	`up` arms every bus, clears the mark your last park left, and proves each arm against a control. `listen` waits on all of them at once and returns only with something for you: do what it prints (drain the buses it names, start the same line again, then act).
+623	`up` arms every bus, clears the mark your last park left, and proves each arm against a control. `listen` waits on all of them at once and returns only with something for you: do what it prints (drain the buses it names, start the same line again, then act).
+638	⛔ **The watch is permanent, and `listen` is your only listener: no Monitor, no background `--stream`, no timer of your own.**
+657	⛔ **Go silent only when every bus reads `hearing`; every other word comes with its fix.**
 701	⛔ **PARK DOES NOT REAP: mark the park, leave the watcher running:**
 735	⛔ **The roster is no proof you are connected.**
-772	⛔ **`LEFT` before the reap is a defect; after `LEFT`, never `--detach`.**
+772	⛔ **`LEFT` before the watcher is gone is a defect; after `LEFT`, never `up`, whatever a Stop hook wake says.**

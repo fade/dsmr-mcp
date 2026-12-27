@@ -14,7 +14,7 @@ everything below.
 ## From SKILL.md: Step 5 — Announce, in one line
 
 ⛔ **Do not announce until your watch is armed, its controls have answered dead, and your own
-`--check-live` shows the right `bus=` with `readers=1` or more.** The
+`check` reads `hearing` on every bus.** The
 announcement is what tells the leader you are reachable, so sending it while deaf makes the leader's
 roster wrong in the one direction that costs it something: it will believe a dispatch to you
 arrived. If Step 0 was skipped, arm now, before this line goes out.

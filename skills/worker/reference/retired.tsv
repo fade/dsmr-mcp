@@ -1,6 +1,23 @@
-# SKILL.md text retired on purpose: listener lines that gained a wait window.
+# SKILL.md text retired on purpose: bus-listen.sh now does the job.
 # Format: <old line number> or <first>-<last> TAB <the SKILL.md line that now does the job>.
 # Numbers are lines of SKILL.md at b32fa70. Checked by scripts/skill-coverage.sh.
-582	~/.local/bin/dsmr-bus-watch --wake --wake-seconds 3300 --all-buses --agent <your-name> --namespace /absolute/path/to/this/repo/
-591	~/.local/bin/dsmr-bus-watch --wake --wake-seconds 3300 --all-buses --agent <your-name> --namespace /absolute/path/to/this/repo/
-600	⭐ **With the Stop hook installed** (`grep -c -- '--wake --hook' ~/.claude/settings.json` > 0), keep one `~/.local/bin/dsmr-bus-watch --wake --wait-for-arm --wake-seconds 3300 --all-buses --agent <your-name> --namespace /absolute/path/to/this/repo/` armed; never re-arm after a hook wake.
+20	~/.claude/skills/bus-watch/bus-listen.sh up
+41-51	Before you start `listen`, check your tools for `bus-publish` and `bus-roster`. If missing: write `BLOCKED.md` (no bus verbs; the operator runs `/mcp` here or restarts), run `~/.claude/skills/bus-watch/bus-listen.sh park`, start no `listen`, and stop; announce by no other route.
+419	⛔ **Announce only when `check` reads `hearing` on every bus.**
+529-535	`up` works it out: `--bus <tag>` from a `/worker <tag>` wins, else `DSMR_BUS_SELECTOR` from this repo's `.envrc`, else the shared host-wide bus. Told to join a second bus: pass `--bus` for both.
+538-544	`up` works it out: `--bus <tag>` from a `/worker <tag>` wins, else `DSMR_BUS_SELECTOR` from this repo's `.envrc`, else the shared host-wide bus. Told to join a second bus: pass `--bus` for both.
+548-558	`up` arms every bus, clears the mark your last park left, and proves each arm against a control. `listen` waits on all of them at once and returns only with something for you: do what it prints (drain the buses it names, start the same line again, then act).
+561-595	`up` arms every bus, clears the mark your last park left, and proves each arm against a control. `listen` waits on all of them at once and returns only with something for you: do what it prints (drain the buses it names, start the same line again, then act).
+598-616	⭐ "Stop hook feedback" comes from the session hook's own listener, which arms only while `listen` is not running: drain if it names mail, then start `listen`; if it finds no watcher, run `up`.
+619-621	`up` arms every bus, clears the mark your last park left, and proves each arm against a control. `listen` waits on all of them at once and returns only with something for you: do what it prints (drain the buses it names, start the same line again, then act).
+624-636	`up` arms every bus, clears the mark your last park left, and proves each arm against a control. `listen` waits on all of them at once and returns only with something for you: do what it prints (drain the buses it names, start the same line again, then act).
+639-649	⛔ **The watch is permanent, and `listen` is your only listener: no Monitor, no background `--stream`, no timer of your own.**
+653-655	~/.claude/skills/bus-watch/bus-listen.sh check
+658-699	⛔ **Go silent only when every bus reads `hearing`; every other word comes with its fix.**
+702-733	The next `up` adopts it and clears the mark. `leave` stops it, only to **leave the fleet**, after your last drain; its exit 1 goes in your report.
+737	⛔ **The roster is no proof you are connected.**
+753-755	4. `~/.claude/skills/bus-watch/bus-listen.sh leave`, which stops her watcher; note the exit.
+768-770	⛔ **`LEFT` before the watcher is gone is a defect; after `LEFT`, never `up`, whatever a Stop hook wake says.**
+788-790	4. `~/.claude/skills/bus-watch/bus-listen.sh leave`, which stops her watcher; note the exit.
+798-799	⛔ **`LEFT` before the watcher is gone is a defect; after `LEFT`, never `up`, whatever a Stop hook wake says.**
+811-812	3. `~/.claude/skills/bus-watch/bus-listen.sh park`

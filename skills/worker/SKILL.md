@@ -11,15 +11,20 @@ You are a **worker**: one repo, one sister, reporting to your leader under `~/.c
 
 ## Step 0 — Arm your watch NOW, before anything else in this file
 
-⛔ **Go to Step 7, arm one watcher per joined bus, prove it with the controls, and come back here.
-Do not read Step 1 first.**
+⛔ **Arm now, before you read on** (after `/worker <tag>`, add `--bus <tag>`):
+
+```
+~/.claude/skills/bus-watch/bus-listen.sh up
+```
+
+It arms your bus and prints two lines to run: `listen`, as a background Bash command (`run_in_background: true`, `timeout: 7200000`), then `check`, until every bus reads `hearing`. Do what a `FAILED` or `note:` line says.
 
 ⚠ **Until armed you are unreachable and nothing says so: arm first, answer second.**
 Why: reference/arming-and-listening.md
 
 ### Then check that your session has its bus verbs
 
-Once armed, check your tools for `bus-publish` and `bus-roster`. If missing: write `BLOCKED.md` (no bus verbs; the operator runs `/mcp` here or restarts), park with `~/.local/bin/dsmr-bus-watch --park --all-buses --agent <your-name> --namespace <absolute-project-root>/`, arm no `--wake`, and stop; announce by no other route.
+Before you start `listen`, check your tools for `bus-publish` and `bus-roster`. If missing: write `BLOCKED.md` (no bus verbs; the operator runs `/mcp` here or restarts), run `~/.claude/skills/bus-watch/bus-listen.sh park`, start no `listen`, and stop; announce by no other route.
 
 ### A worktree sister keeps her records in her own directory
 
@@ -210,7 +215,7 @@ Why: reference/state-and-memory.md
 
 ## Step 5 — Announce, in one line
 
-⛔ **Announce only when armed, controls dead, and `--check-live` shows the right `bus=` and `readers=1`+.**
+⛔ **Announce only when `check` reads `hearing` on every bus.**
 
 ```
 RESUMED <repo> @<short-sha>
@@ -277,78 +282,34 @@ Then confirm the watch you armed in Step 0 is still on the right bus, as below, 
 
 ### Which bus are you on?
 
-A `/worker <tag>` wins; else `DSMR_BUS_SELECTOR` from this repo's `.envrc`; empty means the shared host-wide bus.
+`up` works it out: `--bus <tag>` from a `/worker <tag>` wins, else `DSMR_BUS_SELECTOR` from this repo's `.envrc`, else the shared host-wide bus. Told to join a second bus: pass `--bus` for both.
 
-⚠ **A shell tag your MCP server lacks means you are split: `direnv allow`, then restart or `/mcp`.**
+⚠ **A `note:` that your session speaks on another bus means you are split: `direnv allow`, then restart or `/mcp`.**
 
 ### Arm one watcher per joined bus, and one background wake
 
-Per bus, once per session, launch or adopt (`running`: yours; it clears your park marker):
+`up` arms every bus, clears the mark your last park left, and proves each arm against a control. `listen` waits on all of them at once and returns only with something for you: do what it prints (drain the buses it names, start the same line again, then act).
 
-```
-~/.local/bin/dsmr-bus-watch --detach --poll-ms 250 \
-  --bus <tag> --agent <your-name> --namespace /absolute/path/to/this/repo/
-```
+⛔ **The watch is permanent, and `listen` is your only listener: no Monitor, no background `--stream`, no timer of your own.**
 
-⭐ **Under the host bus service it registers you instead; a pid not the service's means a stale binary: report it.**
-
-Then the listener, a background Bash command (`run_in_background: true`):
-
-```
-~/.local/bin/dsmr-bus-watch --wake --wake-seconds 3300 --all-buses --agent <your-name> --namespace /absolute/path/to/this/repo/
-```
-
-`timeout: 7200000`. On any wake: drain **every** bus, re-arm, one catch-up `bus-receive`. `nowatcher`: `--detach`, re-arm. **The watch is permanent.**
-
-⭐ **With the Stop hook installed** (`grep -c -- '--wake --hook' ~/.claude/settings.json` > 0), keep one `~/.local/bin/dsmr-bus-watch --wake --wait-for-arm --wake-seconds 3300 --all-buses --agent <your-name> --namespace /absolute/path/to/this/repo/` armed; never re-arm after a hook wake.
-
-Literal path and name, never `"$DSMR_BUS_AGENT"`; never the Monitor. Pre-clear `--detach`, `--wake` and `--check-live`.
-
-⛔ **`--namespace` is the ABSOLUTE ROOT from `pwd -P`, trailing separator.**
-
-⚠ **A same-wrong probe answers `live`; this control must answer `dead`:**
-
-```
-~/.local/bin/dsmr-bus-watch --check-live --bus <tag> --agent <your-name> --namespace /nonexistent/
-```
-
-`live` there: your arm is misfiled.
-
-⛔ **Never arm a bare watcher or background `--stream`**; if `--help` lacks `--wake`/`--detach`, tell the leader.
-
-One `--detach` per bus; one `--wake --all-buses`.
+⭐ "Stop hook feedback" comes from the session hook's own listener, which arms only while `listen` is not running: drain if it names mail, then start `listen`; if it finds no watcher, run `up`.
 Why: reference/arming-and-listening.md
 
 ### Confirm each one, and read the bus and readers fields
 
 ```
-~/.local/bin/dsmr-bus-watch --check-live --bus <tag> --agent <your-name> --namespace <absolute-project-root>/
+~/.claude/skills/bus-watch/bus-listen.sh check
 ```
 
-⛔ **Read `bus=`, `readers=` and `deaf=`, not just `live`:**
-
-- `live ... bus=<your tag> readers=1`+: go silent.
-- **`deaf=`: you are deaf**; drain, arm a listener, recheck.
-- `readers=0`, no `deaf=`: normal mid-turn; with no hook, re-arm the `--wake` first.
-- `parked=1`: `--detach` or `--unpark --all-buses` first.
-- Wrong `bus=`: **deaf**; re-arm right, `--reap --bus <wrong tag>`.
-- `bus=default`: the shared bus. No `bus=`/`readers=`: old binary, the leader deploys. `dead`/`stale`: `--detach`, re-arm. Exit 64: bad bus name.
-
-Never go silent deaf.
+⛔ **Go silent only when every bus reads `hearing`; every other word comes with its fix.**
 
 ⛔ **PARK DOES NOT REAP: mark the park, leave the watcher running:**
 
 ```
-~/.local/bin/dsmr-bus-watch --park --all-buses --agent <your-name> --namespace <absolute-project-root>/
+~/.claude/skills/bus-watch/bus-listen.sh park
 ```
 
-The next `--detach` adopts it and clears the mark; meanwhile `dead ... parked=1` is expected. `--reap` only to **leave the fleet**, after your last drain:
-
-```
-~/.local/bin/dsmr-bus-watch --reap --all-buses --agent <your-name> --namespace <absolute-project-root>/
-```
-
-Exit 1 goes in your report.
+The next `up` adopts it and clears the mark. `leave` stops it, only to **leave the fleet**, after your last drain; its exit 1 goes in your report.
 
 ⛔ **The roster is no proof you are connected.**
 Detail: reference/arming-and-listening.md
@@ -360,22 +321,22 @@ On `LEAVE` by name (teardown needs `LEFT` **and** a dead watcher), in order:
 1. Finish the unit in hand; start nothing new.
 2. Commit and push her branch.
 3. Write `$S/PARK.md` (**fleet-restart** schema, `repo:` her name, `sha` from `git rev-parse HEAD`, one `sha:` at column 0, older ones demoted); a failing `test "$(grep -c '^sha:' "$S/PARK.md")" -eq 1` is a block.
-4. `~/.local/bin/dsmr-bus-watch --reap --all-buses --agent <name> --namespace <absolute-worktree-root>/`; note the exit.
+4. `~/.claude/skills/bus-watch/bus-listen.sh leave`, which stops her watcher; note the exit.
 5. Reply by name, last: `LEAVING <name> @<short-sha>`, adding ` (reap exit 1: <what it printed>)` on failure.
 6. `bus-leave`.
-7. Reap exit 0: write `LEFT`; else `$S/BLOCKED.md`. Stop.
+7. Step 4 exit 0: write `LEFT`; else `$S/BLOCKED.md`. Stop.
 
 ```bash
 S=.planning${DSMR_WORKTREE_SISTER:+/sisters/$DSMR_WORKTREE_SISTER}
 printf 'left: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$S/LEFT"
 ```
 
-⛔ **`LEFT` before the reap is a defect; after `LEFT`, never `--detach`.**
+⛔ **`LEFT` before the watcher is gone is a defect; after `LEFT`, never `up`, whatever a Stop hook wake says.**
 Detail: reference/park-records.md
 
 ### Leaving the fleet: a full-repo sister answering LEAVE
 
-**retire-sister** `--retire` sends `LEAVE`; `$S` is `.planning`. Steps as above, except 2 (commit only) and 4, at her repository's path: `~/.local/bin/dsmr-bus-watch --reap --all-buses --agent <name> --namespace <absolute-project-root>/`. Step 3 checks `test "$(grep -c '^sha:' "$S/PARK.md")" -eq 1`; both warnings apply.
+**retire-sister** `--retire` sends `LEAVE`; `$S` is `.planning`. Steps as above, except 2 (commit only). Step 3 checks `test "$(grep -c '^sha:' "$S/PARK.md")" -eq 1`; both warnings apply.
 
 ### Parking on the leader's instruction
 
@@ -383,7 +344,7 @@ Detail: reference/park-records.md
 
 1. Finish the unit, or commit WIP; never park dirty.
 2. Write `$S/PARK.md`, one `sha:`, checked as above.
-3. `~/.local/bin/dsmr-bus-watch --park --all-buses --agent <name> --namespace <absolute-project-root>/`
+3. `~/.claude/skills/bus-watch/bus-listen.sh park`
 4. Reply `PARKED <name> @<short-sha>` by name; stop.
 
 No `bus-leave`, no `LEFT`. ⛔ **A park and a leave never combine: REMOVE parks, RETIRE leaves.**

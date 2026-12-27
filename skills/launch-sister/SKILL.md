@@ -211,46 +211,42 @@ roster records intent only; this step proves nothing about whether she can be re
 1. **Outbound.** Wait at most 15 minutes from the launch for `RESUMED <name> @<short-sha>` from
    her on TAG. Your standing listener wakes on it; drain with `bus-receive` as usual. Note the
    message's `seq`: her session published on the fleet's bus.
-2. **Inbound.** Then probe her:
+2. **Inbound.** Then check that she can hear:
 
    ```
-   ~/.local/bin/dsmr-bus-watch --check-live --bus TAG --agent AGENT --namespace ROOT
+   ~/.claude/skills/bus-watch/bus-listen.sh check --bus TAG --agent AGENT --namespace ROOT
    ```
 
-   It must read `live` and `bus=TAG`, carry `readers=` of 1 or more, and carry none of `parked=1`,
-   `deaf=` or `verbs=absent`. The fields are space-separated: read them as fields, never by
-   position.
+   It must read `TAG: hearing`.
 3. Report:
 
    ```
-   done: <name> on bus TAG; RESUMED seq <n>; probe: <the probe line>
+   done: <name> on bus TAG; RESUMED seq <n>; check: TAG: hearing
    ```
 
-When the bound passes without her `RESUMED`, or the probe fails any condition, report instead:
+When the bound passes without her `RESUMED`, or `check` reads anything else, report instead:
 
 ```
-started, not announced: <name> on bus TAG; probe: <the probe line>
+started, not announced: <name> on bus TAG; check: <what check printed>
 ```
 
-and say what the line shows:
+`check` prints what its word means and what to do about it. At a launch, three words mean more:
 
-- `verbs=absent`: her watcher is live and her session has no MCP server, so she cannot publish and
-  her announcement will never come. Her session needs a restart, by the operator in her tab. On a
-  host whose deployed release predates the server hello, every live line carries this field, and
-  there it proves nothing.
-- `dead`: no watcher yet; she has not reached her arm step. Run
+- `no-verbs`: her announcement will never come, because her session has no MCP server to publish it.
+  On a host whose deployed release predates the server hello, every session reads this way, and there
+  it proves nothing.
+- `dead`: she has not reached her arm step. Run
   `~/.local/bin/sister-stall-check.sh PATH`. `STALLED` means her tab waits at a dialog (folder
   trust, the `.envrc` question) that only the operator can answer, in her tab; report its
   `capture=` file. `NOFRAME` is a first sighting: run the check again after a minute. `NOTAB`
   means no tab opened: read the launch log `add` named.
-- `readers=0` and nothing else: her watcher runs and nothing follows its log at this moment.
-  Probe again before calling it a finding.
-- `parked=1`: she parked. A session that came up without its bus verbs parks itself; read the
+- `parked`: a session that came up without its bus verbs parks itself; read the
   `BLOCKED.md` in her `.planning`.
-- `deaf=`: mail waits unread on her log; the operator types in her terminal.
+
+For `no-listener`, run it again before you call it a finding.
 
 `bus-inspect` gives a corroborating read: her `watch_beat` row reads `armed_on_this_bus` `yes` and
-`server` `present` when the probe reads live. A beat from an older watcher reads `unknown`.
+`server` `present` when `check` reads `hearing`. A beat from an older watcher reads `unknown`.
 
 Carry a sister who is started but not announced in the standing footer until she announces or the
 operator drops her.
@@ -276,4 +272,4 @@ operator drops her.
 | 4 | `fleet-member.sh add LEADER PATH` | `SKIP`, host check failed or not found, refusal |
 | 5 | her selector and her probe's `bus=` both read TAG | any mismatch |
 | 6 | `bus-roster` enroll with her full id | (never: a refused enroll is not a failure) |
-| 7 | `RESUMED` seq, then a live, heard, unparked probe | report `started, not announced` |
+| 7 | `RESUMED` seq, then `check` reads `hearing` | report `started, not announced` |
