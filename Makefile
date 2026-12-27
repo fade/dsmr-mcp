@@ -50,7 +50,8 @@ WORKER_CORE_IMAGE ?= $(WORKER_CORE)
         deploy rollback register test-leaf qlot-lock test-build \
         test-worktree-sister install-worktree-sister check-worktree-sister test-lisp-edit-guard test-notification-filter \
         install-worktree-permissions check-worktree-permissions install-fleet-member check-fleet-member \
-        test-adopt-repo install-adopt-repo check-adopt-repo test-leader-bringup-summary test-agent-standards
+        test-adopt-repo install-adopt-repo check-adopt-repo test-leader-bringup-summary test-agent-standards \
+        test-bus-listen-scratch
 
 PREFIX ?= $(HOME)/.local
 BINDIR ?= $(PREFIX)/bin
@@ -593,6 +594,15 @@ test-leader-bringup-summary:
 ##   identity, budget, dash, and leak checks can fail. Reads only this tree.
 test-agent-standards:
 	@$(TEST_UNSET_DSMR) bash tests/scripts/agent-standards-test.sh
+
+## test-bus-listen-scratch: run bus-listen.sh with the real watcher binary on a scratch bus.
+##
+##   Needs ~/.local/bin/dsmr-bus-watch, or DSMR_BUS_WATCH naming another. The
+##   state home, the probe repository, the bus, and the session process are all
+##   the run's own, so no live bus or listener is touched. Its watchers are
+##   reaped on exit, and the run fails when any process it started is left.
+test-bus-listen-scratch:
+	@bash tests/scripts/bus-listen-scratch-run.sh
 
 ## check-hooks: report where a deployed hook differs from this tree.
 ##

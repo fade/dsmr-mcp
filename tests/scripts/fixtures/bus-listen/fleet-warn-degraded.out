@@ -1,0 +1,1 @@
+2026-12-26T22:56:09Z FLEET WARN code=degraded bus=beta id=- msg=the bus is served by a broker a client elected, pid 61233; a leader can hand it back with --host-restore
