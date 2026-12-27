@@ -16,8 +16,9 @@
 #           act on, when a bus was parked or left, when a newer listen, a park,
 #           or a leave ends it, and when its session ends. Exit 1 on an answer
 #           it cannot read, a bus it cannot hear, or a lock held by a process
-#           other than the session's own Stop hook. A stale heartbeat is said
-#           once. Exit 143 on a signal.
+#           other than the session's own Stop hook. A stale heartbeat, or a bus with
+#           no watcher while another is watched, is said once. Exit 143 on a
+#           signal.
 #   check   Print one word per bus saying whether the agent can hear, and the
 #           fix. Exit 0 when nothing needs doing, 1 on any other word.
 #   park    Stop listen, mark the silence as intended, and keep the watchers.
@@ -450,6 +451,7 @@ cmd_up() {
             continue
         fi
         right+=("$bus")
+        forget_gone "$bus"
         pid_of[$bus]=$F_PID
         if [[ -n $F_DEAF ]]; then notes+=("mail has waited on $bus: drain it first."); fi
         if [[ -n $F_VERBS_ABSENT ]]; then no_verbs=1; fi
@@ -894,7 +896,6 @@ collect() {
 found() {
     local line bus drain=() errors=0
     OPENING='Start this'
-    DRAINING=0
     for line in "${MAIL[@]}"; do
         printf 'MAIL %s\n' "$line"
         if [[ $line == error:* ]]; then errors=1; fi
@@ -911,7 +912,6 @@ found() {
         printf 'Drain with bus-receive, agent_id "%s": %s. Repeat each until remaining_pending is 0.\n' \
             "$NAME" "$(joined ', then ' "${drain[@]:-every bus you joined}")"
         OPENING='Then start this'
-        DRAINING=1
     fi
 }
 
@@ -962,7 +962,7 @@ ended_by() {
     collect
     if ((${#MAIL[@]} || ${#HOST[@]})); then
         found
-        if ((DRAINING)); then rest='Then nothing else to do.'; fi
+        rest='Then nothing else to do.'
     fi
     printf '%s %s\n' "$1" "$rest"
     exit 0
@@ -1006,12 +1006,24 @@ LAST_HOLDER=''
 SERVICE_PID=''
 SESSION_START=''
 
+# A bus with no watcher is reported once while another bus is watched, so that
+# the next listen goes on hearing that one. The file holds one bus a line.
+REPORTED_GONE=$RECORD.gone
+gone_reported() { grep -qxF -- "$1" "$REPORTED_GONE" 2>/dev/null; }
+# forget_gone BUS: BUS is watched again, so losing it is news again.
+forget_gone() {
+    gone_reported "$1" || return 0
+    grep -vxF -- "$1" "$REPORTED_GONE" >"$REPORTED_GONE.$$"
+    mv -f "$REPORTED_GONE.$$" "$REPORTED_GONE"
+}
+
 # stopped_gone BUS: report a bus that is no longer watched. BUS is `*` when none is.
 stopped_gone() {
     local quoted
     if [[ -n $(pid_files) ]]; then
         printf -v quoted '%q' "$1"
-        report "$1 is no longer watched. If you left it, run: $SELF leave --bus $quoted $ID_TEXT. Otherwise run: $(up_line "$1")"
+        mkdir -p "$RECORD_DIR" && printf '%s\n' "$1" >>"$REPORTED_GONE"
+        report "$1 is no longer watched. If you left it, run: $SELF leave --bus $quoted $ID_TEXT. Otherwise run: $(up_line "$1"). Start this again in the background ($BACKGROUND): $LISTEN_LINE. It hears the other buses, and says no more about $1 while it stays unwatched."
     elif ((RECORDED)); then
         report "No bus is watched for $NAME. If you left the fleet, run: $SELF leave $ID_TEXT. Otherwise run: $(up_line)"
     else
@@ -1141,11 +1153,16 @@ sample_lock() {
 
 # expected_present: report a bus that must stay watched and has no pid file. A
 # watcher ended by SIGTERM, or by its own stall exit, takes its pid file with
-# it, and then no wait on every bus covers that bus.
+# it, and then no wait on every bus covers that bus. One already reported is
+# passed over while any bus is watched.
 expected_present() {
     local bus
     for bus in "${EXPECTED[@]}"; do
-        if ! has_pid_file "$bus"; then stopped_gone "$bus"; fi
+        if has_pid_file "$bus"; then
+            forget_gone "$bus"
+        elif ! gone_reported "$bus" || [[ -z $(pid_files) ]]; then
+            stopped_gone "$bus"
+        fi
     done
 }
 

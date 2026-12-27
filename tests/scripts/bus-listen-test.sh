@@ -644,6 +644,74 @@ check_that "a recorded bus whose pid file goes during a wait is reported at its 
 mutant "without the check at each return, that bus drops out unheard" '    DOWN=()
     expected_present' '    DOWN=()' gone_later
 
+# failed_up: alpha was recorded, has lost its watcher, and fails the next up;
+# the listen that up starts has reported it.
+failed_up() {
+    fresh; armed capture-probe alpha
+    rm -f "$WATCHES"/alpha--*.pid
+    rm -r "$CASE/q/live.alpha"; put live.alpha "$BL/control-dead.out" 's/bus=capture-probe/bus=alpha/'
+    run up --bus capture-probe --bus alpha
+    exits 1 && has "FAILED alpha:" && has "START in the background" || return 1
+    listen
+    returned 3 && exits 0 && has "alpha is no longer watched." \
+        && has "): $SCRIPT listen --agent capture-probe --namespace $REPO/. It hears the other buses"
+}
+failed_bus_said_once() {
+    failed_up || return 1
+    listen; sleep 2.5
+    silent || return 1
+    mail
+    returned 3 && exits 0 && has "MAIL bus:1833"
+}
+check_that "a bus that fails up is said once, and the next listen hears the other buses" failed_bus_said_once
+# shellcheck disable=SC2016  # the script's own text
+mutant "without remembering it every listen ends at the same unwatched bus" \
+    'elif ! gone_reported "$bus" || [[ -z $(pid_files) ]]; then' 'else' failed_bus_said_once
+
+reported_bus_alone() {
+    failed_up || return 1
+    # shellcheck disable=SC2016  # expanded in the stub
+    put_with before 'rm -f "$XDG_STATE_HOME"/dsmr-mcp/watch/capture-probe--*.pid' reap.capture-probe \
+        "$FIXTURES/bus-watch-park/reap.out"
+    run leave --bus capture-probe
+    listen
+    returned 3 && exits 0 && has "No bus is watched for capture-probe." && has "Otherwise run: $SCRIPT up"
+}
+check_that "with no other bus watched, a reported bus ends listen again" reported_bus_alone
+# shellcheck disable=SC2016  # the script's own text
+mutant "without that test an agent with no watcher waits on nothing" \
+    ' || [[ -z $(pid_files) ]]; then' '; then' reported_bus_alone
+
+# lost_again: alpha reads watched at the start of one listen, then goes.
+lost_again() {
+    failed_up || return 1
+    watched alpha
+    listen; sleep 1
+    kill -TERM "$LISTEN"; returned 5
+    rm -f "$WATCHES"/alpha--*.pid
+    listen
+    returned 3 && exits 0 && has "alpha is no longer watched."
+}
+check_that "a bus that was watched again and then lost is said again" lost_again
+# shellcheck disable=SC2016  # the script's own text
+mutant "without forgetting it at listen the second loss goes unsaid" '            forget_gone "$bus"
+        elif' '            :
+        elif' lost_again
+
+lost_after_up() {
+    failed_up || return 1
+    rm -r "$CASE/q/live.alpha"; right_bus alpha; watched alpha
+    run up --bus alpha
+    exits 0 || return 1
+    rm -f "$WATCHES"/alpha--*.pid
+    listen
+    returned 3 && exits 0 && has "alpha is no longer watched."
+}
+check_that "a bus that up armed again and then lost is said again" lost_after_up
+# shellcheck disable=SC2016  # the script's own text
+mutant "without forgetting it at up a loss before listen goes unsaid" '        forget_gone "$bus"
+        pid_of' '        pid_of' lost_after_up
+
 fresh; armed capture-probe
 listen
 sleep 0.5
@@ -1051,6 +1119,31 @@ check_that "a line taken as a newer listen takes over is printed by the older" r
 # shellcheck disable=SC2016  # the script's own text
 mutant "without collecting on replacement that line is lost" 'if ((${#MAIL[@]} || ${#HOST[@]})); then' \
     'if false; then' replaced_keeps_its_line
+
+replaced_keeps_its_host_line() {
+    # A bus with no live watcher and a long settle time: listen sits on a timer,
+    # so no wait for mail is stopped and no drain line is printed.
+    local first status=0
+    local -x DSMR_BUS_LISTEN_SETTLE_SECONDS=30
+    fresh; watched capture-probe
+    put_with sticky 1 wake "$BL/nowatcher-named.out"
+    put_with late 1 fleet "$BL/fleet-error-service-failed.out"
+    listen --leader; first=$LISTEN
+    until_true 5 test -e "$CASE/late-ready" || status=1
+    until_true 5 pgrep -P "$first" -x sleep >/dev/null || status=1
+    mv "$CASE/listen.out" "$CASE/first.out"
+    listen --leader
+    until_true 5 gone "$first" || status=1
+    wait "$first"
+    OUT=$(cat "$CASE/first.out")
+    kill -TERM "$LISTEN"; until_true 5 gone "$LISTEN"
+    ((status == 0)) && has "HOST " && lacks "Drain with" \
+        && has "Replaced by a newer listener for capture-probe. Then nothing else to do." && lacks "Nothing to do"
+}
+check_that "a host line taken as a newer listen takes over is not followed by nothing to do" \
+    replaced_keeps_its_host_line
+mutant "without it that ending contradicts the host line's action" "rest='Then nothing else to do.'" ':' \
+    replaced_keeps_its_host_line
 
 # hidden_child: bash before 5.3 hides a child from wait -n once it has been
 # reported. A copy that asks for the job table first behaves the same way.
