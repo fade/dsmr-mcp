@@ -597,11 +597,11 @@ test-agent-standards:
 
 ## test-bus-listen: drive bus-listen.sh against recorded answers of the bus watcher.
 ##
-##   The watcher is a stub that replays recorded answers, git runs for real in
-##   scratch repositories, and a sleep stands in for the session. Nothing
-##   reaches a live bus or listener. Five cases also run on a copy of the script
-##   with one guard removed, and must fail there. Fixture provenance is in
-##   tests/scripts/fixtures/bus-listen/SOURCE.
+##   The watcher is a stub that replays recorded answers, only the identity
+##   cases make a git repository, and a sleep stands in for the session.
+##   Nothing reaches a live bus or listener. Each guarded case also runs on a
+##   copy of the script with its guard removed, and must fail there. Fixture
+##   provenance is in tests/scripts/fixtures/bus-listen/SOURCE.
 test-bus-listen:
 	@$(TEST_UNSET_DSMR) bash tests/scripts/bus-listen-test.sh
 

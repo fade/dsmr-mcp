@@ -72,19 +72,26 @@ is as written.
                        alpha reads owner=client, with an incumbent and a
                        degraded-since time.
 
-Reused from other directories: bus-watch-park (park, reap, and the parked live
-answer), bus-watch-check-live-live.out, bus-watch-check-live-dead.out,
-bus-watch-check-live-unknown.out, and host-status.
+Reused from other directories: bus-watch-park (check-live-live,
+check-live-parked, park-no-watcher, reap, and reap-none) and host-status
+(not-installed and live).
 
-Not recorded. No capture exists of:
+Not recorded. The test builds each of these by editing the nearest recording,
+and says so where it does:
   - readers=unknown on a --check-live line;
-  - a --check-live answer with no bus= field;
-  - a --host-restore that answers restored, vacated, signalled, or refused;
-  - a --reap that answers survived or foreign;
+  - a --check-live answer for another bus, and a probe that fails with no
+    answer;
+  - a stale --check-live answer with no park mark (stale-parked without it);
+  - a --host-restore that answers restored or refused;
+  - a --reap that answers survived;
   - a --park that could not write its mark;
   - a --detach that fails;
-  - a memory line with state=pressure, or a service line with state=stale or
-    state=stopped;
-  - a fleet line whose level cannot be read, or with the code breaker-tripped or
-    worker-resume-failed.
-The test builds each of these by editing the nearest recording, and says so.
+  - a memory line with state=pressure, a service line with state=stale or
+    state=stopped, and a registration line with state=lapsed;
+  - a fleet line whose level cannot be read, one with no code, and one with
+    the code breaker-tripped or worker-resume-failed;
+  - the idle line of a wait on one bus, which the stub prints with that
+    wait's own seconds.
+No case builds, and no capture exists of, a --check-live answer with no bus=
+field, a --host-restore that answers vacated or signalled, or a --reap that
+answers foreign.

@@ -120,7 +120,7 @@ listen_as() {
     bash -c "$1" >"$WORK/listen.out" 2>&1 &
     LISTEN=$!
 }
-listening() { [[ $("$WATCH" --check-live --bus probe "${ID[@]}" 2>/dev/null) == *' readers='[1-9]* ]]; }
+listening() { [[ $("$WATCH" --check-live --bus "${1:-probe}" "${ID[@]}" 2>/dev/null) == *' readers='[1-9]* ]]; }
 only_watchers_and_session() {
     local pid
     for pid in $(started_here); do
@@ -128,8 +128,9 @@ only_watchers_and_session() {
         tr '\0' ' ' 2>/dev/null <"/proc/$pid/cmdline" | grep -F -- --detached-child >/dev/null || return 1
     done
 }
-watch_log() { echo "$XDG_STATE_HOME"/dsmr-mcp/watch/probe--bus-listen-probe--*.log; }
-watcher_pid() { head -n 1 "$XDG_STATE_HOME"/dsmr-mcp/watch/probe--bus-listen-probe--*.pid 2>/dev/null; }
+watch_log() { echo "$XDG_STATE_HOME"/dsmr-mcp/watch/"${1:-probe}"--bus-listen-probe--*.log; }
+watcher_pid() { head -n 1 "$XDG_STATE_HOME"/dsmr-mcp/watch/"${1:-probe}"--bus-listen-probe--*.pid 2>/dev/null; }
+no_pid_file() { [[ -z $(watcher_pid "$1") ]]; }
 
 note "one session armed, listening, and woken by mail"
 new_session
@@ -190,6 +191,15 @@ try "with no host service and a repair, it prints nothing" "$(cat "$WORK/listen.
 note "a park is not undone"
 "$SCRIPT" park >"$WORK/park.out" 2>&1
 try "park names the bus" "$(cat "$WORK/park.out")" same "$(head -n 1 "$WORK/park.out")" "parked: probe"
+try "park ends the listener first" "still running" until_true 10 gone "$LISTEN"
+wait "$LISTEN"
+try "that listener exits 0" "$(cat "$WORK/listen.out")" same "$?" 0
+try "that listener says why" "$(cat "$WORK/listen.out")" same "$(cat "$WORK/listen.out")" \
+    "Stopped for a park or a leave of bus-listen-probe. Nothing to do."
+listen_as "$LISTEN_LINE"
+try "a listener on the parked bus opens the log" "$(cat "$WORK/listen.out")" until_true 10 listening
+sleep 1
+try "while its watcher runs, the parked bus prints nothing" "$(cat "$WORK/listen.out")" test ! -s "$WORK/listen.out"
 PARKED_PID=$(watcher_pid)
 kill -KILL "$PARKED_PID"
 try "the listener ends" "still running" until_true 20 gone "$LISTEN"
@@ -209,13 +219,51 @@ listen_as "$LISTEN_LINE"
 try "a fresh listener opens the log" "$(cat "$WORK/listen.out")" until_true 10 listening
 "$SCRIPT" leave >"$WORK/leave.out" 2>&1
 try "leave names the bus" "$(cat "$WORK/leave.out")" same "$(cat "$WORK/leave.out")" "left: probe"
+try "leave ended the listener first" "still running" until_true 10 gone "$LISTEN"
+wait "$LISTEN"
+try "it exits 0" "$(cat "$WORK/listen.out")" same "$?" 0
+try "it says why" "$(cat "$WORK/listen.out")" same "$(cat "$WORK/listen.out")" \
+    "Stopped for a park or a leave of bus-listen-probe. Nothing to do."
+sleep 1
+try "no watcher was started" "$(started_here | tr '\n' ' ')" same "$(started_here)" "$SESSION"
+
+note "a watch reaped under a running listener"
+"$SCRIPT" up >"$WORK/up.out" 2>&1
+try "up arms it again" "$(cat "$WORK/up.out")" same "$?" 0
+listen_as "$LISTEN_LINE"
+try "a fresh listener opens the log" "$(cat "$WORK/listen.out")" until_true 10 listening
+"$WATCH" --reap --all-buses "${ID[@]}" >/dev/null 2>&1
 try "the listener ends" "still running" until_true 20 gone "$LISTEN"
 wait "$LISTEN"
 try "it exits 0" "$(cat "$WORK/listen.out")" same "$?" 0
-try "it says that nothing is watched" "$(cat "$WORK/listen.out")" \
-    contains "$(cat "$WORK/listen.out")" "No bus is watched for bus-listen-probe."
+try "it says that nothing is watched, and how to forget the buses" "$(cat "$WORK/listen.out")" \
+    contains "$(cat "$WORK/listen.out")" "No bus is watched for bus-listen-probe. If you left the fleet, run: "
 sleep 1
 try "no watcher was started" "$(started_here | tr '\n' ' ')" same "$(started_here)" "$SESSION"
+
+note "two buses: one whose watcher took its pid file, and mail while one is repaired"
+"$SCRIPT" up --bus probe --bus probe2 >"$WORK/up.out" 2>&1
+try "up arms both" "$(cat "$WORK/up.out")" contains "$(cat "$WORK/up.out")" "armed bus-listen-probe on probe, probe2"
+kill -TERM "$(watcher_pid probe2)"
+try "a watcher ended by SIGTERM removes its pid file" "$(watcher_pid probe2)" until_true 10 no_pid_file probe2
+listen_as "$LISTEN_LINE"
+try "a listener started after that ends" "still running" until_true 15 gone "$LISTEN"
+wait "$LISTEN"
+OUT=$(cat "$WORK/listen.out")
+try "it says that probe2 is no longer watched" "$OUT" contains "$OUT" "probe2 is no longer watched. If you left it, run: "
+"$SCRIPT" up --bus probe2 >"$WORK/up.out" 2>&1
+try "up arms probe2 again" "$(cat "$WORK/up.out")" same "$?" 0
+listen_as "$LISTEN_LINE"
+try "the listener opens both logs" "$(cat "$WORK/listen.out")" until_true 10 listening probe2
+sleep 2
+kill -KILL "$(watcher_pid probe2)"
+sleep 1
+cat "$FIXTURES/bus-line.out" >>"$(watch_log probe)"
+try "mail on probe is heard while probe2 is down" "still running" until_true 15 gone "$LISTEN"
+wait "$LISTEN"
+OUT=$(cat "$WORK/listen.out")
+try "it prints the line" "$OUT" contains "$OUT" "MAIL $(cat "$FIXTURES/bus-line.out")"
+try "it names both buses to drain" "$OUT" contains "$OUT" 'agent_id "bus-listen-probe": bus "probe", then bus "probe2".'
 
 printf '\n%d passed, %d failed\n' "$PASSED" "$FAILED"
 ((FAILED == 0))
