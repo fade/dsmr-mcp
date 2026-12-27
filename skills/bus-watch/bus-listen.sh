@@ -15,14 +15,16 @@
 #           restart or renew print nothing. Exit 0 with mail or a host line to
 #           act on, when a bus was parked or left, when a newer listen, a park,
 #           or a leave ends it, and when its session ends. Exit 1 on an answer
-#           it cannot read, a bus it cannot hear, or a lock another process
-#           holds. Exit 143 on a signal.
+#           it cannot read, a bus it cannot hear, or a lock held by a process
+#           other than the session's own Stop hook. A stale heartbeat is said
+#           once. Exit 143 on a signal.
 #   check   Print one word per bus saying whether the agent can hear, and the
 #           fix. Exit 0 when nothing needs doing, 1 on any other word.
 #   park    Stop listen, mark the silence as intended, and keep the watchers.
 #           Exit 1 when a mark was not written or nothing is watched.
 #   leave   Stop listen and the watchers, on leaving the fleet or one bus. Exit
-#           1 when a watcher survives.
+#           1 when a watcher survives. While a bus is still watched, print the
+#           listen line.
 #
 # A usage error, a missing binary, or an identity that does not resolve exits
 # 2 on any verb.
@@ -122,8 +124,11 @@ SETTLE_SECONDS=$(seconds DSMR_BUS_LISTEN_SETTLE_SECONDS 15) || exit 2
 PROVE_SECONDS=$(seconds DSMR_BUS_LISTEN_PROVE_SECONDS 5) || exit 2
 CALL_SECONDS=$(seconds DSMR_BUS_LISTEN_CALL_SECONDS 60) || exit 2
 REPAIR_SECONDS=$(seconds DSMR_BUS_LISTEN_REPAIR_SECONDS 3600) || exit 2
+# A watcher that is still starting can hang on SIGTERM. timeout has to kill it
+# before stop_children kills timeout, which would leave the watcher behind.
+readonly KILL_AFTER=1
 # Every call of the watcher runs under this limit; a hung one counts as failed.
-LIMIT=(timeout --kill-after=5 "$CALL_SECONDS")
+LIMIT=(timeout --kill-after="$KILL_AFTER" "$CALL_SECONDS")
 
 STATE=${XDG_STATE_HOME:-$HOME/.local/state}/dsmr-mcp
 SESSION=''
@@ -515,7 +520,13 @@ cmd_up() {
         local keep=("${right[@]}") path
         if read_armed; then
             for bus in "${ARMED[@]}"; do
-                if [[ " ${keep[*]} " != *" $bus "* ]] && has_pid_file "$bus"; then keep+=("$bus"); fi
+                [[ " ${keep[*]} " != *" $bus "* ]] || continue
+                # Only leave drops a bus: a watch that has gone must still be reported.
+                keep+=("$bus")
+                if [[ " ${BUSES[*]} " != *" $bus "* ]] && ! has_pid_file "$bus"; then
+                    printf -v line '%q' "$bus"
+                    notes+=("$bus is recorded but not watched: run $(up_line "$bus"), or $SELF leave --bus $line $ID_TEXT")
+                fi
             done
         fi
         write_armed "${keep[@]}" || notes+=("could not record the buses in $BUSES_FILE: listen cannot check them. Report it.")
@@ -684,8 +695,21 @@ cmd_park() {
     printf 'parked: %s\nStop here. The next up clears it.\n' "$(joined ', ' "${parked[@]}")"
 }
 
+# still_watched: print the listen line when any bus is still watched. leave has
+# already ended the listen, so without it the agent hears nothing.
+still_watched() {
+    local bus leader=$LEADER remaining=() line
+    mapfile -t remaining < <(pid_files)
+    ((${#remaining[@]})) || return 0
+    for bus in "${remaining[@]}"; do if [[ $bus == leaders ]]; then leader=1; fi; done
+    line="$SELF listen"
+    if ((leader)); then line+=' --leader'; fi
+    printf 'Still watched: %s. Start in the background (%s):\n  %s %s\n' \
+        "$(joined ', ' "${remaining[@]}")" "$BACKGROUND" "$line" "$ID_TEXT"
+}
+
 cmd_leave() {
-    local bus lines='' status=0 watched left=() kept=() remaining=() leader=$LEADER line
+    local bus lines='' status=0 watched left=() kept=() remaining=()
     stop_listener USR2
     watched=$'\n'$(pid_files)$'\n'
     if ((${#FLAG_BUSES[@]})); then
@@ -702,17 +726,23 @@ cmd_leave() {
         lines=${ANSWER:-$ANSWER_ERR}
         status=$((ANSWER_RC != 0))
     fi
-    if ((status)); then
-        sed -e '/^reaped /d' -e '/^none /d' -e '/^$/d' <<<"$lines"
-        echo 'Report this; do not report yourself gone.'
-        return 1
-    fi
-    if ((${#FLAG_BUSES[@]})) && read_armed; then
+    # A bus that was asked for leaves the record, unless the reap failed and it
+    # is still watched.
+    if read_armed; then
         for bus in "${ARMED[@]}"; do
-            if [[ " ${BUSES[*]} " != *" $bus "* ]]; then kept+=("$bus"); fi
+            if { ((${#FLAG_BUSES[@]})) && [[ " ${BUSES[*]} " != *" $bus "* ]]; } \
+                || { ((status)) && has_pid_file "$bus"; }; then
+                kept+=("$bus")
+            fi
         done
     fi
     write_armed "${kept[@]}"
+    if ((status)); then
+        sed -e '/^reaped /d' -e '/^none /d' -e '/^$/d' <<<"$lines"
+        echo 'Report this; do not report yourself gone.'
+        still_watched
+        return 1
+    fi
     mapfile -t remaining < <(pid_files)
     if ((${#left[@]})); then
         printf 'left: %s\n' "$(joined ', ' "${left[@]}")"
@@ -721,13 +751,7 @@ cmd_leave() {
     else
         echo "Nothing is watched for $NAME at $ROOT: you have left."
     fi
-    if ((${#remaining[@]})); then
-        for bus in "${remaining[@]}"; do if [[ $bus == leaders ]]; then leader=1; fi; done
-        line="$SELF listen"
-        if ((leader)); then line+=' --leader'; fi
-        printf 'Still watched: %s. Start in the background (%s):\n  %s %s\n' \
-            "$(joined ', ' "${remaining[@]}")" "$BACKGROUND" "$line" "$ID_TEXT"
-    fi
+    still_watched
 }
 
 # --------------------------------------------------------------------- listen
@@ -751,7 +775,7 @@ start() {
 }
 
 start_fleet_wait() {
-    start fleet '' timeout --kill-after=5 $((WAKE_SECONDS + CALL_SECONDS)) \
+    start fleet '' timeout --kill-after="$KILL_AFTER" $((WAKE_SECONDS + CALL_SECONDS)) \
         "$WATCH" --wake --wait-for-arm --wake-seconds "$WAKE_SECONDS" --fleet-log "${ID[@]}"
 }
 # start_bus_wait ABOUT SECONDS [BUS]: wait for mail on every bus, or on BUS
@@ -759,7 +783,7 @@ start_fleet_wait() {
 start_bus_wait() {
     local about=$1 seconds=$2 on=(--all-buses)
     if (($# > 2)); then on_bus "$3"; on=("${ON[@]}"); fi
-    start bus "$about" timeout --kill-after=5 $((seconds + CALL_SECONDS)) \
+    start bus "$about" timeout --kill-after="$KILL_AFTER" $((seconds + CALL_SECONDS)) \
         "$WATCH" --wake --wait-for-arm --wake-seconds "$seconds" "${on[@]}" "${ID[@]}"
 }
 # start_call KIND BUS ARGUMENT...: run the watcher on BUS for KIND (repair or
@@ -787,7 +811,7 @@ stop_children() {
         sleep 0.05
     done
     wait
-}
+} 2>/dev/null # bash reports a child that had to be killed
 
 MINE=''
 listen_cleanup() {
@@ -870,6 +894,7 @@ collect() {
 found() {
     local line bus drain=() errors=0
     OPENING='Start this'
+    DRAINING=0
     for line in "${MAIL[@]}"; do
         printf 'MAIL %s\n' "$line"
         if [[ $line == error:* ]]; then errors=1; fi
@@ -886,7 +911,19 @@ found() {
         printf 'Drain with bus-receive, agent_id "%s": %s. Repeat each until remaining_pending is 0.\n' \
             "$NAME" "$(joined ', then ' "${drain[@]:-every bus you joined}")"
         OPENING='Then start this'
+        DRAINING=1
     fi
+}
+
+# finish_renewals: wait for each renewal under way. Stopping one before it has
+# written the registration leaves it lapsed, and a drain then drops it. The
+# call limit bounds the wait.
+finish_renewals() {
+    local pid
+    for pid in "${!KIND[@]}"; do
+        # A failed renewal is tried again by the next listen.
+        if [[ ${KIND[$pid]} == renew ]]; then wait "$pid" || :; fi
+    done
 }
 
 # report [TEXT]: end every other child and print what the waits found, with
@@ -921,13 +958,17 @@ on_signal() {
 # ended_by TEXT: a newer listen, a park, or a leave ended this one. Lines that
 # its waits had already taken are printed, with the drain line.
 ended_by() {
+    local rest='Nothing to do.'
     collect
-    if ((${#MAIL[@]} || ${#HOST[@]})); then found; fi
-    printf '%s\n' "$1"
+    if ((${#MAIL[@]} || ${#HOST[@]})); then
+        found
+        if ((DRAINING)); then rest='Then nothing else to do.'; fi
+    fi
+    printf '%s %s\n' "$1" "$rest"
     exit 0
 }
-on_replaced() { ended_by "Replaced by a newer listener for $NAME. Nothing to do."; }
-on_stopped() { ended_by "Stopped for a park or a leave of $NAME. Nothing to do."; }
+on_replaced() { ended_by "Replaced by a newer listener for $NAME."; }
+on_stopped() { ended_by "Stopped for a park or a leave of $NAME."; }
 
 # next_child: wait for a child to end and set ENDED to its pid and ENDED_RC to
 # its status. A child that has already ended is taken first: a bash older than
@@ -961,6 +1002,8 @@ readonly MAX_REPAIRS=3
 readonly LIVE_LAG_SECONDS=10
 ROTATE=0
 LAST_HOLDER=''
+# The host service's pid, as audit last read it.
+SERVICE_PID=''
 SESSION_START=''
 
 # stopped_gone BUS: report a bus that is no longer watched. BUS is `*` when none is.
@@ -992,8 +1035,46 @@ stopped_unchecked() {
     report "The watch on $1 could not be checked ($(failure check-live "$ANSWER_RC" "${ANSWER:-$ANSWER_ERR}")). Report it and start this again once: $LISTEN_LINE. If it repeats, stop."
     exit 1
 }
+# A stale heartbeat is reported once per bus and process, so that the next
+# listen goes on hearing the other buses. The file holds one line each.
+REPORTED_STALE=$RECORD.stale
+stale_key() { printf '%s %s %s' "$1" "$2" "$(start_time "$2")"; }
+stale_reported() {
+    local line key
+    key=$(stale_key "$1" "$2")
+    [[ -f $REPORTED_STALE ]] || return 1
+    while IFS= read -r line; do
+        if [[ $line == "$key" ]]; then return 0; fi
+    done <"$REPORTED_STALE"
+    return 1
+}
+remember_stale() { mkdir -p "$RECORD_DIR" && printf '%s\n' "$(stale_key "$1" "$2")" >>"$REPORTED_STALE"; }
+# forget_stale BUS: BUS reads live again, so a later stall is a new one.
+forget_stale() {
+    local line kept=()
+    [[ -f $REPORTED_STALE ]] || return 0
+    while IFS= read -r line; do
+        if [[ ${line%% *} != "$1" ]]; then kept+=("$line"); fi
+    done <"$REPORTED_STALE"
+    if ((${#kept[@]} == 0)); then rm -f "$REPORTED_STALE"; return 0; fi
+    printf '%s\n' "${kept[@]}" >"$REPORTED_STALE.$$" && mv -f "$REPORTED_STALE.$$" "$REPORTED_STALE"
+}
+# stopped_wedged BUS: the last probe found BUS stale. Under the host service the
+# pid is the service's, which every bus it serves shares.
 stopped_wedged() {
-    report "The watcher for $1 runs but has stopped working ($ANSWER): you cannot hear $1. Report it, with this line. Once pid ${F_PID:-?} has ended, run: $(up_line "$1")"
+    local bus=$1 pid=${F_PID:-?} answer=$ANSWER other what stalled=("$1")
+    if [[ $pid == "$SERVICE_PID" ]]; then
+        for other in "${EXPECTED[@]}"; do
+            [[ $other != "$bus" ]] || continue
+            probe "$other"
+            if [[ $F_STATE == stale && -z $F_PARKED && $F_PID == "$pid" ]]; then stalled+=("$other"); fi
+        done
+        what="The host bus service (pid $pid) has stopped updating the heartbeat of $(joined ', ' "${stalled[@]}") ($answer): mail there may not reach you. Put it in the footer; restarting the service is the operator's call."
+    else
+        what="The watcher for $bus runs but has stopped working ($answer): you cannot hear $bus. Report it, with this line."
+    fi
+    for other in "${stalled[@]}"; do remember_stale "$other" "$pid"; done
+    report "$what Start this again in the background ($BACKGROUND): $LISTEN_LINE. It hears the other buses, and says no more about pid $pid while it stays stale."
     exit 1
 }
 # stopped_unrenewed BUS BASE STATUS: renewing the watch on BUS failed.
@@ -1031,12 +1112,29 @@ lock_holder() {
     return 1
 }
 
+# own_hook PID: true when PID is a Stop hook listener of this session, which
+# wakes it itself. With no known session, any hook listener of this identity is.
+own_hook() {
+    local pid=$1 command=() stat fields
+    mapfile -d '' -t command 2>/dev/null <"/proc/$pid/cmdline" || return 1
+    [[ " ${command[*]} " == *' --hook '* ]] || return 1
+    [[ -n $SESSION ]] || return 0
+    while ((pid > 1)); do
+        [[ $pid != "$SESSION" ]] || return 0
+        { stat=$(<"/proc/$pid/stat"); } 2>/dev/null || return 1
+        read -ra fields <<<"${stat##*) }"
+        pid=${fields[1]}
+    done
+    return 1
+}
+
 # sample_lock: after a wait on every bus returned idle, see who holds the
 # lock. The same other process at two such returns in a row has kept this
-# listener from hearing at all.
+# listener from hearing at all. The session's own hook is not one.
 sample_lock() {
     local holder
     holder=$(lock_holder) || holder=''
+    if [[ -n $holder ]] && own_hook "$holder"; then holder=''; fi
     if [[ -n $holder && $holder == "$LAST_HOLDER" ]]; then stopped_behind "$holder"; fi
     LAST_HOLDER=$holder
 }
@@ -1059,11 +1157,17 @@ expected_present() {
 audit() {
     local when=$1 bus line installed=0 lapsed=' '
     ask --host-status
+    # An unknown state renews: --detach on a live watch changes nothing.
+    if ((ANSWER_RC != 0)); then installed=1; fi
     while IFS= read -r line; do
         case $line in
             'service state=not-installed'*) ;;
-            'service state='*) installed=1 ;;
-            "registration id=$FULL_ID bus="*' state=lapsed '*)
+            'service state='*)
+                installed=1
+                if [[ $line == *' pid='* ]]; then SERVICE_PID=${line#* pid=}; SERVICE_PID=${SERVICE_PID%% *}; fi
+                ;;
+            # --host-status writes these characters of an id as _.
+            "registration id=${FULL_ID//[[:space:],=]/_} bus="*' state=lapsed '*)
                 bus=${line#* bus=}
                 lapsed+="${bus%% *} "
                 ;;
@@ -1075,6 +1179,7 @@ audit() {
         [[ -z $F_PARKED ]] || continue
         case $F_STATE in
             live)
+                forget_stale "$bus"
                 if [[ $when == start && $installed == 1 || $lapsed == *" $bus "* ]]; then
                     start_call renew "$bus" --detach --poll-ms 250
                 fi
@@ -1089,7 +1194,10 @@ audit() {
 recheck() {
     [[ -z ${DOWN[bus:$1]:-} ]] || return 0
     probe "$1"
-    if [[ $F_STATE == stale && -z $F_PARKED ]]; then stopped_wedged "$1"; fi
+    if [[ $F_STATE == live ]]; then forget_stale "$1"; return 0; fi
+    if [[ $F_STATE == stale && -z $F_PARKED ]] && ! stale_reported "$1" "${F_PID:-?}"; then
+        stopped_wedged "$1"
+    fi
 }
 
 # settle_step: while a watcher is down, wait one second for mail on the next
@@ -1197,7 +1305,7 @@ fleet_answer() {
         1:noservice) ;;
         0:*' FLEET '*)
             gather fleet "$1"
-            if ((${#HOST[@]})); then report; exit 0; fi
+            if ((${#HOST[@]})); then finish_renewals; report; exit 0; fi
             start_fleet_wait
             ;;
         *) unknown "$1" "$2" ;;
@@ -1209,7 +1317,7 @@ bus_answer() {
     local line
     line=$(head -n 1 "$1.out" | plain)
     case $2:$line in
-        0:bus:* | 0:error:*) gather bus "$1"; report; exit 0 ;;
+        0:bus:* | 0:error:*) gather bus "$1"; finish_renewals; report; exit 0 ;;
         '0:idle '*) bus_idle "$3" ;;
         '1:nowatcher bus='*) watcher_missing "${line#nowatcher bus=}" ;;
         *) unknown "$1" "$2" ;;

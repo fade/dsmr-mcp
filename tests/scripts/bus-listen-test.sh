@@ -93,6 +93,8 @@ if [[ $verb == wake || $verb == fleet ]]; then
     base=${item%.out}
     if [[ -e $base.late ]]; then
         trap 'cat "$base.out"; exit 0' TERM
+        # A case that ends this wait must not do so before the trap is set.
+        : >"$CASE/late-ready"
         while :; do sleep 0.05; done
     fi
 else
@@ -327,7 +329,8 @@ check_that "an unknown answer is started again only once" has "If it repeats, st
 
 fresh; watched capture-probe
 put_with late 1 wake "$BL/bus-line.out"
-put_with before 'sleep 0.3' fleet "$BL/fleet-error-service-failed.out"
+# shellcheck disable=SC2016  # expanded in the stub
+put_with before 'until [[ -e $CASE/late-ready ]]; do sleep 0.05; done' fleet "$BL/fleet-error-service-failed.out"
 listen --leader; returned 5
 check_that "mail that arrives as the host line ends the wait is printed" has "MAIL bus:1833"
 in_order() { [[ $OUT == *MAIL*HOST*Drain*'Then start this again'* ]]; }
@@ -526,7 +529,7 @@ heard_while_repairing() {
 check_that "a hung repair is ended at the limit, and the other bus is still heard" heard_while_repairing
 check_that "the other bus is heard on its own" called "--wake --wait-for-arm --wake-seconds 1 --agent capture-probe"
 # shellcheck disable=SC2016  # the script's own text
-mutant "without the call limit a hung repair is never ended" 'LIMIT=(timeout --kill-after=5 "$CALL_SECONDS")' \
+mutant "without the call limit a hung repair is never ended" 'LIMIT=(timeout --kill-after="$KILL_AFTER" "$CALL_SECONDS")' \
     'LIMIT=()' heard_while_repairing
 # shellcheck disable=SC2016  # the script's own text
 mutant "without a wait on each watched bus, its mail waits for the repair" 'start_bus_wait "one:$bus" 1 "$bus"' \
@@ -569,18 +572,23 @@ mutant "without waiting out the heartbeat a dead watcher is reported" \
     'if false; then' lagging_heartbeat
 
 settles_after_repair() {
+    local times=() gap
     fresh; watched capture-probe
     put_with sticky 1 wake "$BL/nowatcher-named.out"
     put live.capture-probe "$BL/stale-parked.out" "$STALE_EDIT"
-    # The repair's answer moves the wait on: missed once more, then back.
-    put_with before "rm -rf '$CASE/q/wake'; mkdir '$CASE/q/wake'
-cp '$BL/nowatcher-named.out' '$CASE/q/wake/1.out'; cp '$BL/nowatcher-named.rc' '$CASE/q/wake/1.rc'
-cp '$BL/idle.out' '$CASE/q/wake/2.out'; cp '$BL/idle.rc' '$CASE/q/wake/2.rc'" detach.capture-probe "$BL/detach-new.out"
-    DSMR_BUS_LISTEN_SETTLE_SECONDS=3 listen
-    until_true 8 detaches 1 || { returned 0; return 1; }
-    until_true 5 queue_empty wake || { returned 0; return 1; }
-    sleep 0.5
-    silent && detaches 1
+    # The watcher never comes back. Each repair notes when it answered.
+    put_with before "date +%s%N >>'$CASE/detach.times'" detach.capture-probe "$BL/detach-new.out"
+    DSMR_BUS_LISTEN_SETTLE_SECONDS=5 listen
+    until_true 20 detaches 2 || { returned 0; return 1; }
+    # The second repair notes its time just after it is counted.
+    sleep 0.3
+    silent || return 1
+    mapfile -t times <"$CASE/detach.times"
+    # The second wait is at least four seconds with the reset, and about one
+    # without it.
+    gap=$(((times[1] - times[0]) / 1000000))
+    OUT="the second repair came $gap ms after the first"
+    ((gap >= 3500))
 }
 check_that "after a repair the watcher gets its settle time again" settles_after_repair
 kill -TERM "$LISTEN"; returned 5
@@ -680,6 +688,55 @@ check_that "a registration that lapsed is renewed after a quiet wait" renews_lap
 kill -TERM "$LISTEN"; returned 5
 mutant "without reading the lapse it is not renewed" "' state=lapsed '*)" "' state=never '*)" renews_lapsed
 
+lapsed_odd_root() {
+    fresh
+    REPO="$CASE/a=b/capture-probe"
+    mkdir -p "$REPO"
+    armed capture-probe
+    cp "$FIXTURES/host-status/live.out" "$CASE/lapsed.out"
+    # --host-status writes the = of the root as _.
+    echo "registration id=$CASE/a_b/capture-probe/capture-probe bus=capture-probe state=lapsed session=-" >>"$CASE/lapsed.out"
+    host_status '' "$CASE/lapsed.out"
+    put wake "$BL/idle.out"; put wake "$BL/idle.out"
+    listen
+    until_true 3 detaches 2 || { returned 0; return 1; }
+    sleep 0.3
+    silent
+}
+check_that "a lapsed registration is found under a root with = in it" lapsed_odd_root
+kill -TERM "$LISTEN"; returned 5
+# shellcheck disable=SC2016  # the script's own text
+mutant "without writing the id as the host does that lapse is missed" '${FULL_ID//[[:space:],=]/_}' '$FULL_ID' \
+    lapsed_odd_root
+
+unknown_host() {
+    fresh; armed capture-probe
+    rm -r "$CASE/q/host-status"
+    # No failing --host-status was recorded: no answer, and the stub's own status.
+    RC_IS=70 put host-status /dev/null
+    listen
+    until_true 3 detaches 1 || { returned 0; return 1; }
+    sleep 0.3
+    silent
+}
+check_that "a host state that cannot be read renews all the same" unknown_host
+kill -TERM "$LISTEN"; returned 5
+mutant "without that, a failed --host-status skips the renewal" 'if ((ANSWER_RC != 0)); then installed=1; fi' '' \
+    unknown_host
+
+renewal_finishes() {
+    fresh; armed capture-probe; host_status ''
+    rm -r "$CASE/q/detach.capture-probe"
+    put_with before "sleep 1; : >'$CASE/renewed'" detach.capture-probe "$BL/detach-new.out"
+    put_with before 'sleep 0.3' wake "$BL/bus-line.out"
+    listen
+    returned 5 && exits 0 && has "MAIL bus:1833" && test -e "$CASE/renewed"
+}
+check_that "mail that is already waiting does not cut the renewal short" renewal_finishes
+# shellcheck disable=SC2016  # the script's own text
+mutant "without waiting for it the renewal is stopped" 'gather bus "$1"; finish_renewals;' 'gather bus "$1";' \
+    renewal_finishes
+
 wedged() {
     fresh; armed capture-probe
     rm -r "$CASE/q/live.capture-probe"
@@ -699,6 +756,57 @@ listen; sleep 2
 check_that "a watcher stale once and then live is not reported" silent
 kill -TERM "$LISTEN"; returned 5
 
+# stale_bus BUS: the probe of BUS answers stale from now on, with no park mark.
+stale_bus() {
+    rm -r "$CASE/q/live.$1"
+    put "live.$1" "$BL/stale-parked.out" "$STALE_EDIT;s/bus=capture-probe/bus=$1/"
+}
+said_once() {
+    fresh; armed capture-probe default; stale_bus capture-probe
+    listen
+    returned 3 && exits 1 && has "The watcher for capture-probe runs but has stopped working" \
+        && has "): $SCRIPT listen --agent capture-probe --namespace $REPO/. It hears the other buses" || return 1
+    listen; sleep 2.5
+    silent || return 1
+    mail
+    returned 3 && exits 0 && has "MAIL bus:1833"
+}
+check_that "a stalled watcher is said once, and the next listen hears the other buses" said_once
+# shellcheck disable=SC2016  # the script's own text
+mutant "without remembering it every listen ends at the same stalled watcher" \
+    ' && ! stale_reported "$1" "${F_PID:-?}"' '' said_once
+
+stalled_again() {
+    fresh; armed capture-probe; stale_bus capture-probe
+    listen; returned 3 || return 1
+    rm -r "$CASE/q/live.capture-probe"; put live.capture-probe "$LIVE"
+    listen; sleep 1
+    kill -TERM "$LISTEN"; returned 5
+    stale_bus capture-probe
+    listen
+    returned 3 && exits 1 && has "has stopped working"
+}
+check_that "a watcher that stalls again after reading live is said again" stalled_again
+# shellcheck disable=SC2016  # the script's own text
+mutant "without forgetting it a later stall goes unsaid" 'forget_stale "$bus"' ':' stalled_again
+
+stalled_service() {
+    fresh; armed capture-probe default
+    host_status 's/pid=1117/pid=939427/'
+    stale_bus capture-probe; stale_bus default
+    listen
+    returned 3 && exits 1 && lacks "The watcher for" \
+        && has "The host bus service (pid 939427) has stopped updating the heartbeat of capture-probe, default (stale" \
+        || return 1
+    listen; sleep 2.5
+    silent
+}
+check_that "a stalled host service is named as such, once for every bus it serves" stalled_service
+kill -TERM "$LISTEN"; returned 5
+# shellcheck disable=SC2016  # the script's own text
+mutant "without comparing the pid the service is called a wedged watcher" \
+    'if [[ $pid == "$SERVICE_PID" ]]; then' 'if false; then' stalled_service
+
 probe_hangs() {
     fresh; armed capture-probe
     rm -r "$CASE/q/live.capture-probe"
@@ -708,8 +816,24 @@ probe_hangs() {
 }
 check_that "a probe that hangs is ended at the limit and reported" probe_hangs
 # shellcheck disable=SC2016  # the script's own text
-mutant "without the call limit a hung probe stops listen" 'LIMIT=(timeout --kill-after=5 "$CALL_SECONDS")' \
+mutant "without the call limit a hung probe stops listen" 'LIMIT=(timeout --kill-after="$KILL_AFTER" "$CALL_SECONDS")' \
     'LIMIT=()' probe_hangs
+
+deaf_to_term() {
+    local stuck
+    fresh; armed capture-probe
+    rm -r "$CASE/q/live.capture-probe"
+    put_with before "echo \$\$ >'$CASE/stuck'; echo \$\$ >>'$CASE/pids'; trap '' TERM; while :; do sleep 0.05; done" \
+        live.capture-probe "$LIVE"
+    listen
+    until_true 5 test -s "$CASE/stuck" || { returned 0; return 1; }
+    stuck=$(<"$CASE/stuck")
+    kill -TERM "$LISTEN"
+    returned 6 && exits 143 && lacks Killed && until_true 1 gone "$stuck"
+}
+check_that "a watcher that does not end on SIGTERM is killed, not left behind" deaf_to_term
+mutant "with timeout slower than the clean-up that watcher is left behind" 'readonly KILL_AFTER=1' \
+    'readonly KILL_AFTER=5' deaf_to_term
 
 primes() {
     fresh; watched capture-probe
@@ -730,20 +854,72 @@ if command -v flock >/dev/null 2>&1; then
     hold_lock() {
         local lock=$WATCHES/capture-probe--0991483e.armed
         : >"$lock"
-        flock -x "$lock" sleep 300 &
+        # -o keeps the lock out of the sleep, so ending it lets go.
+        flock -o -x "$lock" sleep 300 >/dev/null 2>&1 &
         HOLDER=$!
         STARTED+=("$HOLDER")
         until_true 3 grep -q ":$(stat -c %i "$lock") " /proc/locks
     }
+    release_lock() { pkill -P "$HOLDER"; wait "$HOLDER" 2>/dev/null; }
+    # hook_session [HOOK_ARGUMENTS]: a stand-in session whose own child holds the
+    # listener lock, with a command line as the Stop hook's.
+    hook_session() {
+        local lock=$WATCHES/capture-probe--0991483e.armed
+        : >"$lock"
+        # shellcheck disable=SC2016  # expanded by the stand-in
+        (cd "$REPO" && exec bash -c 'flock -o -x "$1" bash -c "exec sleep 300" dsmr-bus-watch --wake --hook >/dev/null 2>&1 & echo $! >"$2"; wait' \
+            session "$lock" "$CASE/hook.pid") &
+        CLAUDE_PID=$!
+        export CLAUDE_PID
+        STARTED+=("$CLAUDE_PID")
+        until_true 3 test -s "$CASE/hook.pid"
+        HOLDER=$(<"$CASE/hook.pid")
+        STARTED+=("$HOLDER")
+        until_true 3 grep -q ":$(stat -c %i "$lock") " /proc/locks
+    }
+    end_hook_session() { pkill -P "$HOLDER"; kill "$CLAUDE_PID" 2>/dev/null; wait "$CLAUDE_PID" 2>/dev/null; unset CLAUDE_PID; }
+    own_hook_holds() {
+        local status=0
+        fresh; watched capture-probe; hook_session
+        put wake "$BL/idle.out"; put wake "$BL/idle.out"
+        listen
+        until_true 5 queue_empty wake || status=1
+        sleep 0.5
+        silent || status=1
+        kill -TERM "$LISTEN"; until_true 5 gone "$LISTEN"
+        end_hook_session
+        return "$status"
+    }
+    check_that "the session's own Stop hook holding the lock is not reported" own_hook_holds
+    # shellcheck disable=SC2016  # the script's own text
+    mutant "without knowing the hook it is reported as a stranger" 'if [[ -n $holder ]] && own_hook "$holder"; then' \
+        'if false; then' own_hook_holds
+
+    # A hook's command line, in a process this session did not start.
+    other_session_hook() {
+        local status
+        fresh; watched capture-probe; hook_session
+        local hook=$HOLDER outer=$CLAUDE_PID
+        session
+        put wake "$BL/idle.out"; put wake "$BL/idle.out"
+        listen
+        returned 3 && exits 1 && has "Another process holds the listener lock for capture-probe, so this listener hears nothing: pid $hook ("
+        status=$?
+        kill "$CLAUDE_PID"; wait "$CLAUDE_PID" 2>/dev/null
+        HOLDER=$hook CLAUDE_PID=$outer
+        end_hook_session
+        return "$status"
+    }
+    check_that "a hook listener of another session is still reported" other_session_hook
     behind_a_stranger() {
         local status
         fresh; watched capture-probe; hold_lock
         put wake "$BL/idle.out"; put wake "$BL/idle.out"
         listen
         returned 3 && exits 1 \
-            && has "Another process holds the listener lock for capture-probe, so this listener hears nothing: pid $HOLDER (flock -x"
+            && has "Another process holds the listener lock for capture-probe, so this listener hears nothing: pid $HOLDER (flock -o -x"
         status=$?
-        kill "$HOLDER"
+        release_lock
         return "$status"
     }
     check_that "a lock held by another process through two quiet waits is reported" behind_a_stranger
@@ -755,7 +931,7 @@ if command -v flock >/dev/null 2>&1; then
     put wake "$BL/idle.out"
     listen
     until_true 5 queue_empty wake; sleep 0.3
-    kill "$HOLDER"; wait "$HOLDER" 2>/dev/null
+    release_lock
     put wake "$BL/idle.out"
     until_true 5 queue_empty wake; sleep 0.3
     check_that "a holder that lets go between waits is not reported" silent
@@ -847,7 +1023,7 @@ fi
 signal_keeps_its_line() {
     fresh; watched capture-probe
     put_with late 1 wake "$BL/bus-line.out"
-    listen; until_true 5 started 1 || { returned 0; return 1; }
+    listen; until_true 5 test -e "$CASE/late-ready" || { returned 0; return 1; }
     kill -TERM "$LISTEN"
     returned 5 && exits 143 && has "MAIL bus:1833"
 }
@@ -861,7 +1037,7 @@ replaced_keeps_its_line() {
     fresh; watched capture-probe
     put_with late 1 wake "$BL/bus-line.out"
     listen; first=$LISTEN
-    until_true 5 started 1 || status=1
+    until_true 5 test -e "$CASE/late-ready" || status=1
     mv "$CASE/listen.out" "$CASE/first.out"
     listen
     until_true 5 gone "$first" || status=1
@@ -869,12 +1045,12 @@ replaced_keeps_its_line() {
     OUT=$(cat "$CASE/first.out")
     kill -TERM "$LISTEN"; until_true 5 gone "$LISTEN"
     ((status == 0)) && has "MAIL bus:1833" && has 'Drain with bus-receive, agent_id "capture-probe"' \
-        && has "Replaced by a newer listener for capture-probe. Nothing to do."
+        && has "Replaced by a newer listener for capture-probe. Then nothing else to do." && lacks "Nothing to do"
 }
 check_that "a line taken as a newer listen takes over is printed by the older" replaced_keeps_its_line
 # shellcheck disable=SC2016  # the script's own text
-mutant "without collecting on replacement that line is lost" 'if ((${#MAIL[@]} || ${#HOST[@]})); then found; fi' \
-    ':' replaced_keeps_its_line
+mutant "without collecting on replacement that line is lost" 'if ((${#MAIL[@]} || ${#HOST[@]})); then' \
+    'if false; then' replaced_keeps_its_line
 
 # hidden_child: bash before 5.3 hides a child from wait -n once it has been
 # reported. A copy that asks for the job table first behaves the same way.
@@ -1101,8 +1277,12 @@ run up --bus beta
 check_that "up records the buses it armed, and keeps the earlier ones still watched" \
     test "$(cat "$XDG_STATE_HOME"/dsmr-mcp/listen/*.buses)" = $'beta\ncapture-probe'
 rm "$WATCHES"/capture-probe--*.pid
-run up --bus beta
-check_that "and drops one no longer watched" test "$(cat "$XDG_STATE_HOME"/dsmr-mcp/listen/*.buses)" = beta
+keeps_a_gone_bus() {
+    run up --bus beta
+    test "$(cat "$XDG_STATE_HOME"/dsmr-mcp/listen/*.buses)" = $'beta\ncapture-probe' \
+        && has "note: capture-probe is recorded but not watched: run $SCRIPT up --bus capture-probe"
+}
+check_that "and keeps one whose watch has gone, and says so" keeps_a_gone_bus
 
 fresh; right_bus capture-probe; host_status ''
 run up --bus capture-probe
@@ -1322,7 +1502,7 @@ forgets_left_bus() {
 check_that "leaving one bus forgets it, and a leader still listens as one" forgets_left_bus
 # shellcheck disable=SC2016  # the script's own text
 mutant "without forgetting it listen reports the bus it left" '    write_armed "${kept[@]}"
-    mapfile' '    mapfile' forgets_left_bus
+    if' '    if' forgets_left_bus
 put reap.all "$FIXTURES/bus-watch-park/reap-none.out"
 run leave
 check_that "leaving every bus removes the record" test -z "$(find "$XDG_STATE_HOME/dsmr-mcp/listen" -name '*.buses')"
@@ -1334,8 +1514,21 @@ fresh; watched capture-probe; watched default
 RC_IS=1 put reap.all "$BL/reap-two.out" 's/^reaped \(pid=[0-9]*\) \(bus=default\) .*/survived \1 \2/'
 run leave
 check_that "a survivor exits 1" exits 1
-check_that "a survivor is shown, and nothing else" test "$OUT" = \
-    $'survived pid=939540 bus=default\nReport this; do not report yourself gone.'
+check_that "a survivor is shown, with the listen line" test "$OUT" = \
+    $'survived pid=939540 bus=default\nReport this; do not report yourself gone.\nStill watched: capture-probe, default. Start in the background (run_in_background: true, timeout: 7200000):\n'"  $SCRIPT listen --agent capture-probe --namespace $REPO/"
+
+failed_leave_still_hears() {
+    fresh; right_bus capture-probe; right_bus alpha; watched capture-probe; watched alpha
+    run up --bus capture-probe --bus alpha --leader
+    RC_IS=1 put reap.alpha "$BL/reap-two.out" 's/^reaped \(pid=[0-9]*\) bus=default .*/survived \1 bus=alpha/;/capture-probe/d'
+    run leave --bus alpha
+    exits 1 && has "survived pid=939540 bus=alpha" \
+        && has $'Still watched: alpha, capture-probe. Start in the background (run_in_background: true, timeout: 7200000):\n'"  $SCRIPT listen --agent capture-probe" \
+        && test "$(cat "$XDG_STATE_HOME"/dsmr-mcp/listen/*.buses)" = $'capture-probe\nalpha'
+}
+check_that "a leave that fails says how to go on listening, and forgets nothing" failed_leave_still_hears
+mutant "without that line a failed leave leaves the agent deaf" "do not report yourself gone.'
+        still_watched" "do not report yourself gone.'" failed_leave_still_hears
 
 note "arguments"
 run nonsense
