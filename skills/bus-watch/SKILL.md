@@ -18,6 +18,8 @@ rule matches that text, and any other spelling goes to the permission classifier
 
 ## Arm, once per session
 
+Arm at the start of every session, a resumed one included, before you start `listen`.
+
 1. `up` (a leader: `up --leader`, which adds the `leaders` bus and the host checks). For a bus other
    than your repository's own, `--bus <tag>`, once per bus. Exit 0 means that every bus is armed; a
    `FAILED` line names the bus and the fix, and a `note:` line is something to act on or report.
@@ -26,7 +28,8 @@ rule matches that text, and any other spelling goes to the permission classifier
 3. Run the `check` line it prints until every bus reads `hearing`.
 
 Then go silent. `listen` prints nothing for a quiet hour, for a routine host warning, or for a
-watcher that it could restart itself.
+watcher that it could restart or renew itself. It checks every bus that `up` armed when it starts
+and after each quiet hour, so you keep no check of your own.
 
 ## When `listen` returns
 
@@ -79,11 +82,12 @@ Run `check` before you report ready, and whenever a reply that you expected neve
 
 ## Park, or leave
 
-- **Park** (you will be back): last drain, then `park`. It leaves the watcher and marks the silence as
-  intended, so waiting mail raises no alarm. ⛔ **PARK DOES NOT REAP (operator ruling, 2026-09-30).**
+- **Park** (you will be back): last drain, then `park`. It stops `listen`, leaves the watcher, and marks
+  the silence as intended, so waiting mail raises no alarm. ⛔ **PARK DOES NOT REAP (operator ruling, 2026-09-30).**
   The next `up` adopts the watcher and clears the mark.
 - **Leave** (the fleet, or a host that is being retired): last drain, then `leave`; `--bus <tag>` leaves
-  one bus. Exit 1 prints what survived: report it rather than reporting yourself gone.
+  one bus. It stops `listen` first, and prints the `listen` line to start again when buses remain.
+  Exit 1 prints what survived: report it rather than reporting yourself gone.
 - A context rotation is neither, and neither is a `BLOCKED` park inside a live session, which keeps
   `listen` running so that you stay reachable.
 
