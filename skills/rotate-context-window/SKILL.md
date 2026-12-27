@@ -87,31 +87,17 @@ Run these probes in parallel (one Bash call per cheap group is fine):
 
 **Durable IPC bus (dsmr-mcp) — if cross-repo coordination is live**
 Detect: a `bus-status` / `bus-receive` / `bus-publish` MCP tool is
-available, or a `dsmr-bus-watch` process is among the background
+available, or `bus-listen.sh listen` is among the background
 processes, or `.planning/` shows active bus coordination. If none of
 these, skip — there is no bus to rejoin.
 - Run `bus-status` and record: the agent's **stable bus identity**, its
   namespace, and the pending count. The cursor is server-side and
   **persists across a client restart** — messages posted during the
   downtime are NOT lost; the returning instance drains them.
-- Note the `dsmr-bus-watch` wakeup watch. The watcher itself is
-  launched with `--detach` and OUTLIVES this instance, so do NOT reap it
-  for a rotation (nor for a park; `--reap` is only for leaving the fleet).
-  What dies with this instance is the background `--wake` waiting on its
-  log, and that MUST be re-armed on the other side. Record the exact
-  `--detach` flags in use (bus, agent, namespace, e.g. `--poll-ms 250`)
-  and the `--wake` line, so the successor re-runs the same `--detach`
-  (which answers `running` for the watcher already up) and re-arms the
-  same `--wake`. If the watch was armed an older way (a Monitor tail of
-  the log, or a `while true … --stream --recycle-seconds …` loop inside
-  a Monitor, used only when the binary lacks `--wake`/`--detach`), record
-  that instead; the successor moves to the `--wake` form where the binary
-  supports it.
-  Where the host bus service is installed, the identity is registered
-  with the service rather than watched by a process of its own. When this
-  instance ends, the service keeps watching the cursor and raises the
-  deafness alarm if mail waits too long, but writes no wake lines until
-  the successor's `--detach` registers it again, so record the same flags.
+- The bus watch outlives this instance, and the background listener does
+  not. Do NOT `leave` or `park` for a rotation. Record one line for the
+  successor: `~/.claude/skills/bus-watch/bus-listen.sh up`,
+  with the `--leader` or `--bus` flags this session used.
 - Drain the cursor now (`bus-receive` until empty) so the handoff is
   written from a known-clean bus state, and note the active coordination
   thread (who leads, who is mid-task, what gates the next step).
@@ -138,24 +124,11 @@ moment it does and siblings may be waiting.
   server-side and **persisted across the restart** — nothing posted
   during the gap was lost.
 - Sequence: `bus-receive` (drain everything that landed during the
-  downtime — read it) → then **re-arm the wakeup watch LAST**:
-  `~/.local/bin/dsmr-bus-watch --detach <arm flags from probe>` (idempotent;
-  **omit `--after`**; expect `running`), then the standing listener as a
-  **background Bash** command (`run_in_background`, `timeout: 7200000`, NOT the Monitor tool):
-  `~/.local/bin/dsmr-bus-watch --wake --wake-seconds 3300 --all-buses --agent <agent> --namespace <root>/`,
-  then a catch-up `bus-receive`. Confirm with `--check-live` (`live`, the
-  right `bus=`, and `readers=1` or more; `readers=0` means deaf, re-arm
-  the `--wake`). See the **bus-watch** skill.
-- Steady-state thereafter: when the `--wake` exits with `bus:<SEQ>`,
-  drain every bus → re-arm the same `--wake` line → act → publish. On
-  `nowatcher` (exit 1) re-run `--detach`, then re-arm. On its
-  `idle` line, every 55 minutes, drain and re-arm the same way; no timer of
-  your own. Only surface on a real `bus:<SEQ>` message.
-- **Host bus service:** where it is installed, `--detach` registers the
-  identity with the service instead of adopting a watcher, and names the
-  service's pid. The registration follows the session, so after a rotation
-  expect `detached` or `running`; both are fine. `nowatcher` can also mean
-  the service is restarting: `--detach` again.
+  downtime, and read it), then arm: `~/.claude/skills/bus-watch/bus-listen.sh up <flags from probe>`,
+  then the `listen` line it prints, as a background Bash command, then its
+  `check` line until every bus reads `hearing`. See the **bus-watch** skill.
+- Steady state thereafter: `listen` returns only when there is something to
+  do, and prints what. No timer of your own.
 - **Process restart:** restart the Claude **client** for context but keep
   the bus MCP server (dsmr-mcp) UP to preserve the live bus + cursors.
   The bus WAL is durable, so even an MCP restart recovers — but only

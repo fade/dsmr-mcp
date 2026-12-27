@@ -1,0 +1,1 @@
+dsmr-bus-watch: dsmr-mcp bus: refusing the bus name "default". That name is reserved by the bus state directory.

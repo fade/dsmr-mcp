@@ -1,7 +1,7 @@
-# SKILL.md text retired on purpose: the bring-up summary command now does the job;
-# the last three entries are listener lines that gained a wait window.
+# SKILL.md text retired on purpose: the bring-up summary command and bus-listen.sh now do the job.
 # Format: <old line number> or <first>-<last> TAB <the SKILL.md line that now does the job>.
 # Numbers are lines of SKILL.md at b32fa70. Checked by scripts/skill-coverage.sh.
+28-29	~/.claude/skills/bus-watch/bus-listen.sh up --leader
 53-56	bash ~/.claude/skills/leader/bringup-summary.sh
 59-61	Read only what the summary does not carry: the Current Position section of `STATE.md` at the offset
 124-128	Its `routing-mod` line is the check: `ok`, or a first-reply line as below.
@@ -9,7 +9,19 @@
 200-221	The summary's `roster` section takes its members from the launcher's dry run (`members=launcher`), else
 226-227	dependency-fork repos legitimately have agents without being members. A repo outside both the config
 340-343	A **worktree sister** (git worktree, registered as `sisters/<name>/` in the planning bucket) parks out of the loop's sight. The summary's `wt MEMBER/NAME STATE` lines check each; a state other than `OK` starts with `! `.
+383	~/.claude/skills/bus-watch/bus-listen.sh leave --bus <peer-bus>
 400-407	The summary's `blocks` line reads the `BLOCKED.md` of every member of record (disabled and map-only
-502	~/.local/bin/dsmr-bus-watch --wake --wake-seconds 3300 --all-buses --agent <your-name> --namespace <absolute-project-root>/
-525	⭐ **With the Stop hook installed** (`grep -c -- '--wake --hook' ~/.claude/settings.json` > 0), drain on "Stop hook feedback" and keep one `~/.local/bin/dsmr-bus-watch --wake --wait-for-arm --wake-seconds 3300 --all-buses --agent <your-name> --namespace <absolute-project-root>/` armed beside it, re-armed after each fire.
-640	~/.local/bin/dsmr-bus-watch --wake --wake-seconds 3300 --fleet-log --agent <your-name> --namespace <absolute-project-root>/
+479-517	~/.claude/skills/bus-watch/bus-listen.sh up --leader
+519-531	"Stop hook feedback" comes from the session hook's own listener, which arms only while `listen` is not running: drain if it names mail, then start `listen`; if it finds no watcher, run `up --leader`.
+533-541	⛔ **The watch is permanent, and `listen` is your only listener: no Monitor, no background `--stream`, no timer of your own.** It returns only with something for you, and prints what to do: drain the buses it names, start the same line again, then act. A quiet hour and a routine host warning never return. A routine wake gets no text to the operator.
+543-552	⛔ **The watch is permanent, and `listen` is your only listener: no Monitor, no background `--stream`, no timer of your own.** It returns only with something for you, and prints what to do: drain the buses it names, start the same line again, then act. A quiet hour and a routine host warning never return. A routine wake gets no text to the operator.
+554-560	⛔ **The watch is permanent, and `listen` is your only listener: no Monitor, no background `--stream`, no timer of your own.** It returns only with something for you, and prints what to do: drain the buses it names, start the same line again, then act. A quiet hour and a routine host warning never return. A routine wake gets no text to the operator.
+562-567	~/.claude/skills/bus-watch/bus-listen.sh check --leader
+569-574	⛔ **Only `hearing` is good on your own buses; every other word comes with its fix.**
+576-584	⛔ **Only `hearing` is good on your own buses; every other word comes with its fix.**
+587-611	`up --leader` also names what belongs in the footer: a stopped service, or memory under pressure. Restarting the service is the operator's call. `listen --leader` hears the host's fleet log beside your mail and prints only the lines that need you, each with its action. `~/.local/bin/dsmr-bus-watch --host-status` shows the whole host; its `finding` lines never gate.
+613-633	`up --leader` also names what belongs in the footer: a stopped service, or memory under pressure. Restarting the service is the operator's call. `listen --leader` hears the host's fleet log beside your mail and prints only the lines that need you, each with its action. `~/.local/bin/dsmr-bus-watch --host-status` shows the whole host; its `finding` lines never gate.
+635-667	`up --leader` also names what belongs in the footer: a stopped service, or memory under pressure. Restarting the service is the operator's call. `listen --leader` hears the host's fleet log beside your mail and prints only the lines that need you, each with its action. `~/.local/bin/dsmr-bus-watch --host-status` shows the whole host; its `finding` lines never gate.
+676-682	~/.claude/skills/bus-watch/bus-listen.sh check --bus <TAG> --agent <sister> --namespace <sister-root>/
+684-705	Exit 0 (`hearing`, or `no-listener` while she works): dispatch. Exit 1 prints her state and what to do about it.
+711-721	⛔ **PARK DOES NOT REAP**: park with `~/.claude/skills/bus-watch/bus-listen.sh park`, which leaves the watcher running; `leave` is only for leaving the fleet.

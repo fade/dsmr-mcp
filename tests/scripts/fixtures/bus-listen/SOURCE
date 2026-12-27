@@ -1,0 +1,97 @@
+dsmr-bus-watch answers that skills/bus-watch/bus-listen.sh reads, for
+tests/scripts/bus-listen-test.sh. NAME.out is stdout, NAME.err the first line of
+stderr where there was one, and NAME.rc the exit status.
+
+1. Recorded by capture.sh
+-------------------------
+Recorded 2026-12-27 on host kernel 7.3.9-1-cachyos by
+
+  tests/scripts/fixtures/bus-listen/capture.sh tests/scripts/fixtures/bus-listen
+
+Binary: ~/.local/bin/dsmr-bus-watch, resolving to the release built from commit
+501a44cc77d9318959dcf29ad2bccf66539e1f6a (binary mtime 1797539324).
+
+Isolation: every DSMR_ variable unset, XDG_STATE_HOME in a fresh mktemp
+directory, CLAUDE_PID naming a sleep the script started. The scratch state home
+has no host service. The exit trap reaped both probe watchers and confirmed
+their pids gone. The one edit: the scratch directory reads /home/op/scratch.
+
+<P> is --agent capture-probe --namespace <scratch>/capture-probe/, and <W> is
+--wake --wait-for-arm --wake-seconds 1. In order:
+
+  nowatcher-all        <W> --all-buses <P>, before any watcher existed
+  noservice            --wake --fleet-log --wait-for-arm --wake-seconds 1 <P>
+  bad-bus-name         --check-live --bus default <P>
+  detach-new           --detach --poll-ms 250 --bus capture-probe <P>
+  detach-running       the same again
+  detach-default       --detach --poll-ms 250 <P>
+  live-no-verbs        --check-live --bus capture-probe <P>; no MCP server ran
+                       for the probe, which is what verbs=absent reports
+  control-dead         --check-live --bus capture-probe --agent capture-probe
+                       --namespace /nonexistent/
+  idle                 <W> --all-buses <P>
+  host-restore-clean   --host-restore --bus capture-probe
+  park-two             --park --all-buses <P>
+  live-deaf            --check-live --bus capture-probe <P>, with a deafness
+                       marker holding since=1798392000 written beside the pid
+                       file by the script. The answer is recorded; the alarm
+                       that would write the marker did not run.
+  error-line           --wake ... --bus capture-probe <P>, after the bus log of
+                       the scratch bus was made unreadable (mode 000)
+  nowatcher-named      <W> --all-buses <P>, after kill -9 of the watcher on
+                       capture-probe, with the one on default still running
+  stale-parked         --check-live --bus capture-probe <P>, six seconds after
+                       a --park --all-buses that followed that kill
+  reap-two             --reap --all-buses <P>: the killed watcher answers
+                       `none bus=...` and its pid file goes
+
+2. Recorded by hand, 2026-12-27
+-------------------------------
+  dead-old-binary      ~/.local/bin/dsmr-bus-watch.prev-2026-09-29 (mtime
+                       1790205841), --check-live --bus capture-probe <P>, on a
+                       scratch state home with the isolation above and no
+                       watcher. It has no readers= field.
+
+3. Copied from logs the host kept, read only, 2026-12-27
+--------------------------------------------------------
+The exit status in NAME.rc is the documented one for a wake that prints such a
+line (0); it was not observed with that line. Agent and bus names and paths were
+replaced with neutral ones (alpha, beta, delta, /home/op/ws/...). Everything else
+is as written.
+
+  bus-line             one line of a detached watcher's log
+  fleet-LEVEL-CODE     the latest line with that level and code in the host's
+                       fleet-error.log and its rolled-over files. These eleven
+                       are every level and code pair those files hold. The INFO
+                       lines have no NAME.rc: at the default floor a fleet wake
+                       never prints one.
+
+4. Edited, not recorded
+-----------------------
+  host-status-client   fixtures/host-status/live.out with one line changed: bus
+                       alpha reads owner=client, with an incumbent and a
+                       degraded-since time.
+
+Reused from other directories: bus-watch-park (check-live-live,
+check-live-parked, park-no-watcher, reap, and reap-none) and host-status
+(not-installed and live).
+
+Not recorded. The test builds each of these by editing the nearest recording,
+and says so where it does:
+  - readers=unknown on a --check-live line;
+  - a --check-live answer for another bus, and a probe that fails with no
+    answer;
+  - a stale --check-live answer with no park mark (stale-parked without it);
+  - a --host-restore that answers restored or refused;
+  - a --reap that answers survived;
+  - a --park that could not write its mark;
+  - a --detach that fails;
+  - a memory line with state=pressure, a service line with state=stale or
+    state=stopped, and a registration line with state=lapsed;
+  - a fleet line whose level cannot be read, one with no code, and one with
+    the code breaker-tripped or worker-resume-failed;
+  - the idle line of a wait on one bus, which the stub prints with that
+    wait's own seconds.
+No case builds, and no capture exists of, a --check-live answer with no bus=
+field, a --host-restore that answers vacated or signalled, or a --reap that
+answers foreign.

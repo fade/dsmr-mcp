@@ -15,7 +15,13 @@ You are **a leader**: one leader and N workers (discovered, never assumed), on O
 
 ## Step 0 — Arm your watch NOW, before anything else in this file
 
-⛔ **Go to Step 4: arm a detached watcher per bus (yours, `leaders`) and the background `--wake`; each must print `live`, the right `bus=`, `readers=1`+. Then return.**
+⛔ **Arm now, before you read on:**
+
+```
+~/.claude/skills/bus-watch/bus-listen.sh up --leader
+```
+
+It arms your bus and `leaders`, and prints two lines to run: `listen`, as a background Bash command (`run_in_background: true`, `timeout: 7200000`), then `check`, until every bus reads `hearing`. Do what a `FAILED` or `note:` line says.
 
 ⚠ **Arm first: a deaf leader silently discards the fleet's reports.**
 Why: reference/arming-and-listening.md
@@ -155,10 +161,10 @@ Your fleet is the repos on YOUR bus.
 
 ⛔ **ANOTHER LEADER'S FLEET ORDERS DO NOT BIND YOU** (rotation, park, stand-down, FLEET-CLEAR).
 
-⛔ **ARM ONLY ON YOUR OWN FLEET'S BUS AND `leaders`**; if armed on a peer's, reap it:
+⛔ **ARM ONLY ON YOUR OWN FLEET'S BUS AND `leaders`**; if armed on a peer's, leave it:
 
 ```
-~/.local/bin/dsmr-bus-watch --reap --bus <peer-bus> --agent <your-name> --namespace <absolute-project-root>/
+~/.claude/skills/bus-watch/bus-listen.sh leave --bus <peer-bus>
 ```
 
 ⛔ **Ask fleet-wide questions of that fleet's leader on `leaders`, never on a fleet bus.**
@@ -207,81 +213,42 @@ Drain in pages of 5-10 to `remaining_pending` 0; **never `skip_to_head`**; on er
 
 ⚠ `bus-status` is a timestamp, not an inventory.
 
-Per bus (yours, `leaders`), once per session, launch or adopt the detached watcher:
+⛔ **The watch is permanent, and `listen` is your only listener: no Monitor, no background `--stream`, no timer of your own.** It returns only with something for you, and prints what to do: drain the buses it names, start the same line again, then act. A quiet hour and a routine host warning never return. A routine wake gets no text to the operator.
+
+"Stop hook feedback" comes from the session hook's own listener, which arms only while `listen` is not running: drain if it names mail, then start `listen`; if it finds no watcher, run `up --leader`.
+
+Then **confirm your own ears**:
 
 ```
-~/.local/bin/dsmr-bus-watch --detach --poll-ms 250 \
-  --bus <TAG> --agent <your-name> --namespace <absolute-project-root>/
+~/.claude/skills/bus-watch/bus-listen.sh check --leader
 ```
 
-Then the listener, a background Bash command (`run_in_background: true`):
-
-```
-~/.local/bin/dsmr-bus-watch --wake --wake-seconds 3300 --all-buses --agent <your-name> --namespace <absolute-project-root>/
-```
-
-`timeout: 7200000`. Use these lines verbatim. On any wake: drain **every** bus, re-arm, one catch-up `bus-receive`; routine wakes get no text. `nowatcher`: `--detach`, re-arm. **The watch is permanent.**
-
-⭐ **With the Stop hook installed** (`grep -c -- '--wake --hook' ~/.claude/settings.json` > 0), drain on "Stop hook feedback" and keep one `~/.local/bin/dsmr-bus-watch --wake --wait-for-arm --wake-seconds 3300 --all-buses --agent <your-name> --namespace <absolute-project-root>/` armed beside it, re-armed after each fire.
-
-⚠ **Never the Monitor as listener: its re-arm meets the classifier.**
-
-⛔ **Never a bare `--stream`: it goes deaf at the first idle mark.**
+⛔ **Only `hearing` is good on your own buses; every other word comes with its fix.**
 Why: reference/arming-and-listening.md
-
-Then **confirm your own ears** on each bus:
-
-```
-~/.local/bin/dsmr-bus-watch --check-live --bus <tag> --agent <your-name> --namespace <absolute-project-root>/
-```
-
-⛔ **`--check-live` cannot detect a wrong arm shape; it must print `live`, the right `bus=`, AND `readers=1` or more.**
-
-`dead`, `stale` or wrong `bus=`: deaf; `--detach`, re-arm. `deaf=`: drain, arm. `readers=0` at bring-up: arm the `--wake`. No `bus=`/`readers=`: `make deploy REF=<sha>`.
 
 The summary already ran each member's `--check-live` and `--host-status`; the reader check below is still run before each dispatch.
 
 ### The host bus service: restore order, then keep a fleet-log listener
 
-If the host bus service is installed (it logs to `~/.local/state/dsmr-mcp/host/fleet-error.log`), check it:
+- ⛔ **`owner=client` on a bus of yours: `up --leader` hands it back to the service; footer what it could not.**
 
-```
-~/.local/bin/dsmr-bus-watch --host-status
-```
-
-- `state=not-installed` alone: skip this. `state=alive`: `owner=host` is in order. `memory state=pressure`: footer it.
-- ⛔ **`owner=client` on any bus: restore order:**
-  ```
-  ~/.local/bin/dsmr-bus-watch --host-restore --all-buses
-  ```
-
-  Footer `service-took=no` or `refused` lines; expect `owner=host` after.
-- `state=stale` or `stopped`: footer it; restarting is the operator's call. `finding` lines never gate.
-
-Keep **one background fleet-log listener** (`timeout: 7200000`):
-
-```
-~/.local/bin/dsmr-bus-watch --wake --wake-seconds 3300 --fleet-log --agent <your-name> --namespace <absolute-project-root>/
-```
-
-It exits on WARN/ERROR: read, `--host-status`, act or carry, re-arm. `service-failed` and `memory-pressure` stay in the footer until resolved; `memory-pressure-unrelieved` or memory `breaker-tripped`: operator at once; `worker-resume-failed id=<session>`: tell that sister her image state is gone.
+`up --leader` also names what belongs in the footer: a stopped service, or memory under pressure. Restarting the service is the operator's call. `listen --leader` hears the host's fleet log beside your mail and prints only the lines that need you, each with its action. `~/.local/bin/dsmr-bus-watch --host-status` shows the whole host; its `finding` lines never gate.
 
 ### Can each sister hear you? The reader check, at bring-up and before dispatching
 
 At bring-up and before each dispatch, check her ears:
 
 ```
-~/.local/bin/dsmr-bus-watch --check-live --bus <TAG> --agent <sister> --namespace <sister-root>/
+~/.claude/skills/bus-watch/bus-listen.sh check --bus <TAG> --agent <sister> --namespace <sister-root>/
 ```
 
 ⚠ **`<sister-root>/` comes from `docs/CONSTELLATION.org` or disk, never memory: a wrong one answers `dead`.**
 
-- `live … bus=<TAG> readers=1`+: dispatch.
-- ⛔ **`deaf=<epoch>` or `deaf=unknown`: DEAF SISTER. Surface it to the operator** to type in her terminal; never dispatch into it.
-- `parked=1`: a park; no work into it. `readers=0` without `deaf=`: not a finding. `dead`/`stale`: surface it; she needs a bring-up. `readers=unknown`: unproven.
-- `verbs=absent`: her session has no bus verbs; surface it (`/mcp` in her tab, or a restart).
+Exit 0 (`hearing`, or `no-listener` while she works): dispatch. Exit 1 prints her state and what to do about it.
 
-⛔ **PARK DOES NOT REAP**: park with `~/.local/bin/dsmr-bus-watch --park --all-buses --agent <your-name> --namespace <absolute-project-root>/` and leave the watcher; reap only to leave the fleet: `~/.local/bin/dsmr-bus-watch --reap --all-buses --agent <your-name> --namespace <absolute-project-root>/`.
+- ⛔ **`deaf`: she cannot hear you. Surface it to the operator** to type in her terminal; never dispatch into it.
+
+⛔ **PARK DOES NOT REAP**: park with `~/.claude/skills/bus-watch/bus-listen.sh park`, which leaves the watcher running; `leave` is only for leaving the fleet.
 
 ### Reachability, crossed
 

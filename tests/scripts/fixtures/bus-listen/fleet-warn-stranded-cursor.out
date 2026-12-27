@@ -1,0 +1,1 @@
+2026-10-13T21:53:02Z FLEET WARN code=stranded-cursor bus=beta id=/home/op/ws/delta/delta msg=old-cursor=145 old-generation=1 generation=2 head=1 unread-in-archive=0 reason=cursor-above-head

@@ -1,0 +1,2 @@
+detached pid=939427 bus=capture-probe log=/home/op/scratch/s/dsmr-mcp/watch/capture-probe--capture-probe--0991483e.log
+monitor: tail -q -n0 -F '/home/op/scratch/s/dsmr-mcp/watch/capture-probe--capture-probe--0991483e.log' | grep --line-buffered -E '^(bus|error):'

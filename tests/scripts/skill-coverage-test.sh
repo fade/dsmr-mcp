@@ -45,14 +45,13 @@ trap 'rm -rf "$SCRATCH"' EXIT
 # Control lines, verbatim from the BASE text of each skill.
 declare -A LOST CMD CAP
 LOST[leader]='⚠ Measured 2026-08-15: with arming last, a leader completed a bring-up, held the correct identity,'
-# The leader's command control is a fenced Step 4 line kept in SKILL.md; the
-# older control line is retired in reference/retired.tsv.
-# shellcheck disable=SC2088 # literal skill text, not a path to expand
-CMD[leader]='~/.local/bin/dsmr-bus-watch --check-live --bus <TAG> --agent <sister> --namespace <sister-root>/'
+# Each command control is a fenced BASE line that SKILL.md still carries. Pick
+# another when that line is retired in reference/retired.tsv.
+CMD[leader]='bus-roster {"action": "list", "bus": "<tag>"}'
 CAP[leader]=20000
 LOST[worker]='is running, the identity is right. Measured 2026-08-15: a sister reached its assigned work without'
-# shellcheck disable=SC2088 # literal skill text, not a path to expand
-CMD[worker]='~/.local/bin/dsmr-bus-watch --park --all-buses --agent <name> --namespace <absolute-project-root>/'
+# shellcheck disable=SC2016 # literal skill text, not a variable to expand
+CMD[worker]='python3 ~/.claude/skills/worker/check-store.py     # derives the store path from $PWD'
 CAP[worker]=17500
 
 # drop_trimmed FILE: delete lines whose trimmed text equals $CONTROL; print
