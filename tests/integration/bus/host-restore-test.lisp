@@ -192,16 +192,23 @@ it."
         (is string= "clean bus=*" out)))))
 
 (define-test restore-reports-an-incumbent-already-gone
-  "A record whose incumbent has already exited needs no signal."
+  "A record whose incumbent has already exited needs no signal. The record is
+removed, so --host-status stops reporting the bus as served by a client."
   (with-binary (bin)
     (with-host-state (state)
       (start-stub-service state)
-      (let ((sleeper (start-sleeper)))
+      (let ((sleeper (start-sleeper))
+            (served (format nil "bus ~A owner=client" *bus*)))
         (record-incumbent state sleeper (bus-root state))
         (stop-process sleeper)
+        (true (search served (run-in state bin "--host-status"))
+              "before the restore, --host-status reports the bus as client-served")
         (multiple-value-bind (out err code) (restore state bin)
           (is = 0 code "stderr: ~A" err)
-          (is string= (format nil "vacated bus=~A incumbent=~D" *bus* sleeper) out))))))
+          (is string= (format nil "vacated bus=~A incumbent=~D" *bus* sleeper) out))
+        (is eq :absent (record-status state) "the record is removed")
+        (false (search served (run-in state bin "--host-status"))
+               "after the restore, --host-status no longer reports the bus")))))
 
 ;;; signalling -----------------------------------------------------------------
 

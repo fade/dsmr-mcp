@@ -1578,6 +1578,7 @@ detached watcher, its pid file.
                 (say "refused bus=~A reason=not-a-broker" label)
                 nil)
                ((not (%pid-alive-p pid))
+                (hostfiles:clear-degraded-record bus)
                 (say "vacated bus=~A incumbent=~D" label pid)
                 t)
                ((not (%broker-command-line-p (hostfiles:proc-cmdline pid) root))
