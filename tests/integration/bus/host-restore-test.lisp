@@ -192,16 +192,62 @@ it."
         (is string= "clean bus=*" out)))))
 
 (define-test restore-reports-an-incumbent-already-gone
-  "A record whose incumbent has already exited needs no signal."
+  "A record whose incumbent has already exited needs no signal. The record is
+removed, so --host-status stops reporting the bus as served by a client."
   (with-binary (bin)
     (with-host-state (state)
       (start-stub-service state)
+      (let ((sleeper (start-sleeper))
+            (served (format nil "bus ~A owner=client" *bus*)))
+        (record-incumbent state sleeper (bus-root state))
+        (stop-process sleeper)
+        (true (search served (run-in state bin "--host-status"))
+              "before the restore, --host-status reports the bus as client-served")
+        (multiple-value-bind (out err code) (restore state bin)
+          (is = 0 code "stderr: ~A" err)
+          (is string= (format nil "vacated bus=~A incumbent=~D" *bus* sleeper) out))
+        (is eq :absent (record-status state) "the record is removed")
+        (false (search served (run-in state bin "--host-status"))
+               "after the restore, --host-status no longer reports the bus")))))
+
+(define-test restore-reports-a-record-it-cannot-remove
+  "A gone broker's record that cannot be removed is refused and kept, so the
+restore never claims a bus is free while --host-status still reports it."
+  (with-binary (bin)
+    (if (zerop (sb-posix:geteuid))
+        (skip ("root ignores directory modes, so the record cannot be made unremovable"))
+        (with-host-state (state)
+          (start-stub-service state)
+          (let ((sleeper (start-sleeper)))
+            (record-incumbent state sleeper (bus-root state))
+            (stop-process sleeper)
+            (let ((dir (uiop:native-namestring
+                        (with-state-home (state)
+                          (uiop:pathname-directory-pathname
+                           (hostfiles:degraded-path *bus*))))))
+              (sb-posix:chmod dir #o555)
+              (unwind-protect
+                   (multiple-value-bind (out err code) (restore state bin)
+                     (is = 1 code "stderr: ~A" err)
+                     (is string= (format nil "refused bus=~A reason=unremovable-record"
+                                         *bus*)
+                         out))
+                (sb-posix:chmod dir #o755))
+              (is eq :ok (record-status state) "the record stays")))))))
+
+(define-test restore-keeps-a-gone-brokers-record-while-the-service-is-down
+  "A gone broker's record is kept while no service is alive, because the
+service check comes first."
+  (with-binary (bin)
+    (with-host-state (state)
       (let ((sleeper (start-sleeper)))
         (record-incumbent state sleeper (bus-root state))
         (stop-process sleeper)
         (multiple-value-bind (out err code) (restore state bin)
-          (is = 0 code "stderr: ~A" err)
-          (is string= (format nil "vacated bus=~A incumbent=~D" *bus* sleeper) out))))))
+          (is = 1 code "stderr: ~A" err)
+          (is string= (format nil "refused bus=~A reason=service-not-alive" *bus*)
+              out))
+        (is eq :ok (record-status state) "the record stays")))))
 
 ;;; signalling -----------------------------------------------------------------
 

@@ -694,8 +694,10 @@ Options:
                        its reason is service-not-alive (restore needs a live
                        service to hand the bus to), not-a-broker (the recorded
                        pid runs something else), recycled-pid (the pid now
-                       belongs to a later process) or unreadable-record.
-                       `vacated` means the recorded broker is already gone, and
+                       belongs to a later process), unreadable-record, or
+                       unremovable-record (the broker is gone but its record
+                       could not be deleted). `vacated` means the recorded
+                       broker is already gone and its record is removed, and
                        `clean` that the bus is not degraded. Exits 0 when every
                        bus is restored, vacated or clean, and 1 otherwise.
   --host-failed        raise the alarm that the host bus service has failed,
@@ -1546,6 +1548,10 @@ detached watcher, its pid file.
    because then there is nothing to hand the bus to and the client's broker is
    the only one serving it.
 
+   A record whose broker is already gone is removed, because the service
+   clears a record only for a bus it serves. A record that cannot be removed
+   is refused as unremovable-record and kept.
+
    On a match the pid alone gets SIGTERM, never its process group, and SIGKILL
    after TERM-SECONDS if it is still there and still the same process. The
    service holds a membership lock on every bus it serves, so the broker's
@@ -1578,8 +1584,16 @@ detached watcher, its pid file.
                 (say "refused bus=~A reason=not-a-broker" label)
                 nil)
                ((not (%pid-alive-p pid))
-                (say "vacated bus=~A incumbent=~D" label pid)
-                t)
+                ;; No file left to remove counts as removed: the service may
+                ;; have cleared it in the meantime.
+                (cond ((handler-case
+                           (progn (hostfiles:clear-degraded-record bus) t)
+                         (error () nil))
+                       (say "vacated bus=~A incumbent=~D" label pid)
+                       t)
+                      (t
+                       (say "refused bus=~A reason=unremovable-record" label)
+                       nil)))
                ((not (%broker-command-line-p (hostfiles:proc-cmdline pid) root))
                 (say "refused bus=~A reason=not-a-broker" label)
                 nil)
