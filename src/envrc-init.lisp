@@ -15,16 +15,21 @@
 ;;;;
 ;;;; stdio is single-threaded: the loop thread that runs this intercept is the
 ;;;; same thread that must read the client's elicitation response. So when the
-;;;; transport supplies an in-reader (a thunk that reads the next client line),
-;;;; this code must NOT block on a condition-variable wait that another thread
-;;;; would have to satisfy -- there is no other thread. Instead it registers a
-;;;; pending cell, writes the elicitation/create request, then drives the read
-;;;; loop itself: each line it reads is fed to process-json-line, which routes a
-;;;; matching response into the pending cell and returns a reply string for any
-;;;; non-response request -- those replies are written straight back so no
-;;;; client request is dropped while we wait. This MIRRORS (does not call)
-;;;; send-elicitation-request's register/write front half, keeping the whole
-;;;; round-trip on the one stdio thread.
+;;;; transport supplies an in-reader (a function of the seconds left that reads
+;;;; the next client line), this code must NOT block on a condition-variable wait
+;;;; that another thread would have to satisfy -- there is no other thread.
+;;;; Instead it registers a pending cell, writes the elicitation/create request,
+;;;; then drives the read loop itself: each line it reads is fed to
+;;;; process-json-line, which routes a matching response into the pending cell
+;;;; and returns a reply string for any non-response request -- those replies
+;;;; are written straight back so no client request is dropped while we wait.
+;;;; This MIRRORS (does not call) send-elicitation-request's register/write
+;;;; front half, keeping the whole round-trip on the one stdio thread.
+;;;;
+;;;; The in-reader returns :timeout when no input arrives in the time left, so
+;;;; the wait ends at its limit even when the client sends nothing. Nothing is
+;;;; read after the limit: a later line stays in the stream for the serve loop.
+;;;; On timeout the question is withdrawn with notifications/cancelled.
 ;;;;
 ;;;; When in-reader is nil (tests and any future multi-threaded transport) the
 ;;;; consent action comes from send-elicitation-request, which blocks on a
@@ -72,7 +77,8 @@
            #:lisp-project-envrc-needs-setup-p
            #:maybe-prompt-and-write-envrc
            #:envrc-elicitation-schema
-           #:envrc-content-with-derived-port))
+           #:envrc-content-with-derived-port
+           #:+envrc-prompt-timeout+))
 
 (in-package #:dsmr-mcp/src/envrc-init)
 
@@ -299,6 +305,22 @@ the routed cell directly) reaches the same verdict as the non-stdio path."
 ;;; stdio path: in-line driven round-trip (no CV wait on the loop thread)
 ;;; ---------------------------------------------------------------------------
 
+(defun %write-elicitation-cancelled (id out)
+  "Write a notifications/cancelled line for the elicitation request ID to OUT.
+Tells the client that the question was not answered in time and nothing was
+written. A stream error on the write is ignored: the wire may be closing."
+  (let* ((reason (%wire-string
+                  "The .envrc question was not answered in time; nothing was written."))
+         (note   (make-ht "jsonrpc" "2.0"
+                          "method"  "notifications/cancelled"
+                          "params"  (make-ht "requestId" id
+                                             "reason"    reason))))
+    (handler-case
+        (progn
+          (write-line (%wire-string (jzon:stringify note)) out)
+          (force-output out))
+      (stream-error () nil))))
+
 (defun %elicit-via-read-loop (session out message requested-schema in-reader
                               &key (timeout 30))
   "Run the elicitation round-trip in-line on the calling (stdio loop) thread.
@@ -308,8 +330,18 @@ OUT, then drive a bounded read loop via IN-READER. Each line read is fed to
 process-json-line, which routes a matching response into the pending cell (via
 route-elicitation-response) and returns a reply string for any non-response
 request -- every non-nil reply is written back to OUT so no client request is
-dropped while we wait. The loop ends when the pending cell resolves, the reader
-yields :eof, or the wall-clock TIMEOUT elapses.
+dropped while we wait.
+
+IN-READER takes one argument, the seconds left until the deadline (a
+non-negative double-float), and returns a line, :EOF, or :TIMEOUT. :TIMEOUT
+means no input arrived in time and nothing was consumed. The loop ends when the
+pending cell resolves, the reader yields :EOF, or the TIMEOUT seconds run out.
+Nothing is read after the deadline, so a line that arrives later stays with the
+caller's stream. A late answer to this question then finds no pending cell and
+is logged as unmatched.
+
+On timeout, and not on :EOF, one notifications/cancelled line for the question's
+id is written to OUT so the client can withdraw the dialog.
 
 Returns (values ACTION CONTENT), action one of :accept :decline :cancel
 :timeout; CONTENT is the response content hash-table on :accept, else NIL.
@@ -346,20 +378,31 @@ that, on the single stdio thread, nothing else could ever satisfy."
                                        (car cell))))
                         (unless (eq current marker)
                           (return current)))
-                      (when (> (get-internal-real-time) deadline)
-                        (return :timeout))
-                      (let ((line (funcall in-reader)))
-                        (when (eq line :eof)
-                          (return :eof))
-                        (let ((reply (ignore-errors
-                                      (process-json-line line session))))
-                          (when reply
-                            (handler-case
-                                (progn (write-line reply out) (force-output out))
-                              (stream-error () (return :eof)))))))))
+                      (let ((left (/ (- deadline (get-internal-real-time))
+                                     internal-time-units-per-second)))
+                        (when (<= left 0)
+                          (return :timeout))
+                        (let ((line (funcall in-reader
+                                             (coerce left 'double-float))))
+                          (case line
+                            (:eof (return :eof))
+                            ;; No input in time: the next pass checks the
+                            ;; cell once more, then finds the deadline passed.
+                            (:timeout nil)
+                            (t
+                             (let ((reply (ignore-errors
+                                           (process-json-line line session))))
+                               (when reply
+                                 (handler-case
+                                     (progn (write-line reply out)
+                                            (force-output out))
+                                   (stream-error () (return :eof))))))))))))
              (cond
                ((member resolved-result '(:timeout :eof))
-                (log-event :debug "envrc.elicit.timeout" "id" id)
+                (log-event :debug "envrc.elicit.timeout"
+                           "id" id "ended-by" resolved-result)
+                (when (eq resolved-result :timeout)
+                  (%write-elicitation-cancelled id out))
                 (values :timeout nil))
                (t
                 (let ((kw (%result-action-keyword resolved-result)))
@@ -493,6 +536,7 @@ CONTENT is the accept response content."
 The consent action is obtained on ONE of two paths keyed on IN-READER:
   - IN-READER supplied (stdio, single-threaded): drive the round-trip in-line
     via %elicit-via-read-loop -- no condition-variable wait on the loop thread.
+    IN-READER takes the seconds left and returns a line, :EOF, or :TIMEOUT.
   - IN-READER nil (tests / non-stdio): send-elicitation-request, which blocks
     on a condition variable until another thread routes the response.
 
