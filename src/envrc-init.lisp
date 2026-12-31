@@ -677,6 +677,26 @@ returns on :accept, NIL otherwise."
          (log-event :warn "envrc.prompt.unexpected-action" "action" action)
          nil)))))
 
+(defun %act-if-root-still-asked (session asked-root content on-accept-fn)
+  "Call ON-ACCEPT-FN with SESSION and CONTENT when an accept still applies.
+The accept applies when the session's project root is still ASKED-ROOT and that
+root has not become exempt (see ENVRC-PROMPT-EXEMPTION) while the question
+waited. Otherwise nothing is written, the reason is logged, and NIL is
+returned."
+  (let ((current (session-project-root session)))
+    (cond
+      ((not (and current (uiop:pathname-equal current asked-root)))
+       (log-event :info "envrc.accept.root-changed"
+                  "asked" (namestring asked-root)
+                  "current" (if current (namestring current) "none"))
+       nil)
+      ((envrc-prompt-exemption current)
+       (log-event :info "envrc.accept.root-exempt"
+                  "reason" (envrc-prompt-exemption current)
+                  "root" (namestring current))
+       nil)
+      (t (funcall on-accept-fn session content)))))
+
 (defun maybe-prompt-and-write-envrc (session out &optional in-reader)
   "Launch-time consent gate for bringing a project `.envrc` up to date.
 
@@ -698,9 +718,11 @@ a later qualifying call can still prompt.
 A root in a linked git worktree or under LISP_SCRATCHSPACE is never asked
 (see ENVRC-PROMPT-EXEMPTION), because nobody answers the question there. The
 guard is left unset for such a root, so a later move to an ordinary root is
-still asked once.
+still asked once. An accept writes nothing when, by the time it arrives, the
+session has moved to another root or the asked root has become exempt.
 
-OUT is the JSON-RPC output stream; IN-READER selects the stdio vs non-stdio
+OUT is the JSON-RPC output stream, or on the stdio path a writer function of
+one line (see %EMIT-WIRE-LINE); IN-READER selects the stdio vs non-stdio
 consent path (see %prompt-and-act). Returns T when a `.envrc` was written or
 appended, NIL otherwise."
   (when (and (session-elicitation-p session)
@@ -716,8 +738,10 @@ appended, NIL otherwise."
                     nil)
                    (t
                     (setf (session-envrc-prompted-p session) t)
-                    (%prompt-and-act session out in-reader
-                                     message on-accept-fn))))))
+                    (%prompt-and-act session out in-reader message
+                                     (lambda (session content)
+                                       (%act-if-root-still-asked
+                                        session root content on-accept-fn))))))))
         (cond
           ((lisp-project-without-envrc-p root)
            (ask +envrc-prompt-message+ #'%write-envrc-on-accept))

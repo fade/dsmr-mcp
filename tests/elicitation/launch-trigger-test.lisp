@@ -779,3 +779,43 @@ not in the worktree."
                  (false (probe-file (merge-pathnames ".envrc" worktree))))
             (uiop:delete-directory-tree ordinary :validate t
                                                  :if-does-not-exist :ignore)))))))
+
+(define-test accept-after-a-move-to-another-root-writes-nothing
+  "The session moves to another qualifying root while the question waits. The
+accept that follows writes .envrc in neither root."
+  (let ((asked (%make-temp-directory))
+        (moved-to (%make-temp-directory)))
+    (unwind-protect
+         (let ((session (%asking-session asked)))
+           (write-fixture-file asked "foo.asd" "x")
+           (write-fixture-file moved-to "foo.asd" "x")
+           (false (%prompt-with-consent
+                   session "accept"
+                   :before-answer (lambda ()
+                                    (setf (session-project-root session)
+                                          moved-to)))
+                  "the accept writes nothing")
+           (false (probe-file (merge-pathnames ".envrc" asked)))
+           (false (probe-file (merge-pathnames ".envrc" moved-to))))
+      (uiop:delete-directory-tree asked :validate t :if-does-not-exist :ignore)
+      (uiop:delete-directory-tree moved-to :validate t
+                                           :if-does-not-exist :ignore))))
+
+(define-test accept-after-the-root-becomes-exempt-writes-nothing
+  "The asked root comes under LISP_SCRATCHSPACE while the question waits. The
+accept that follows writes no .envrc."
+  (let ((scratch (%make-temp-directory)))
+    (unwind-protect
+         (let* ((root (merge-pathnames "proj/" scratch))
+                (session (%asking-session root)))
+           (write-fixture-file root "foo.asd" "x")
+           (false (%prompt-with-consent
+                   session "accept"
+                   :before-answer (lambda ()
+                                    (setf (uiop:getenv "LISP_SCRATCHSPACE")
+                                          (namestring scratch))))
+                  "the accept writes nothing")
+           (true (session-envrc-prompted-p session) "the question was asked")
+           (false (probe-file (merge-pathnames ".envrc" root))))
+      (uiop:delete-directory-tree scratch :validate t
+                                          :if-does-not-exist :ignore))))
