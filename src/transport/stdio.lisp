@@ -170,6 +170,52 @@ loop."
              (t (return))))
   stream)
 
+(sb-alien:define-alien-type nil
+  ;; struct pollfd from <poll.h>, for the one-descriptor wait below.
+  (sb-alien:struct wire-pollfd
+    (fd sb-alien:int)
+    (events sb-alien:short)
+    (revents sb-alien:short)))
+
+(defun %poll-fd-for-input (fd seconds)
+  "Wait at most SECONDS for input on the file descriptor FD.
+
+Returns :READY when input or a hang-up is pending, so a read returns data or
+end of file at once. Returns :CLOSED when FD is not open or is in error, and
+:TIMEOUT when nothing arrived in time. One poll(2) call does the wait. A signal
+that interrupts it restarts the wait against the time left, and any other
+failure of the call reads as :CLOSED.
+
+SB-SYS:WAIT-UNTIL-FD-USABLE is not used here: it does not report a closed or
+failed descriptor, and polls it again at once until the time runs out."
+  (let ((deadline (+ (get-internal-real-time)
+                     (round (* (max 0 seconds) internal-time-units-per-second)))))
+    (sb-alien:with-alien ((pfd (sb-alien:struct wire-pollfd)))
+      (loop
+        (let ((ms (max 0 (ceiling (* 1000 (- deadline (get-internal-real-time)))
+                                  internal-time-units-per-second))))
+          (setf (sb-alien:slot pfd 'fd) fd
+                (sb-alien:slot pfd 'events) sb-unix:pollin
+                (sb-alien:slot pfd 'revents) 0)
+          (let ((count (sb-alien:alien-funcall
+                        (sb-alien:extern-alien
+                         "poll" (function sb-alien:int
+                                          (* (sb-alien:struct wire-pollfd))
+                                          sb-alien:unsigned-long
+                                          sb-alien:int))
+                        (sb-alien:addr pfd) 1 ms)))
+            (cond
+              ((zerop count) (return :timeout))
+              ((minusp count)
+               (unless (= (sb-alien:get-errno) sb-unix:eintr)
+                 (return :closed)))
+              (t
+               (return
+                 (if (logtest (sb-alien:slot pfd 'revents)
+                              (logior sb-unix:pollin sb-unix:pollhup))
+                     :ready
+                     :closed))))))))))
+
 (defun %read-line-with-timeout (stream eof-value max-bytes seconds)
   "Read a line from STREAM as %READ-LINE-LIMITED does, waiting at most SECONDS
 for input to arrive first.
@@ -180,8 +226,10 @@ is still there for the next read.
 
 Input already buffered in STREAM is read at once. Otherwise the wait is on the
 file descriptor of the fd-stream that STREAM reads from, found through synonym
-and two-way streams. A string stream never blocks, so it is read directly. Any
-other stream is polled with LISTEN every 20 ms.
+and two-way streams. A descriptor that is closed or in error returns EOF-VALUE
+at once. A string stream never blocks, so it is read directly. Any other stream
+is polled with READ-CHAR-NO-HANG every 20 ms, which tells end of file apart from
+no input.
 
 The wait comes before the read and never interrupts it. A deadline on the read
 itself could unwind after some characters were consumed and lose part of a
@@ -196,19 +244,23 @@ read."
         ((typep source 'string-stream) (read-now))
         ((listen stream) (read-now))
         ((typep source 'sb-sys:fd-stream)
-         (if (sb-sys:wait-until-fd-usable (sb-sys:fd-stream-fd source)
-                                          :input seconds nil)
-             (read-now)
-             :timeout))
+         (ecase (%poll-fd-for-input (sb-sys:fd-stream-fd source) seconds)
+           (:ready (read-now))
+           (:closed eof-value)
+           (:timeout :timeout)))
         (t
          (let ((deadline (+ (get-internal-real-time)
-                            (round (* seconds internal-time-units-per-second)))))
+                            (round (* seconds internal-time-units-per-second))))
+               (at-end (list :at-end)))
            (loop
-             (when (listen stream)
-               (return (read-now)))
-             (when (>= (get-internal-real-time) deadline)
-               (return :timeout))
-             (sleep 0.02))))))))
+             (let ((ch (read-char-no-hang stream nil at-end)))
+               (cond
+                 ((eq ch at-end) (return eof-value))
+                 (ch (unread-char ch stream)
+                     (return (read-now)))
+                 ((>= (get-internal-real-time) deadline)
+                  (return :timeout))
+                 (t (sleep 0.02)))))))))))
 
 (defun %dispatch-with-stdout-guard (line session)
   "Call PROCESS-JSON-LINE with *STANDARD-OUTPUT* rebound to a capture stream.

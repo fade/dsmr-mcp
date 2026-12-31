@@ -389,3 +389,41 @@ special, the shape of the real server's wire."
             (%check-timeout-then-late-line
              (make-synonym-stream '*timed-read-wire*) write)))
       (setf (symbol-value '*timed-read-wire*) saved))))
+
+(define-test timed-read-on-a-closed-descriptor-reports-eof
+  "When the descriptor under the stream is closed, the read returns the EOF value
+at once rather than waiting out its time."
+  (multiple-value-bind (read-fd write-fd) (sb-posix:pipe)
+    ;; The stream is never closed: its descriptor is closed underneath it, and
+    ;; closing the stream would close that number a second time.
+    (let ((reader (sb-sys:make-fd-stream read-fd :input t :auto-close nil
+                                                 :external-format :utf-8)))
+      (unwind-protect
+           (progn
+             (sb-posix:close read-fd)
+             (let ((start (get-internal-real-time)))
+               (is eq :eof (%timed-read reader 3d0))
+               (true (< (%seconds-since start) 1)
+                     "a closed descriptor is reported without waiting")))
+        (sb-posix:close write-fd)))))
+
+(define-test timed-read-of-a-plain-stream-at-end-reports-eof
+  "A stream with no descriptor under it reports end of file as the EOF value at
+once, not as a timeout, and a line it holds is read."
+  (let ((start (get-internal-real-time)))
+    (is eq :eof (%timed-read (make-concatenated-stream) 3d0))
+    (true (< (%seconds-since start) 1) "end of file is seen without waiting"))
+  (is equal "held"
+      (%timed-read (make-concatenated-stream
+                    (make-string-input-stream (format nil "held~%")))
+                   3d0)))
+
+(define-test timed-read-of-a-plain-stream-waits-then-reads
+  "A stream with no descriptor the read can reach, here an echo stream over a
+pipe, times out when idle, then reads a late line, then reports end of file."
+  (call-with-pipe
+   (lambda (reader write)
+     (let ((echo (make-echo-stream reader (make-broadcast-stream))))
+       (%check-timeout-then-late-line echo write)
+       (funcall write :close)
+       (is eq :eof (%timed-read echo 3d0))))))
