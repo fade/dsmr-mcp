@@ -39,6 +39,10 @@
 ;;;;   is wired via runtime symbol resolution so this file carries no
 ;;;;   compile-time dependency on the envrc-init system (same technique as the
 ;;;;   detach-session teardown call).
+;;;;   Each read in that wait waits for input against the time left
+;;;;   (%read-line-with-timeout), so the wait ends at its limit even when the
+;;;;   client sends nothing. A line that arrives after the limit stays in the
+;;;;   stream and the serve loop reads and dispatches it next.
 
 (defpackage #:dsmr-mcp/src/transport/stdio
   (:use #:cl)
@@ -87,6 +91,7 @@
            #:+max-json-line-bytes+
            #:line-too-long
            #:%read-line-limited
+           #:%read-line-with-timeout
            #:%dispatch-with-stdout-guard
            #:%write-wire-line))
 
@@ -150,6 +155,112 @@ exceeds MAX-BYTES."
            (when (> count max-bytes)
              (error 'line-too-long :bytes count))
            (vector-push-extend ch buf)))))))
+
+(defun %input-source-stream (stream)
+  "Return the stream STREAM finally reads from.
+Follows synonym streams to the value of their symbol and two-way streams to
+their input side. Stops after 32 steps, so a cycle of synonym streams cannot
+loop."
+  (loop repeat 32
+        do (typecase stream
+             (synonym-stream
+              (setf stream (symbol-value (synonym-stream-symbol stream))))
+             (two-way-stream
+              (setf stream (two-way-stream-input-stream stream)))
+             (t (return))))
+  stream)
+
+(sb-alien:define-alien-type nil
+  ;; struct pollfd from <poll.h>, for the one-descriptor wait below.
+  (sb-alien:struct wire-pollfd
+    (fd sb-alien:int)
+    (events sb-alien:short)
+    (revents sb-alien:short)))
+
+(defun %poll-fd-for-input (fd seconds)
+  "Wait at most SECONDS for input on the file descriptor FD.
+
+Returns :READY when input or a hang-up is pending, so a read returns data or
+end of file at once. Returns :CLOSED when FD is not open or is in error, and
+:TIMEOUT when nothing arrived in time. One poll(2) call does the wait. A signal
+that interrupts it restarts the wait against the time left, and any other
+failure of the call reads as :CLOSED.
+
+SB-SYS:WAIT-UNTIL-FD-USABLE is not used here: it does not report a closed or
+failed descriptor, and polls it again at once until the time runs out."
+  (let ((deadline (+ (get-internal-real-time)
+                     (round (* (max 0 seconds) internal-time-units-per-second)))))
+    (sb-alien:with-alien ((pfd (sb-alien:struct wire-pollfd)))
+      (loop
+        (let ((ms (max 0 (ceiling (* 1000 (- deadline (get-internal-real-time)))
+                                  internal-time-units-per-second))))
+          (setf (sb-alien:slot pfd 'fd) fd
+                (sb-alien:slot pfd 'events) sb-unix:pollin
+                (sb-alien:slot pfd 'revents) 0)
+          (let ((count (sb-alien:alien-funcall
+                        (sb-alien:extern-alien
+                         "poll" (function sb-alien:int
+                                          (* (sb-alien:struct wire-pollfd))
+                                          sb-alien:unsigned-long
+                                          sb-alien:int))
+                        (sb-alien:addr pfd) 1 ms)))
+            (cond
+              ((zerop count) (return :timeout))
+              ((minusp count)
+               (unless (= (sb-alien:get-errno) sb-unix:eintr)
+                 (return :closed)))
+              (t
+               (return
+                 (if (logtest (sb-alien:slot pfd 'revents)
+                              (logior sb-unix:pollin sb-unix:pollhup))
+                     :ready
+                     :closed))))))))))
+
+(defun %read-line-with-timeout (stream eof-value max-bytes seconds)
+  "Read a line from STREAM as %READ-LINE-LIMITED does, waiting at most SECONDS
+for input to arrive first.
+
+Returns the line, EOF-VALUE at end of file, or :TIMEOUT when no input arrived in
+time. Nothing is consumed when it returns :TIMEOUT, so a line that arrives later
+is still there for the next read.
+
+Input already buffered in STREAM is read at once. Otherwise the wait is on the
+file descriptor of the fd-stream that STREAM reads from, found through synonym
+and two-way streams. A descriptor that is closed or in error returns EOF-VALUE
+at once. A string stream never blocks, so it is read directly. Any other stream
+is polled with READ-CHAR-NO-HANG every 20 ms, which tells end of file apart from
+no input.
+
+The wait comes before the read and never interrupts it. A deadline on the read
+itself could unwind after some characters were consumed and lose part of a
+request. The bound is therefore SECONDS plus the time to finish a line the
+client has started: a client that stops in the middle of a line still holds the
+read."
+  (let ((source (%input-source-stream stream))
+        (seconds (max 0 seconds)))
+    (flet ((read-now ()
+             (%read-line-limited stream eof-value max-bytes)))
+      (cond
+        ((typep source 'string-stream) (read-now))
+        ((listen stream) (read-now))
+        ((typep source 'sb-sys:fd-stream)
+         (ecase (%poll-fd-for-input (sb-sys:fd-stream-fd source) seconds)
+           (:ready (read-now))
+           (:closed eof-value)
+           (:timeout :timeout)))
+        (t
+         (let ((deadline (+ (get-internal-real-time)
+                            (round (* seconds internal-time-units-per-second))))
+               (at-end (list :at-end)))
+           (loop
+             (let ((ch (read-char-no-hang stream nil at-end)))
+               (cond
+                 ((eq ch at-end) (return eof-value))
+                 (ch (unread-char ch stream)
+                     (return (read-now)))
+                 ((>= (get-internal-real-time) deadline)
+                  (return :timeout))
+                 (t (sleep 0.02)))))))))))
 
 (defun %dispatch-with-stdout-guard (line session)
   "Call PROCESS-JSON-LINE with *STANDARD-OUTPUT* rebound to a capture stream.
@@ -251,10 +362,10 @@ real server process the restore is moot — the process exits)."
 
 (defun %write-wire-line (line out lock)
   "Write LINE + newline to OUT and FORCE-OUTPUT, holding LOCK.
-The stdio loop is single-threaded today (stdio sessions carry a
-null notify-channel and the elicitation round-trip runs in-line on the loop
-thread), so the lock is the single-writer guarantee for any future
-server-initiated message path, not a fix for a current race."
+Every wire write in a stdio session goes through here under the session's one
+write lock: dispatch-pool workers answering backend calls, the read loop, and
+the .envrc question the read loop asks. An fd-stream is not safe for two
+writers at once, and an interleaved write corrupts the JSON line."
   (with-lock-held (lock)
     (write-line line out)
     (force-output out)))
@@ -384,7 +495,15 @@ Divergences from cl-mcp src/run.lisp:
         (write-lock (make-lock "dsmr-stdio-wire-write"))
         (in-flight (make-hash-table :test 'equal))
         (in-flight-lock (make-lock "dsmr-stdio-in-flight")))
-    (labels ((lookup-in-flight (id)
+    (labels ((read-client-line-within (seconds)
+               "Read the next client line for the .envrc question, waiting at
+most SECONDS. Returns the line, :EOF, or :TIMEOUT with nothing consumed."
+               (%read-line-with-timeout in :eof +max-json-line-bytes+ seconds))
+             (write-client-line (line)
+               "Write LINE to the client for the .envrc question, under the
+same write lock the dispatch-pool workers hold for their responses."
+               (%write-wire-line line out write-lock))
+             (lookup-in-flight (id)
                "Return the dispatch-promise registered under ID, or NIL.
 Provided for the cancel handler (Plan 06), which runs inline on the read loop."
                (with-lock-held (in-flight-lock) (gethash id in-flight)))
@@ -569,8 +688,10 @@ its workers join and the unwind path (detach-session + stdio.stop) runs."
                  (t
                   ;; Launch-time .envrc consent: on the first qualifying
                   ;; tools/call line, complete the elicitation round-trip in-line
-                  ;; (reading and answering interleaved client lines through the
-                  ;; in-reader thunk) BEFORE dispatching the held tool-call line.
+                  ;; (reading and answering interleaved client lines through
+                  ;; read-client-line-within, which waits against the
+                  ;; question's time limit) BEFORE dispatching the held
+                  ;; tool-call line.
                   ;; The cheap (search "tools/call" ...) gate may produce false
                   ;; positives; the intercept body re-checks capability /
                   ;; once-per-session / qualifying-project, so a false positive is
@@ -580,10 +701,8 @@ its workers join and the unwind path (detach-session + stdio.stop) runs."
                     (ignore-errors
                      (uiop:symbol-call :dsmr-mcp/src/envrc-init
                                        :maybe-prompt-and-write-envrc
-                                       session out
-                                       (lambda ()
-                                         (%read-line-limited
-                                          in :eof +max-json-line-bytes+)))))
+                                       session #'write-client-line
+                                       #'read-client-line-within)))
                   (multiple-value-bind (method id name)
                       (%classify-request-line line)
                     (cond
@@ -662,10 +781,8 @@ its workers join and the unwind path (detach-session + stdio.stop) runs."
                            (ignore-errors
                             (uiop:symbol-call :dsmr-mcp/src/envrc-init
                                               :maybe-prompt-and-write-envrc
-                                              session out
-                                              (lambda ()
-                                                (%read-line-limited
-                                                 in :eof +max-json-line-bytes+)))))))))))))
+                                              session #'write-client-line
+                                              #'read-client-line-within)))))))))))
         ;; Cleanup: close the attached Slynk connection before logging stop so
         ;; the host Slynk listener gets a clean FIN on EOF or abnormal exit.
         ;; Runtime symbol resolution avoids a compile-time dep on

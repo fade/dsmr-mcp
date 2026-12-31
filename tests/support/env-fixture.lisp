@@ -19,10 +19,16 @@
 ;;;; shell. An empty value reads as "absent" to %or-from-env, so clearing is the
 ;;;; correct neutral state.
 
+;; sb-posix names the call that unsets LISP_SCRATCHSPACE on restore; load it
+;; before any form that names it is read.
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (require :sb-posix))
+
 (defpackage #:dsmr-mcp/tests/support/env-fixture
   (:use #:cl)
   (:export #:+resolution-env-vars+
-           #:with-clean-resolution-env))
+           #:with-clean-resolution-env
+           #:with-scratchspace))
 
 (in-package #:dsmr-mcp/tests/support/env-fixture)
 
@@ -52,3 +58,17 @@ real shell while passing in CI's empty environment.")
               ,@body)
          (dolist (,pair ,saved)
            (setf (uiop:getenv (car ,pair)) (or (cdr ,pair) "")))))))
+
+(defmacro with-scratchspace ((value) &body body)
+  "Run BODY with LISP_SCRATCHSPACE set to VALUE, then restore its prior value,
+unsetting it when it was unset before. The empty string makes the .envrc
+question treat no directory as scratch space, whatever the developer's shell
+exports."
+  (let ((saved (gensym "SAVED-")))
+    `(let ((,saved (uiop:getenv "LISP_SCRATCHSPACE")))
+       (unwind-protect
+            (progn (setf (uiop:getenv "LISP_SCRATCHSPACE") ,value)
+                   ,@body)
+         (if ,saved
+             (setf (uiop:getenv "LISP_SCRATCHSPACE") ,saved)
+             (sb-posix:unsetenv "LISP_SCRATCHSPACE"))))))

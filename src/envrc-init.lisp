@@ -9,22 +9,32 @@
 ;;;; per-session write jail; on decline / cancel / timeout nothing is written.
 ;;;; An existing `.envrc` is never clobbered.
 ;;;;
+;;;; A root in a linked git worktree or under LISP_SCRATCHSPACE is never asked,
+;;;; neither to create nor to update: no operator answers in a worktree or a
+;;;; scratch copy. The once-per-session guard is left unset for such a root, so
+;;;; a later move to an ordinary root is still asked.
+;;;;
 ;;;; Single function, two code paths keyed on an optional in-reader:
 ;;;;
 ;;;;   maybe-prompt-and-write-envrc (session out &optional in-reader)
 ;;;;
 ;;;; stdio is single-threaded: the loop thread that runs this intercept is the
 ;;;; same thread that must read the client's elicitation response. So when the
-;;;; transport supplies an in-reader (a thunk that reads the next client line),
-;;;; this code must NOT block on a condition-variable wait that another thread
-;;;; would have to satisfy -- there is no other thread. Instead it registers a
-;;;; pending cell, writes the elicitation/create request, then drives the read
-;;;; loop itself: each line it reads is fed to process-json-line, which routes a
-;;;; matching response into the pending cell and returns a reply string for any
-;;;; non-response request -- those replies are written straight back so no
-;;;; client request is dropped while we wait. This MIRRORS (does not call)
-;;;; send-elicitation-request's register/write front half, keeping the whole
-;;;; round-trip on the one stdio thread.
+;;;; transport supplies an in-reader (a function of the seconds left that reads
+;;;; the next client line), this code must NOT block on a condition-variable wait
+;;;; that another thread would have to satisfy -- there is no other thread.
+;;;; Instead it registers a pending cell, writes the elicitation/create request,
+;;;; then drives the read loop itself: each line it reads is fed to
+;;;; process-json-line, which routes a matching response into the pending cell
+;;;; and returns a reply string for any non-response request -- those replies
+;;;; are written straight back so no client request is dropped while we wait.
+;;;; This MIRRORS (does not call) send-elicitation-request's register/write
+;;;; front half, keeping the whole round-trip on the one stdio thread.
+;;;;
+;;;; The in-reader returns :timeout when no input arrives in the time left, so
+;;;; the wait ends at its limit even when the client sends nothing. Nothing is
+;;;; read after the limit: a later line stays in the stream for the serve loop.
+;;;; On timeout the question is withdrawn with notifications/cancelled.
 ;;;;
 ;;;; When in-reader is nil (tests and any future multi-threaded transport) the
 ;;;; consent action comes from send-elicitation-request, which blocks on a
@@ -70,9 +80,13 @@
                 #:log-event)
   (:export #:lisp-project-without-envrc-p
            #:lisp-project-envrc-needs-setup-p
+           #:linked-worktree-p
+           #:under-scratchspace-p
+           #:envrc-prompt-exemption
            #:maybe-prompt-and-write-envrc
            #:envrc-elicitation-schema
-           #:envrc-content-with-derived-port))
+           #:envrc-content-with-derived-port
+           #:+envrc-prompt-timeout+))
 
 (in-package #:dsmr-mcp/src/envrc-init)
 
@@ -119,6 +133,105 @@ that could never settle the file."
                 (and text
                      (not (envrc-vars:setup-complete-p text))))))
        t))
+
+;;; ---------------------------------------------------------------------------
+;;; Roots that are never asked
+;;; ---------------------------------------------------------------------------
+
+(defun %first-line-of (file limit)
+  "Return the first line of FILE, at most LIMIT characters of it."
+  (with-open-file (in file :external-format :utf-8)
+    (with-output-to-string (line)
+      (loop repeat limit
+            for ch = (read-char in nil nil)
+            while (and ch (char/= ch #\Newline))
+            do (write-char ch line)))))
+
+(defun %gitdir-names-linked-worktree-p (git-file)
+  "Return T when the `.git` file GIT-FILE names, on its first line, a git
+directory that holds a commondir file."
+  (let* ((line (string-trim '(#\Space #\Tab #\Return #\Newline)
+                            (%first-line-of git-file 4096)))
+         (prefix "gitdir:"))
+    (when (and (>= (length line) (length prefix))
+               (string= prefix line :end2 (length prefix)))
+      (let* ((named (string-trim '(#\Space #\Tab) (subseq line (length prefix))))
+             (gitdir (and (plusp (length named))
+                          (uiop:ensure-directory-pathname
+                           (uiop:merge-pathnames*
+                            (uiop:parse-native-namestring named)
+                            (uiop:pathname-directory-pathname git-file))))))
+        (and gitdir
+             (uiop:file-exists-p (merge-pathnames "commondir" gitdir))
+             t)))))
+
+(defun linked-worktree-p (directory)
+  "Return T when DIRECTORY lies in a linked git worktree.
+
+A pure file-system check: no git process is run. From the truename of
+DIRECTORY upward, the first `.git` entry decides. A directory means a main
+checkout, which is not linked. A file whose first line is `gitdir: PATH` means
+a linked worktree when PATH holds a commondir file. PATH is taken relative to
+the directory holding the file when it is not absolute. This is git's own rule:
+a git directory with a commondir file belongs to a linked worktree.
+
+Bounds:
+- GIT_DIR, GIT_WORK_TREE, and GIT_CEILING_DIRECTORIES are not consulted.
+- A submodule's `.git` file names a git directory without commondir, so a
+  submodule is not a linked worktree.
+- A worktree whose git directory was pruned or moved is not detected.
+- At most the first 4096 characters of the `.git` file are read.
+Any error while reading or resolving yields NIL."
+  (handler-case
+      (let ((start (and directory
+                        (uiop:directory-exists-p
+                         (uiop:ensure-directory-pathname directory)))))
+        (loop for dir = start then parent
+              for parent = (and dir (uiop:pathname-parent-directory-pathname dir))
+              while dir
+              do (cond
+                   ((uiop:directory-exists-p (merge-pathnames ".git/" dir))
+                    (return nil))
+                   ((uiop:file-exists-p (merge-pathnames ".git" dir))
+                    (return (%gitdir-names-linked-worktree-p
+                             (merge-pathnames ".git" dir)))))
+                 (when (equal parent dir)
+                   (return nil))))
+    (error () nil)))
+
+(defun under-scratchspace-p (directory
+                             &optional (scratchspace
+                                        (uiop:getenv "LISP_SCRATCHSPACE")))
+  "Return T when DIRECTORY is SCRATCHSPACE or lies below it.
+SCRATCHSPACE defaults to the value of LISP_SCRATCHSPACE read at call time. An
+unset, empty, or relative value, or one that names no existing directory,
+matches nothing. Both directories are compared by truename."
+  (handler-case
+      (let* ((named (and (stringp scratchspace)
+                         (plusp (length scratchspace))
+                         (uiop:parse-native-namestring scratchspace)))
+             (scratch (and named
+                           (uiop:absolute-pathname-p named)
+                           (uiop:directory-exists-p
+                            (uiop:ensure-directory-pathname named))))
+             (root (and scratch directory
+                        (uiop:directory-exists-p
+                         (uiop:ensure-directory-pathname directory)))))
+        (and root
+             (let ((s (namestring scratch))
+                   (r (namestring root)))
+               (and (<= (length s) (length r))
+                    (string= s r :end2 (length s))))
+             t))
+    (error () nil)))
+
+(defun envrc-prompt-exemption (root)
+  "Return why ROOT is never asked about its `.envrc`, or NIL when it may be.
+The reason is :LINKED-WORKTREE or :SCRATCHSPACE. Nobody answers the question
+in a linked worktree or a scratch copy."
+  (cond ((linked-worktree-p root) :linked-worktree)
+        ((under-scratchspace-p root) :scratchspace)
+        (t nil)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Wire-string coercion
@@ -299,6 +412,31 @@ the routed cell directly) reaches the same verdict as the non-stdio path."
 ;;; stdio path: in-line driven round-trip (no CV wait on the loop thread)
 ;;; ---------------------------------------------------------------------------
 
+(defun %emit-wire-line (out line)
+  "Write LINE to the client through OUT.
+OUT is either a function of one line, which then does the write and holds
+whatever lock the transport needs, or a stream, which is written and flushed
+directly."
+  (if (functionp out)
+      (funcall out line)
+      (progn (write-line line out)
+             (force-output out))))
+
+(defun %write-elicitation-cancelled (id out)
+  "Write a notifications/cancelled line for the elicitation request ID to OUT.
+OUT is a writer function or a stream, as for %EMIT-WIRE-LINE. Tells the client
+that the question was not answered in time and nothing was written. A stream
+error on the write is ignored: the wire may be closing."
+  (let* ((reason (%wire-string
+                  "The .envrc question was not answered in time; nothing was written."))
+         (note   (make-ht "jsonrpc" "2.0"
+                          "method"  "notifications/cancelled"
+                          "params"  (make-ht "requestId" id
+                                             "reason"    reason))))
+    (handler-case
+        (%emit-wire-line out (%wire-string (jzon:stringify note)))
+      (stream-error () nil))))
+
 (defun %elicit-via-read-loop (session out message requested-schema in-reader
                               &key (timeout 30))
   "Run the elicitation round-trip in-line on the calling (stdio loop) thread.
@@ -308,8 +446,19 @@ OUT, then drive a bounded read loop via IN-READER. Each line read is fed to
 process-json-line, which routes a matching response into the pending cell (via
 route-elicitation-response) and returns a reply string for any non-response
 request -- every non-nil reply is written back to OUT so no client request is
-dropped while we wait. The loop ends when the pending cell resolves, the reader
-yields :eof, or the wall-clock TIMEOUT elapses.
+dropped while we wait. OUT is a writer function or a stream (see
+%EMIT-WIRE-LINE), and every line this function writes goes through it.
+
+IN-READER takes one argument, the seconds left until the deadline (a
+non-negative double-float), and returns a line, :EOF, or :TIMEOUT. :TIMEOUT
+means no input arrived in time and nothing was consumed. The loop ends when the
+pending cell resolves, the reader yields :EOF, or the TIMEOUT seconds run out.
+Nothing is read after the deadline, so a line that arrives later stays with the
+caller's stream. A late answer to this question then finds no pending cell and
+is logged as unmatched.
+
+On timeout, and not on :EOF, one notifications/cancelled line for the question's
+id is written to OUT so the client can withdraw the dialog.
 
 Returns (values ACTION CONTENT), action one of :accept :decline :cancel
 :timeout; CONTENT is the response content hash-table on :accept, else NIL.
@@ -333,8 +482,7 @@ that, on the single stdio thread, nothing else could ever satisfy."
       (setf (session-pending-elicitation session) (list id cv cell)))
     (unwind-protect
          (progn
-           (write-line (%wire-string (jzon:stringify req)) out)
-           (force-output out)
+           (%emit-wire-line out (%wire-string (jzon:stringify req)))
            (log-event :debug "envrc.elicit.sent" "id" id)
            (let* ((deadline (+ (get-internal-real-time)
                                (* timeout internal-time-units-per-second)))
@@ -346,20 +494,29 @@ that, on the single stdio thread, nothing else could ever satisfy."
                                        (car cell))))
                         (unless (eq current marker)
                           (return current)))
-                      (when (> (get-internal-real-time) deadline)
-                        (return :timeout))
-                      (let ((line (funcall in-reader)))
-                        (when (eq line :eof)
-                          (return :eof))
-                        (let ((reply (ignore-errors
-                                      (process-json-line line session))))
-                          (when reply
-                            (handler-case
-                                (progn (write-line reply out) (force-output out))
-                              (stream-error () (return :eof)))))))))
+                      (let ((left (/ (- deadline (get-internal-real-time))
+                                     internal-time-units-per-second)))
+                        (when (<= left 0)
+                          (return :timeout))
+                        (let ((line (funcall in-reader
+                                             (coerce left 'double-float))))
+                          (case line
+                            (:eof (return :eof))
+                            ;; No input in time: the next pass checks the
+                            ;; cell once more, then finds the deadline passed.
+                            (:timeout nil)
+                            (t
+                             (let ((reply (ignore-errors
+                                           (process-json-line line session))))
+                               (when reply
+                                 (handler-case (%emit-wire-line out reply)
+                                   (stream-error () (return :eof))))))))))))
              (cond
                ((member resolved-result '(:timeout :eof))
-                (log-event :debug "envrc.elicit.timeout" "id" id)
+                (log-event :debug "envrc.elicit.timeout"
+                           "id" id "ended-by" resolved-result)
+                (when (eq resolved-result :timeout)
+                  (%write-elicitation-cancelled id out))
                 (values :timeout nil))
                (t
                 (let ((kw (%result-action-keyword resolved-result)))
@@ -493,8 +650,11 @@ CONTENT is the accept response content."
 The consent action is obtained on ONE of two paths keyed on IN-READER:
   - IN-READER supplied (stdio, single-threaded): drive the round-trip in-line
     via %elicit-via-read-loop -- no condition-variable wait on the loop thread.
+    IN-READER takes the seconds left and returns a line, :EOF, or :TIMEOUT.
+    OUT may be a writer function of one line (see %EMIT-WIRE-LINE).
   - IN-READER nil (tests / non-stdio): send-elicitation-request, which blocks
-    on a condition variable until another thread routes the response.
+    on a condition variable until another thread routes the response. OUT
+    must be a stream on this path.
 
 Both create and update share this front half (same flat `confirm` schema); they
 differ only in MESSAGE and ON-ACCEPT-FN. The action is validated before acting
@@ -517,6 +677,26 @@ returns on :accept, NIL otherwise."
          (log-event :warn "envrc.prompt.unexpected-action" "action" action)
          nil)))))
 
+(defun %act-if-root-still-asked (session asked-root content on-accept-fn)
+  "Call ON-ACCEPT-FN with SESSION and CONTENT when an accept still applies.
+The accept applies when the session's project root is still ASKED-ROOT and that
+root has not become exempt (see ENVRC-PROMPT-EXEMPTION) while the question
+waited. Otherwise nothing is written, the reason is logged, and NIL is
+returned."
+  (let ((current (session-project-root session)))
+    (cond
+      ((not (and current (uiop:pathname-equal current asked-root)))
+       (log-event :info "envrc.accept.root-changed"
+                  "asked" (namestring asked-root)
+                  "current" (if current (namestring current) "none"))
+       nil)
+      ((envrc-prompt-exemption current)
+       (log-event :info "envrc.accept.root-exempt"
+                  "reason" (envrc-prompt-exemption current)
+                  "root" (namestring current))
+       nil)
+      (t (funcall on-accept-fn session content)))))
+
 (defun maybe-prompt-and-write-envrc (session out &optional in-reader)
   "Launch-time consent gate for bringing a project `.envrc` up to date.
 
@@ -535,18 +715,35 @@ never re-prompted. When a branch fires, the once-per-session guard is set FIRST
 prompt this session; when neither state qualifies the guard is left untouched so
 a later qualifying call can still prompt.
 
-OUT is the JSON-RPC output stream; IN-READER selects the stdio vs non-stdio
+A root in a linked git worktree or under LISP_SCRATCHSPACE is never asked
+(see ENVRC-PROMPT-EXEMPTION), because nobody answers the question there. The
+guard is left unset for such a root, so a later move to an ordinary root is
+still asked once. An accept writes nothing when, by the time it arrives, the
+session has moved to another root or the asked root has become exempt.
+
+OUT is the JSON-RPC output stream, or on the stdio path a writer function of
+one line (see %EMIT-WIRE-LINE); IN-READER selects the stdio vs non-stdio
 consent path (see %prompt-and-act). Returns T when a `.envrc` was written or
 appended, NIL otherwise."
   (when (and (session-elicitation-p session)
              (not (session-envrc-prompted-p session)))
     (let ((root (session-project-root session)))
-      (cond
-        ((lisp-project-without-envrc-p root)
-         (setf (session-envrc-prompted-p session) t)
-         (%prompt-and-act session out in-reader
-                          +envrc-prompt-message+ #'%write-envrc-on-accept))
-        ((lisp-project-envrc-needs-setup-p root)
-         (setf (session-envrc-prompted-p session) t)
-         (%prompt-and-act session out in-reader
-                          +envrc-update-message+ #'%append-envrc-on-accept))))))
+      (flet ((ask (message on-accept-fn)
+               (let ((exemption (envrc-prompt-exemption root)))
+                 (cond
+                   (exemption
+                    (log-event :debug "envrc.prompt.skipped"
+                               "reason" exemption
+                               "root" (namestring root))
+                    nil)
+                   (t
+                    (setf (session-envrc-prompted-p session) t)
+                    (%prompt-and-act session out in-reader message
+                                     (lambda (session content)
+                                       (%act-if-root-still-asked
+                                        session root content on-accept-fn))))))))
+        (cond
+          ((lisp-project-without-envrc-p root)
+           (ask +envrc-prompt-message+ #'%write-envrc-on-accept))
+          ((lisp-project-envrc-needs-setup-p root)
+           (ask +envrc-update-message+ #'%append-envrc-on-accept)))))))

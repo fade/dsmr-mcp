@@ -138,8 +138,9 @@ prompt degrades to a silent no-op.")
     :accessor session-envrc-prompted-p
     :initform nil
     :documentation "Once-per-session guard for the launch-time .envrc prompt.
-Set T the first time the qualifying-project check runs, regardless of the
-operator's answer, so the dialog cannot re-fire on every tool call.")
+Set T when the question is asked, whatever the answer, so the dialog cannot
+re-fire on every tool call. It is not set for a root that is never asked (a
+linked worktree or a root under LISP_SCRATCHSPACE).")
    (project-root-just-set-p
     :accessor session-project-root-just-set-p
     :initform nil
