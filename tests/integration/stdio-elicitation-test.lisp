@@ -60,16 +60,23 @@ Returns a UIOP process-info with :stream input/output/error.  The caller
 closes the input stream to trigger EOF and reaps the process.
 
 The child runs under STATE-HOME with the inherited environment minus every
-DSMR_ variable.  PROJECT-ROOT, when given, reaches it as DSMR_PROJECT_ROOT,
-which seeds the session root at launch.  The child's cwd is not relied upon --
-it is harder to control across spawn backends, and the env var is exactly the
-launch seam the operator's .envrc itself exports."
+DSMR_ variable and minus LISP_SCRATCHSPACE, so the developer's scratchspace
+cannot exempt the temp roots these tests ask about.  PROJECT-ROOT, when given,
+reaches it as DSMR_PROJECT_ROOT, which seeds the session root at launch.  The
+child's cwd is not relied upon -- it is harder to control across spawn
+backends, and the env var is exactly the launch seam the operator's .envrc
+itself exports."
   (launch-server-child (cons (sbcl-path) (%launch-args))
                        state-home
                        :assignments
                        (when project-root
                          (list (format nil "DSMR_PROJECT_ROOT=~A"
-                                       (namestring project-root))))))
+                                       (namestring project-root))))
+                       :inherited
+                       (remove-if (lambda (entry)
+                                    (uiop:string-prefix-p "LISP_SCRATCHSPACE="
+                                                          entry))
+                                  (sb-ext:posix-environ))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; JSON-RPC line plumbing

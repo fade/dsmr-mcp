@@ -35,12 +35,15 @@
   (:import-from #:dsmr-mcp/tests/support/fs-fixture
                 #:with-temp-project-root
                 #:write-fixture-file)
+  (:import-from #:dsmr-mcp/tests/support/env-fixture
+                #:with-scratchspace)
   (:import-from #:dsmr-mcp/tests/support/git-fixture
                 #:with-temp-git-repo
                 #:with-linked-worktree)
   (:import-from #:bordeaux-threads
                 #:make-thread
-                #:join-thread)
+                #:join-thread
+                #:destroy-thread)
   ;; The serve loop reaches these at run time only, by symbol lookup or the
   ;; tool registry, so a cold load of this leaf must name them to load them.
   (:import-from #:dsmr-mcp/src/main)
@@ -98,21 +101,6 @@
   "Set the question's timeout globally, so the serve thread sees it."
   (setf (symbol-value '+envrc-prompt-timeout+) seconds))
 
-(defun %restore-env (name saved)
-  "Put environment variable NAME back to SAVED, unsetting it when SAVED is NIL."
-  (if saved
-      (setf (uiop:getenv name) saved)
-      (sb-posix:unsetenv name)))
-
-(defmacro with-scratchspace ((value) &body body)
-  "Run BODY with LISP_SCRATCHSPACE set to VALUE, then restore its prior value."
-  (let ((saved (gensym "SAVED-")))
-    `(let ((,saved (uiop:getenv "LISP_SCRATCHSPACE")))
-       (unwind-protect
-            (progn (setf (uiop:getenv "LISP_SCRATCHSPACE") ,value)
-                   ,@body)
-         (%restore-env "LISP_SCRATCHSPACE" ,saved)))))
-
 ;;; ---------------------------------------------------------------------------
 ;;; Serve-loop fixture
 ;;; ---------------------------------------------------------------------------
@@ -127,8 +115,9 @@ initialize response is drained.
 
 The question's timeout is set to PROMPT-TIMEOUT seconds and LISP_SCRATCHSPACE
 to the empty string for the duration. Cleanup closes the client's output to
-drive the loop to EOF, joins the thread under a 5 second bound, closes the
-streams, and restores every global it set."
+drive the loop to EOF and joins the thread under a 5 second bound, destroying it
+when the bound runs out. The streams are closed and every global it set is
+restored even then."
   (let ((saved-wire (symbol-value '*server-wire-in*))
         (saved-timeout +envrc-prompt-timeout+)
         (serve-thread nil))
@@ -165,14 +154,19 @@ streams, and restores every global it set."
                      (send (%initialize-line) (%initialized-line))
                      (recv)
                      (funcall body #'send #'recv)))
-              (ignore-errors (close client-out))
-              (when serve-thread
-                (ignore-errors (sb-ext:with-timeout 5 (join-thread serve-thread))))
-              (ignore-errors (close server-in))
-              (ignore-errors (close server-out))
-              (ignore-errors (close client-in))
-              (%set-envrc-prompt-timeout saved-timeout)
-              (setf (symbol-value '*server-wire-in*) saved-wire))))))))
+              (unwind-protect
+                   (progn
+                     (ignore-errors (close client-out))
+                     (when serve-thread
+                       (handler-case
+                           (sb-ext:with-timeout 5 (join-thread serve-thread))
+                         (serious-condition ()
+                           (ignore-errors (destroy-thread serve-thread))))))
+                (ignore-errors (close server-in))
+                (ignore-errors (close server-out))
+                (ignore-errors (close client-in))
+                (%set-envrc-prompt-timeout saved-timeout)
+                (setf (symbol-value '*server-wire-in*) saved-wire)))))))))
 
 (defun %seconds-since (start)
   (/ (- (get-internal-real-time) start) internal-time-units-per-second))

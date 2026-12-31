@@ -44,7 +44,10 @@
                 #:envrc-content-with-derived-port
                 #:+envrc-prompt-timeout+
                 #:linked-worktree-p
+                #:under-scratchspace-p
                 #:envrc-prompt-exemption)
+  (:import-from #:dsmr-mcp/tests/support/env-fixture
+                #:with-scratchspace)
   (:import-from #:dsmr-mcp/src/envrc-template
                 #:read-envrc-template)
   (:import-from #:dsmr-mcp/src/slynk-port
@@ -87,18 +90,22 @@ ACTION and a content object whose `confirm` boolean is CONFIRM, and no method."
           (gethash "result"  msg) result)
     msg))
 
-(defun %make-consent-router (session &key (action "accept") (deadline 15.0))
+(defun %make-consent-router (session &key (action "accept") (deadline 15.0)
+                                          before-answer)
   "Spawn a thread that waits for SESSION to register a pending elicitation, then
 routes a canned response with ACTION. Returns the thread. The caller runs
 maybe-prompt-and-write-envrc on the main thread, which blocks in
-send-elicitation-request until this router routes the matching-id response."
+send-elicitation-request until this router routes the matching-id response.
+BEFORE-ANSWER, when given, is called with no arguments once the question is
+pending and before the response is routed."
   (make-thread
    (lambda ()
      (let ((start (get-internal-real-time))
            (limit (* deadline internal-time-units-per-second)))
        (loop for pending = (session-pending-elicitation session)
              when pending
-               do (route-elicitation-response
+               do (when before-answer (funcall before-answer))
+                  (route-elicitation-response
                    session (%response-ht (first pending) :action action))
                   (return)
              when (> (- (get-internal-real-time) start) limit) return nil
@@ -116,14 +123,23 @@ trip it."
         (ignore-errors (bordeaux-threads:destroy-thread thread)))
       (fail "consent router thread did not finish in time"))))
 
-(defun %prompt-with-consent (session action &key (deadline 15.0))
+(defun %prompt-with-consent (session action &key (deadline 15.0)
+                                                 (scratchspace "")
+                                                 before-answer)
   "Drive maybe-prompt-and-write-envrc (non-stdio path) to completion with a
-thread-driven ACTION response. Returns the intercept's return value."
-  (let* ((router (%make-consent-router session :action action :deadline deadline))
-         (ret    (maybe-prompt-and-write-envrc
-                  session (make-string-output-stream))))
-    (%join-bounded router)
-    ret))
+thread-driven ACTION response. Returns the intercept's return value.
+
+LISP_SCRATCHSPACE is set to SCRATCHSPACE for the call, the empty string unless
+a test names one, so the developer's own value cannot exempt the temp roots
+under /tmp. BEFORE-ANSWER is passed to the router (see %MAKE-CONSENT-ROUTER)."
+  (with-scratchspace (scratchspace)
+    (let* ((router (%make-consent-router session :action action
+                                                 :deadline deadline
+                                                 :before-answer before-answer))
+           (ret    (maybe-prompt-and-write-envrc
+                    session (make-string-output-stream))))
+      (%join-bounded router)
+      ret)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Once-per-session: a second call is a no-op
@@ -594,18 +610,6 @@ there")
 ;;; No question where nobody answers: linked worktrees and the scratchspace
 ;;; ---------------------------------------------------------------------------
 
-(defmacro with-scratchspace ((value) &body body)
-  "Run BODY with LISP_SCRATCHSPACE set to VALUE, then restore its prior value,
-unsetting it when it was unset before."
-  (let ((saved (gensym "SAVED-")))
-    `(let ((,saved (uiop:getenv "LISP_SCRATCHSPACE")))
-       (unwind-protect
-            (progn (setf (uiop:getenv "LISP_SCRATCHSPACE") ,value)
-                   ,@body)
-         (if ,saved
-             (setf (uiop:getenv "LISP_SCRATCHSPACE") ,saved)
-             (sb-posix:unsetenv "LISP_SCRATCHSPACE"))))))
-
 (defun %call-unanswered (session)
   "Call maybe-prompt-and-write-envrc on SESSION with nobody to answer.
 The question's timeout is bound to 2 seconds, so a question that should not
@@ -717,13 +721,41 @@ LISP_SCRATCHSPACE names a different directory."
                  (is string= "" output "no elicitation/create is written"))
                (false (session-envrc-prompted-p session))
                (false (probe-file (merge-pathnames ".envrc" root)))))
-           (with-scratchspace ((namestring elsewhere))
-             (let ((session (%asking-session root)))
-               (true (%prompt-with-consent session "accept")
-                     "outside the scratchspace the root is asked")
-               (true (probe-file (merge-pathnames ".envrc" root))))))
+           (let ((session (%asking-session root)))
+             (true (%prompt-with-consent session "accept"
+                                         :scratchspace (namestring elsewhere))
+                   "outside the scratchspace the root is asked")
+             (true (probe-file (merge-pathnames ".envrc" root)))))
       (uiop:delete-directory-tree scratch :validate t :if-does-not-exist :ignore)
       (uiop:delete-directory-tree elsewhere :validate t :if-does-not-exist :ignore))))
+
+(define-test scratchspace-boundaries
+  "A directory whose name only begins with the scratchspace's name is not under
+it. A scratchspace named with or without a trailing slash, or with several,
+covers itself and what lies below it."
+  (let ((base (%make-temp-directory)))
+    (unwind-protect
+         (let ((scratch (merge-pathnames "lisp-scratch/" base))
+               (below (merge-pathnames "lisp-scratch/proj/" base))
+               (neighbour (merge-pathnames "lisp-scratch2/proj/" base))
+               (bare (namestring (merge-pathnames "lisp-scratch" base))))
+           (ensure-directories-exist below)
+           (ensure-directories-exist neighbour)
+           (false (under-scratchspace-p neighbour bare)
+                  "lisp-scratch2 is not under lisp-scratch")
+           (false (under-scratchspace-p
+                   (merge-pathnames "lisp-scratch2/" base) bare))
+           (true (under-scratchspace-p below bare) "no trailing slash")
+           (true (under-scratchspace-p scratch bare)
+                 "the scratchspace itself, named without a trailing slash")
+           (true (under-scratchspace-p below (namestring scratch))
+                 "a trailing slash")
+           (true (under-scratchspace-p below
+                                       (concatenate 'string bare "//"))
+                 "several trailing slashes")
+           (false (under-scratchspace-p neighbour (namestring scratch))
+                  "lisp-scratch2 is not under lisp-scratch/"))
+      (uiop:delete-directory-tree base :validate t :if-does-not-exist :ignore))))
 
 (define-test exempt-root-leaves-the-question-for-a-later-root
   "A session at a worktree is not asked. After it moves to an ordinary
