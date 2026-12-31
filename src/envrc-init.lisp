@@ -412,10 +412,21 @@ the routed cell directly) reaches the same verdict as the non-stdio path."
 ;;; stdio path: in-line driven round-trip (no CV wait on the loop thread)
 ;;; ---------------------------------------------------------------------------
 
+(defun %emit-wire-line (out line)
+  "Write LINE to the client through OUT.
+OUT is either a function of one line, which then does the write and holds
+whatever lock the transport needs, or a stream, which is written and flushed
+directly."
+  (if (functionp out)
+      (funcall out line)
+      (progn (write-line line out)
+             (force-output out))))
+
 (defun %write-elicitation-cancelled (id out)
   "Write a notifications/cancelled line for the elicitation request ID to OUT.
-Tells the client that the question was not answered in time and nothing was
-written. A stream error on the write is ignored: the wire may be closing."
+OUT is a writer function or a stream, as for %EMIT-WIRE-LINE. Tells the client
+that the question was not answered in time and nothing was written. A stream
+error on the write is ignored: the wire may be closing."
   (let* ((reason (%wire-string
                   "The .envrc question was not answered in time; nothing was written."))
          (note   (make-ht "jsonrpc" "2.0"
@@ -423,9 +434,7 @@ written. A stream error on the write is ignored: the wire may be closing."
                           "params"  (make-ht "requestId" id
                                              "reason"    reason))))
     (handler-case
-        (progn
-          (write-line (%wire-string (jzon:stringify note)) out)
-          (force-output out))
+        (%emit-wire-line out (%wire-string (jzon:stringify note)))
       (stream-error () nil))))
 
 (defun %elicit-via-read-loop (session out message requested-schema in-reader
@@ -437,7 +446,8 @@ OUT, then drive a bounded read loop via IN-READER. Each line read is fed to
 process-json-line, which routes a matching response into the pending cell (via
 route-elicitation-response) and returns a reply string for any non-response
 request -- every non-nil reply is written back to OUT so no client request is
-dropped while we wait.
+dropped while we wait. OUT is a writer function or a stream (see
+%EMIT-WIRE-LINE), and every line this function writes goes through it.
 
 IN-READER takes one argument, the seconds left until the deadline (a
 non-negative double-float), and returns a line, :EOF, or :TIMEOUT. :TIMEOUT
@@ -472,8 +482,7 @@ that, on the single stdio thread, nothing else could ever satisfy."
       (setf (session-pending-elicitation session) (list id cv cell)))
     (unwind-protect
          (progn
-           (write-line (%wire-string (jzon:stringify req)) out)
-           (force-output out)
+           (%emit-wire-line out (%wire-string (jzon:stringify req)))
            (log-event :debug "envrc.elicit.sent" "id" id)
            (let* ((deadline (+ (get-internal-real-time)
                                (* timeout internal-time-units-per-second)))
@@ -500,9 +509,7 @@ that, on the single stdio thread, nothing else could ever satisfy."
                              (let ((reply (ignore-errors
                                            (process-json-line line session))))
                                (when reply
-                                 (handler-case
-                                     (progn (write-line reply out)
-                                            (force-output out))
+                                 (handler-case (%emit-wire-line out reply)
                                    (stream-error () (return :eof))))))))))))
              (cond
                ((member resolved-result '(:timeout :eof))
@@ -644,8 +651,10 @@ The consent action is obtained on ONE of two paths keyed on IN-READER:
   - IN-READER supplied (stdio, single-threaded): drive the round-trip in-line
     via %elicit-via-read-loop -- no condition-variable wait on the loop thread.
     IN-READER takes the seconds left and returns a line, :EOF, or :TIMEOUT.
+    OUT may be a writer function of one line (see %EMIT-WIRE-LINE).
   - IN-READER nil (tests / non-stdio): send-elicitation-request, which blocks
-    on a condition variable until another thread routes the response.
+    on a condition variable until another thread routes the response. OUT
+    must be a stream on this path.
 
 Both create and update share this front half (same flat `confirm` schema); they
 differ only in MESSAGE and ON-ACCEPT-FN. The action is validated before acting

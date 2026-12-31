@@ -362,10 +362,10 @@ real server process the restore is moot — the process exits)."
 
 (defun %write-wire-line (line out lock)
   "Write LINE + newline to OUT and FORCE-OUTPUT, holding LOCK.
-The stdio loop is single-threaded today (stdio sessions carry a
-null notify-channel and the elicitation round-trip runs in-line on the loop
-thread), so the lock is the single-writer guarantee for any future
-server-initiated message path, not a fix for a current race."
+Every wire write in a stdio session goes through here under the session's one
+write lock: dispatch-pool workers answering backend calls, the read loop, and
+the .envrc question the read loop asks. An fd-stream is not safe for two
+writers at once, and an interleaved write corrupts the JSON line."
   (with-lock-held (lock)
     (write-line line out)
     (force-output out)))
@@ -499,6 +499,10 @@ Divergences from cl-mcp src/run.lisp:
                "Read the next client line for the .envrc question, waiting at
 most SECONDS. Returns the line, :EOF, or :TIMEOUT with nothing consumed."
                (%read-line-with-timeout in :eof +max-json-line-bytes+ seconds))
+             (write-client-line (line)
+               "Write LINE to the client for the .envrc question, under the
+same write lock the dispatch-pool workers hold for their responses."
+               (%write-wire-line line out write-lock))
              (lookup-in-flight (id)
                "Return the dispatch-promise registered under ID, or NIL.
 Provided for the cancel handler (Plan 06), which runs inline on the read loop."
@@ -697,7 +701,7 @@ its workers join and the unwind path (detach-session + stdio.stop) runs."
                     (ignore-errors
                      (uiop:symbol-call :dsmr-mcp/src/envrc-init
                                        :maybe-prompt-and-write-envrc
-                                       session out
+                                       session #'write-client-line
                                        #'read-client-line-within)))
                   (multiple-value-bind (method id name)
                       (%classify-request-line line)
@@ -777,7 +781,7 @@ its workers join and the unwind path (detach-session + stdio.stop) runs."
                            (ignore-errors
                             (uiop:symbol-call :dsmr-mcp/src/envrc-init
                                               :maybe-prompt-and-write-envrc
-                                              session out
+                                              session #'write-client-line
                                               #'read-client-line-within)))))))))))
         ;; Cleanup: close the attached Slynk connection before logging stop so
         ;; the host Slynk listener gets a clean FIN on EOF or abnormal exit.

@@ -427,3 +427,57 @@ pipe, times out when idle, then reads a late line, then reports end of file."
        (%check-timeout-then-late-line echo write)
        (funcall write :close)
        (is eq :eof (%timed-read echo 3d0))))))
+
+;;; ---------------------------------------------------------------------------
+;;; Every write the question makes takes the wire lock
+;;; ---------------------------------------------------------------------------
+
+(defun call-recording-wire-writes (body)
+  "Call BODY with a function that returns, parsed, every line written so far
+through the serve loop's locked wire writer. The writer is restored afterwards."
+  (let* ((name 'dsmr-mcp/src/transport/stdio::%write-wire-line)
+         (original (fdefinition name))
+         (lock (bordeaux-threads:make-lock "recorded-wire-writes"))
+         (lines '()))
+    (unwind-protect
+         (progn
+           (setf (fdefinition name)
+                 (lambda (line out write-lock)
+                   (bordeaux-threads:with-lock-held (lock)
+                     (push line lines))
+                   (funcall original line out write-lock)))
+           (funcall body
+                    (lambda ()
+                      (mapcar #'jzon:parse
+                              (bordeaux-threads:with-lock-held (lock)
+                                (reverse lines))))))
+      (setf (fdefinition name) original))))
+
+(define-test question-writes-go-through-the-locked-writer
+  "The question, a reply written while it waits, and its withdrawal all go
+through the same locked writer as every other response, so none of them can
+interleave with a dispatch-pool worker's write."
+  (with-temp-project-root (session root)
+    (write-fixture-file root "foo.asd" "x")
+    (call-recording-wire-writes
+     (lambda (recorded)
+       (call-with-envrc-question-server
+        session
+        (lambda (send recv)
+          (funcall send (%project-info-line 2))
+          (is equal "elicitation/create" (%method (funcall recv)))
+          (funcall send (%ping-line 3))
+          (is = 3 (%id (funcall recv)))
+          ;; Read on to the answer to the held call, past the withdrawal.
+          (loop repeat 3
+                until (eql 2 (%id (funcall recv))))
+          (let ((written (funcall recorded)))
+            (true (find "elicitation/create" written
+                        :key #'%method :test #'equal)
+                  "the question takes the lock")
+            (true (find 3 written :key #'%id :test #'eql)
+                  "a reply written during the wait takes the lock")
+            (true (find "notifications/cancelled" written
+                        :key #'%method :test #'equal)
+                  "the withdrawal takes the lock")))
+        :prompt-timeout 2)))))
