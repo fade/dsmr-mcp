@@ -30,10 +30,14 @@
   (:import-from #:dsmr-mcp/src/envrc-init
                 #:+envrc-prompt-timeout+)
   (:import-from #:dsmr-mcp/src/state
-                #:make-session)
+                #:make-session
+                #:session-project-root)
   (:import-from #:dsmr-mcp/tests/support/fs-fixture
                 #:with-temp-project-root
                 #:write-fixture-file)
+  (:import-from #:dsmr-mcp/tests/support/git-fixture
+                #:with-temp-git-repo
+                #:with-linked-worktree)
   (:import-from #:bordeaux-threads
                 #:make-thread
                 #:join-thread)
@@ -66,6 +70,22 @@
   "A client's answer to the elicitation request ID, with ACTION."
   (format nil "{\"jsonrpc\":\"2.0\",\"id\":~D,\"result\":{\"action\":\"~A\",\"content\":{}}}"
           id action))
+
+(defun %set-root-line (id directory)
+  "A tools/call of fs-set-project-root to DIRECTORY, approved by the operator."
+  (jzon:stringify
+   (let ((args (make-hash-table :test 'equal))
+         (params (make-hash-table :test 'equal))
+         (msg (make-hash-table :test 'equal)))
+     (setf (gethash "path" args) (namestring directory)
+           (gethash "human_approved" args) t)
+     (setf (gethash "name" params) "fs-set-project-root"
+           (gethash "arguments" params) args)
+     (setf (gethash "jsonrpc" msg) "2.0"
+           (gethash "id" msg) id
+           (gethash "method" msg) "tools/call"
+           (gethash "params" msg) params)
+     msg)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Globals the fixture sets and restores
@@ -227,6 +247,64 @@ in time writes .envrc before the held call is answered."
          (is = 2 (%id (funcall recv)))
          (true (probe-file (merge-pathnames ".envrc" root))
                "an accept in time writes .envrc")))
+     :prompt-timeout 20)))
+
+;;; ---------------------------------------------------------------------------
+;;; No question in a linked worktree, at launch or after a re-root
+;;; ---------------------------------------------------------------------------
+
+(define-test worktree-root-is-not-asked-at-launch
+  "A session seeded at a linked worktree that holds an .asd and no .envrc is not
+asked: its first call is answered directly, and the next line is the next
+response."
+  (with-temp-git-repo (repo :initial-file "foo.asd" :initial-content "x")
+    (with-linked-worktree (worktree repo)
+      (call-with-envrc-question-server
+       (make-session :id "test" :project-root worktree)
+       (lambda (send recv)
+         (funcall send (%project-info-line 2))
+         (let ((first (funcall recv)))
+           (false (%method first) "no elicitation/create is sent")
+           (is = 2 (%id first)))
+         (funcall send (%ping-line 3))
+         (is = 3 (%id (funcall recv))))))))
+
+(define-test worktree-root-is-not-asked-after-reroot
+  "A session that sets its project root to a linked worktree is not asked: the
+line after the set-root response is the response to the next request."
+  (with-temp-git-repo (repo :initial-file "foo.asd" :initial-content "x")
+    (with-linked-worktree (worktree repo)
+      (call-with-envrc-question-server
+       (make-session :id "test")
+       (lambda (send recv)
+         (funcall send (%set-root-line 2 worktree))
+         (let ((set-root (funcall recv)))
+           (is = 2 (%id set-root))
+           (true (gethash "result" set-root) "the re-root succeeds"))
+         (funcall send (%ping-line 3))
+         (let ((next (funcall recv)))
+           (false (%method next) "no elicitation/create is sent")
+           (is = 3 (%id next))))))))
+
+(define-test ordinary-root-is-asked-after-reroot
+  "The control for the re-root case: setting the project root to an ordinary
+directory with an .asd and no .envrc is followed by the question, which the
+client declines, and serving continues."
+  (with-temp-project-root (unrooted ordinary)
+    (write-fixture-file ordinary "foo.asd" "x")
+    (setf (session-project-root unrooted) nil)
+    (call-with-envrc-question-server
+     unrooted
+     (lambda (send recv)
+       (funcall send (%set-root-line 2 ordinary))
+       (is = 2 (%id (funcall recv)))
+       (let ((question (funcall recv)))
+         (is equal "elicitation/create" (%method question))
+         (funcall send (%answer-line (%id question) "decline")))
+       (funcall send (%ping-line 3))
+       (is = 3 (%id (funcall recv)))
+       (false (probe-file (merge-pathnames ".envrc" ordinary))
+              "a decline writes nothing"))
      :prompt-timeout 20)))
 
 ;;; ---------------------------------------------------------------------------

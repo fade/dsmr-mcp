@@ -9,6 +9,11 @@
 ;;;; per-session write jail; on decline / cancel / timeout nothing is written.
 ;;;; An existing `.envrc` is never clobbered.
 ;;;;
+;;;; A root in a linked git worktree or under LISP_SCRATCHSPACE is never asked,
+;;;; neither to create nor to update: no operator answers in a worktree or a
+;;;; scratch copy. The once-per-session guard is left unset for such a root, so
+;;;; a later move to an ordinary root is still asked.
+;;;;
 ;;;; Single function, two code paths keyed on an optional in-reader:
 ;;;;
 ;;;;   maybe-prompt-and-write-envrc (session out &optional in-reader)
@@ -75,6 +80,9 @@
                 #:log-event)
   (:export #:lisp-project-without-envrc-p
            #:lisp-project-envrc-needs-setup-p
+           #:linked-worktree-p
+           #:under-scratchspace-p
+           #:envrc-prompt-exemption
            #:maybe-prompt-and-write-envrc
            #:envrc-elicitation-schema
            #:envrc-content-with-derived-port
@@ -125,6 +133,105 @@ that could never settle the file."
                 (and text
                      (not (envrc-vars:setup-complete-p text))))))
        t))
+
+;;; ---------------------------------------------------------------------------
+;;; Roots that are never asked
+;;; ---------------------------------------------------------------------------
+
+(defun %first-line-of (file limit)
+  "Return the first line of FILE, at most LIMIT characters of it."
+  (with-open-file (in file :external-format :utf-8)
+    (with-output-to-string (line)
+      (loop repeat limit
+            for ch = (read-char in nil nil)
+            while (and ch (char/= ch #\Newline))
+            do (write-char ch line)))))
+
+(defun %gitdir-names-linked-worktree-p (git-file)
+  "Return T when the `.git` file GIT-FILE names, on its first line, a git
+directory that holds a commondir file."
+  (let* ((line (string-trim '(#\Space #\Tab #\Return #\Newline)
+                            (%first-line-of git-file 4096)))
+         (prefix "gitdir:"))
+    (when (and (>= (length line) (length prefix))
+               (string= prefix line :end2 (length prefix)))
+      (let* ((named (string-trim '(#\Space #\Tab) (subseq line (length prefix))))
+             (gitdir (and (plusp (length named))
+                          (uiop:ensure-directory-pathname
+                           (uiop:merge-pathnames*
+                            (uiop:parse-native-namestring named)
+                            (uiop:pathname-directory-pathname git-file))))))
+        (and gitdir
+             (uiop:file-exists-p (merge-pathnames "commondir" gitdir))
+             t)))))
+
+(defun linked-worktree-p (directory)
+  "Return T when DIRECTORY lies in a linked git worktree.
+
+A pure file-system check: no git process is run. From the truename of
+DIRECTORY upward, the first `.git` entry decides. A directory means a main
+checkout, which is not linked. A file whose first line is `gitdir: PATH` means
+a linked worktree when PATH holds a commondir file. PATH is taken relative to
+the directory holding the file when it is not absolute. This is git's own rule:
+a git directory with a commondir file belongs to a linked worktree.
+
+Bounds:
+- GIT_DIR, GIT_WORK_TREE, and GIT_CEILING_DIRECTORIES are not consulted.
+- A submodule's `.git` file names a git directory without commondir, so a
+  submodule is not a linked worktree.
+- A worktree whose git directory was pruned or moved is not detected.
+- At most the first 4096 characters of the `.git` file are read.
+Any error while reading or resolving yields NIL."
+  (handler-case
+      (let ((start (and directory
+                        (uiop:directory-exists-p
+                         (uiop:ensure-directory-pathname directory)))))
+        (loop for dir = start then parent
+              for parent = (and dir (uiop:pathname-parent-directory-pathname dir))
+              while dir
+              do (cond
+                   ((uiop:directory-exists-p (merge-pathnames ".git/" dir))
+                    (return nil))
+                   ((uiop:file-exists-p (merge-pathnames ".git" dir))
+                    (return (%gitdir-names-linked-worktree-p
+                             (merge-pathnames ".git" dir)))))
+                 (when (equal parent dir)
+                   (return nil))))
+    (error () nil)))
+
+(defun under-scratchspace-p (directory
+                             &optional (scratchspace
+                                        (uiop:getenv "LISP_SCRATCHSPACE")))
+  "Return T when DIRECTORY is SCRATCHSPACE or lies below it.
+SCRATCHSPACE defaults to the value of LISP_SCRATCHSPACE read at call time. An
+unset, empty, or relative value, or one that names no existing directory,
+matches nothing. Both directories are compared by truename."
+  (handler-case
+      (let* ((named (and (stringp scratchspace)
+                         (plusp (length scratchspace))
+                         (uiop:parse-native-namestring scratchspace)))
+             (scratch (and named
+                           (uiop:absolute-pathname-p named)
+                           (uiop:directory-exists-p
+                            (uiop:ensure-directory-pathname named))))
+             (root (and scratch directory
+                        (uiop:directory-exists-p
+                         (uiop:ensure-directory-pathname directory)))))
+        (and root
+             (let ((s (namestring scratch))
+                   (r (namestring root)))
+               (and (<= (length s) (length r))
+                    (string= s r :end2 (length s))))
+             t))
+    (error () nil)))
+
+(defun envrc-prompt-exemption (root)
+  "Return why ROOT is never asked about its `.envrc`, or NIL when it may be.
+The reason is :LINKED-WORKTREE or :SCRATCHSPACE. Nobody answers the question
+in a linked worktree or a scratch copy."
+  (cond ((linked-worktree-p root) :linked-worktree)
+        ((under-scratchspace-p root) :scratchspace)
+        (t nil)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Wire-string coercion
@@ -579,18 +686,31 @@ never re-prompted. When a branch fires, the once-per-session guard is set FIRST
 prompt this session; when neither state qualifies the guard is left untouched so
 a later qualifying call can still prompt.
 
+A root in a linked git worktree or under LISP_SCRATCHSPACE is never asked
+(see ENVRC-PROMPT-EXEMPTION), because nobody answers the question there. The
+guard is left unset for such a root, so a later move to an ordinary root is
+still asked once.
+
 OUT is the JSON-RPC output stream; IN-READER selects the stdio vs non-stdio
 consent path (see %prompt-and-act). Returns T when a `.envrc` was written or
 appended, NIL otherwise."
   (when (and (session-elicitation-p session)
              (not (session-envrc-prompted-p session)))
     (let ((root (session-project-root session)))
-      (cond
-        ((lisp-project-without-envrc-p root)
-         (setf (session-envrc-prompted-p session) t)
-         (%prompt-and-act session out in-reader
-                          +envrc-prompt-message+ #'%write-envrc-on-accept))
-        ((lisp-project-envrc-needs-setup-p root)
-         (setf (session-envrc-prompted-p session) t)
-         (%prompt-and-act session out in-reader
-                          +envrc-update-message+ #'%append-envrc-on-accept))))))
+      (flet ((ask (message on-accept-fn)
+               (let ((exemption (envrc-prompt-exemption root)))
+                 (cond
+                   (exemption
+                    (log-event :debug "envrc.prompt.skipped"
+                               "reason" exemption
+                               "root" (namestring root))
+                    nil)
+                   (t
+                    (setf (session-envrc-prompted-p session) t)
+                    (%prompt-and-act session out in-reader
+                                     message on-accept-fn))))))
+        (cond
+          ((lisp-project-without-envrc-p root)
+           (ask +envrc-prompt-message+ #'%write-envrc-on-accept))
+          ((lisp-project-envrc-needs-setup-p root)
+           (ask +envrc-update-message+ #'%append-envrc-on-accept)))))))

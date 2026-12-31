@@ -30,13 +30,21 @@
     (when pkg
       (sb-ext:without-package-locks (delete-package pkg)))))
 
+;; sb-posix names the call that unsets LISP_SCRATCHSPACE on restore; load it
+;; before any form that names it is read.
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (require :sb-posix))
+
 (defpackage #:dsmr-mcp/tests/elicitation/launch-trigger-test
   (:use #:cl #:zebra)
   (:import-from #:dsmr-mcp/src/envrc-init
                 #:maybe-prompt-and-write-envrc
                 #:lisp-project-without-envrc-p
                 #:lisp-project-envrc-needs-setup-p
-                #:envrc-content-with-derived-port)
+                #:envrc-content-with-derived-port
+                #:+envrc-prompt-timeout+
+                #:linked-worktree-p
+                #:envrc-prompt-exemption)
   (:import-from #:dsmr-mcp/src/envrc-template
                 #:read-envrc-template)
   (:import-from #:dsmr-mcp/src/slynk-port
@@ -51,7 +59,11 @@
                 #:route-elicitation-response)
   (:import-from #:dsmr-mcp/tests/support/fs-fixture
                 #:with-temp-project-root
-                #:write-fixture-file)
+                #:write-fixture-file
+                #:%make-temp-directory)
+  (:import-from #:dsmr-mcp/tests/support/git-fixture
+                #:with-temp-git-repo
+                #:with-linked-worktree)
   (:import-from #:bordeaux-threads
                 #:make-thread #:join-thread #:thread-alive-p))
 
@@ -577,3 +589,161 @@ there")
           "the direct-addressing flag must be declared exactly once")
       (false (lisp-project-envrc-needs-setup-p root)
              "the appended file is settled, so no re-prompt follows"))))
+
+;;; ---------------------------------------------------------------------------
+;;; No question where nobody answers: linked worktrees and the scratchspace
+;;; ---------------------------------------------------------------------------
+
+(defmacro with-scratchspace ((value) &body body)
+  "Run BODY with LISP_SCRATCHSPACE set to VALUE, then restore its prior value,
+unsetting it when it was unset before."
+  (let ((saved (gensym "SAVED-")))
+    `(let ((,saved (uiop:getenv "LISP_SCRATCHSPACE")))
+       (unwind-protect
+            (progn (setf (uiop:getenv "LISP_SCRATCHSPACE") ,value)
+                   ,@body)
+         (if ,saved
+             (setf (uiop:getenv "LISP_SCRATCHSPACE") ,saved)
+             (sb-posix:unsetenv "LISP_SCRATCHSPACE"))))))
+
+(defun %call-unanswered (session)
+  "Call maybe-prompt-and-write-envrc on SESSION with nobody to answer.
+The question's timeout is bound to 2 seconds, so a question that should not
+have been asked fails the case quickly. Returns (values RESULT OUTPUT), OUTPUT
+being everything written to the output stream."
+  (let ((out (make-string-output-stream))
+        (+envrc-prompt-timeout+ 2))
+    (let ((result (maybe-prompt-and-write-envrc session out)))
+      (values result (get-output-stream-string out)))))
+
+(defun %asking-session (root)
+  "A session rooted at ROOT whose client declared the elicitation capability."
+  (let ((session (make-session :id "test" :project-root root)))
+    (setf (session-elicitation-p session) t)
+    session))
+
+(define-test linked-worktree-detection
+  "A main checkout is not a linked worktree; a real linked worktree and a
+directory inside it are. A `.git` file whose gitdir holds commondir is one, a
+`.git` file whose gitdir lacks it (a submodule) is not, and a directory with no
+`.git` above it is not."
+  (with-scratchspace ("")
+    (with-temp-git-repo (repo :initial-file "foo.asd" :initial-content "x")
+      (false (linked-worktree-p repo) "the main checkout")
+      (false (envrc-prompt-exemption repo))
+      (with-linked-worktree (worktree repo)
+        (let ((inside (merge-pathnames "sub/" worktree)))
+          (ensure-directories-exist inside)
+          (true (linked-worktree-p worktree) "the worktree")
+          (true (linked-worktree-p inside) "a directory inside the worktree")
+          (is eq :linked-worktree (envrc-prompt-exemption worktree))))))
+  (let ((base (%make-temp-directory)))
+    (unwind-protect
+         (progn
+           (write-fixture-file base "gitdirs/linked/commondir" (format nil "../..~%"))
+           (write-fixture-file base "gitdirs/submodule/HEAD" (format nil "ref~%"))
+           (write-fixture-file base "linked/.git"
+                               (format nil "gitdir: ../gitdirs/linked~C~%" #\Return))
+           (write-fixture-file base "submodule/.git"
+                               (format nil "gitdir: ../gitdirs/submodule~%"))
+           (ensure-directories-exist (merge-pathnames "plain/" base))
+           (true (linked-worktree-p (merge-pathnames "linked/" base))
+                 "a relative gitdir that holds commondir")
+           (false (linked-worktree-p (merge-pathnames "submodule/" base))
+                  "a gitdir without commondir, the submodule shape")
+           (false (linked-worktree-p (merge-pathnames "plain/" base))
+                  "no .git anywhere above"))
+      (uiop:delete-directory-tree base :validate t :if-does-not-exist :ignore))))
+
+(define-test linked-worktree-is-not-asked
+  "A linked worktree that holds an .asd and no .envrc qualifies for the create
+question, and is not asked: nothing is written to the wire or the disk, and the
+once-per-session guard stays unset."
+  (with-scratchspace ("")
+    (with-temp-git-repo (repo :initial-file "foo.asd" :initial-content "x")
+      (with-linked-worktree (worktree repo)
+        (let ((session (%asking-session worktree)))
+          (true (lisp-project-without-envrc-p worktree)
+                "the worktree would qualify for the create question")
+          (multiple-value-bind (result output) (%call-unanswered session)
+            (false result)
+            (is string= "" output "no elicitation/create is written"))
+          (false (session-envrc-prompted-p session)
+                 "the guard is left for a later root")
+          (false (probe-file (merge-pathnames ".envrc" worktree))))))))
+
+(define-test linked-worktree-update-is-not-asked
+  "A linked worktree whose .envrc lacks the dsmr-mcp settings qualifies for the
+update question, and is not asked: the file is unchanged byte for byte."
+  (with-scratchspace ("")
+    (with-temp-git-repo (repo :initial-file "foo.asd" :initial-content "x")
+      (with-linked-worktree (worktree repo)
+        (let ((session (%asking-session worktree))
+              (original (format nil "export UNRELATED=1~%")))
+          (write-fixture-file worktree ".envrc" original)
+          (true (lisp-project-envrc-needs-setup-p worktree)
+                "the worktree would qualify for the update question")
+          (multiple-value-bind (result output) (%call-unanswered session)
+            (false result)
+            (is string= "" output "no elicitation/create is written"))
+          (false (session-envrc-prompted-p session))
+          (is string= original
+              (uiop:read-file-string (merge-pathnames ".envrc" worktree))
+              "the .envrc is unchanged"))))))
+
+(define-test ordinary-checkout-is-still-asked
+  "The main checkout of a repository (its .git is a directory) with an .asd and
+no .envrc is asked as before, and an accept writes .envrc."
+  (with-scratchspace ("")
+    (with-temp-git-repo (repo :initial-file "foo.asd" :initial-content "x")
+      (let ((session (%asking-session repo)))
+        (true (%prompt-with-consent session "accept")
+              "the accept writes .envrc")
+        (true (probe-file (merge-pathnames ".envrc" repo)))
+        (true (session-envrc-prompted-p session) "the guard is set")))))
+
+(define-test scratchspace-root-is-not-asked
+  "A root under LISP_SCRATCHSPACE is not asked. The same root is asked when
+LISP_SCRATCHSPACE names a different directory."
+  (let ((scratch (%make-temp-directory))
+        (elsewhere (%make-temp-directory)))
+    (unwind-protect
+         (let ((root (merge-pathnames "proj/" scratch)))
+           (write-fixture-file root "foo.asd" "x")
+           (with-scratchspace ((namestring scratch))
+             (let ((session (%asking-session root)))
+               (multiple-value-bind (result output) (%call-unanswered session)
+                 (false result)
+                 (is string= "" output "no elicitation/create is written"))
+               (false (session-envrc-prompted-p session))
+               (false (probe-file (merge-pathnames ".envrc" root)))))
+           (with-scratchspace ((namestring elsewhere))
+             (let ((session (%asking-session root)))
+               (true (%prompt-with-consent session "accept")
+                     "outside the scratchspace the root is asked")
+               (true (probe-file (merge-pathnames ".envrc" root))))))
+      (uiop:delete-directory-tree scratch :validate t :if-does-not-exist :ignore)
+      (uiop:delete-directory-tree elsewhere :validate t :if-does-not-exist :ignore))))
+
+(define-test exempt-root-leaves-the-question-for-a-later-root
+  "A session at a worktree is not asked. After it moves to an ordinary
+qualifying root, the next call is asked, and the accept writes .envrc there and
+not in the worktree."
+  (with-scratchspace ("")
+    (with-temp-git-repo (repo :initial-file "foo.asd" :initial-content "x")
+      (with-linked-worktree (worktree repo)
+        (let ((ordinary (%make-temp-directory)))
+          (unwind-protect
+               (let ((session (%asking-session worktree)))
+                 (write-fixture-file ordinary "foo.asd" "x")
+                 (multiple-value-bind (result output) (%call-unanswered session)
+                   (false result)
+                   (is string= "" output))
+                 (false (session-envrc-prompted-p session))
+                 (setf (session-project-root session) ordinary)
+                 (true (%prompt-with-consent session "accept")
+                       "the later ordinary root is asked")
+                 (true (probe-file (merge-pathnames ".envrc" ordinary)))
+                 (false (probe-file (merge-pathnames ".envrc" worktree))))
+            (uiop:delete-directory-tree ordinary :validate t
+                                                 :if-does-not-exist :ignore)))))))
